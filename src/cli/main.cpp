@@ -1,6 +1,7 @@
 #include "memory/memory.hpp"
 
 #include <charconv>
+#include <fstream>
 #include <iostream>
 #include <set>
 #include <sys/stat.h>
@@ -11,9 +12,10 @@ int cli(int argc, char** argv) {
     string op = argv[1];
     const bool shortcut = op == "path" || op == "explain";
     fs::path root, state, model;
-    fs::path input;
+    fs::path input, output;
     Project options;
     json::object args;
+    string kind;
     std::set<string> seen;
     for (int i = 2; i < argc; ++i) {
         string flag = argv[i];
@@ -45,9 +47,20 @@ int cli(int argc, char** argv) {
             options.retrieval = value;
         }
         else if (flag == "--id" || flag == "--action") args[flag.substr(2)] = value;
+        else if (flag == "--kind" && op == "report") kind = value;
+        else if (flag == "--output" && op == "report") output = value;
+        else if (flag == "--impact-hops" && (op == "context" || op == "explore" || op == "mcp" || op == "report")) {
+            int64_t hops;
+            auto end = value.data() + value.size();
+            auto [pos, error] = std::from_chars(value.data(), end, hops);
+            if (error != std::errc{} || pos != end || hops < 1 || hops > 6) throw Error("invalid_arguments");
+            options.impact_hops = static_cast<int>(hops);
+        }
         else if (flag == "--graph" || flag == "--contrast" || flag == "--delta" ||
-                 flag == "--memory" || flag == "--traces" || flag == "--changes") {
-            if ((op != "context" && op != "mcp") || (value != "on" && value != "off"))
+                 flag == "--memory" || flag == "--traces" || flag == "--changes" ||
+                 flag == "--task-map" || flag == "--architecture") {
+            if ((op != "context" && op != "mcp" && op != "explore" && op != "report") ||
+                (value != "on" && value != "off"))
                 throw Error("invalid_arguments");
             bool on = value == "on";
             if (flag == "--graph") options.graph = on;
@@ -56,6 +69,8 @@ int cli(int argc, char** argv) {
             if (flag == "--memory") options.memory = on;
             if (flag == "--traces") options.traces = on;
             if (flag == "--changes") options.changes = on;
+            if (flag == "--task-map") options.task_map = on;
+            if (flag == "--architecture") options.architecture = on;
         } else if (flag == "--handle" || flag == "--anchor") {
             auto key = flag == "--handle" ? "handles" : "anchors";
             if (!args.contains(key)) args[key] = json::array{};
@@ -77,7 +92,8 @@ int cli(int argc, char** argv) {
     }
     if (seen.contains("--grouped") && !seen.contains("--compact")) throw Error("invalid_arguments");
     if (seen.contains("--compact")) {
-        for (auto flag : {"--graph", "--contrast", "--delta", "--memory", "--traces", "--changes", "--retrieval"})
+        for (auto flag : {"--graph", "--contrast", "--delta", "--memory", "--traces", "--changes",
+                          "--task-map", "--architecture", "--impact-hops", "--retrieval"})
             if (seen.contains(flag)) throw Error("invalid_arguments");
         if (op == "context" && !args.contains("budget"))
             args["budget"] = json::object{{"bytes", compact_budget}};
@@ -91,6 +107,9 @@ int cli(int argc, char** argv) {
     project.traces = options.traces;
     project.delta = options.delta;
     project.changes = options.changes;
+    project.task_map = options.task_map;
+    project.architecture = options.architecture;
+    project.impact_hops = options.impact_hops;
     project.retrieval = options.retrieval;
     if (!input.empty()) {
         if (!args.empty() || fs::is_symlink(input)) throw Error("invalid_input");
@@ -104,6 +123,32 @@ int cli(int argc, char** argv) {
     if (op == "mcp") {
         if (!args.empty()) throw Error("invalid_arguments");
         serve(project);
+        return 0;
+    }
+    if (op == "report") {
+        if (kind != "graph" && kind != "architecture" && kind != "changes" && kind != "review")
+            throw Error("invalid_arguments");
+        if (output.empty() || fs::is_symlink(output)) throw Error("invalid_input");
+        auto parent = output.parent_path().empty() ? fs::current_path() : fs::canonical(output.parent_path());
+        auto dest = parent / output.filename();
+        auto relative = dest.lexically_relative(project.root);
+        if (relative.empty() || *relative.begin() != "..") throw Error("input_inside_root");
+        json::object packet;
+        if (kind == "review") packet = run(project, "inspect", json::object{});
+        else {
+            if (!args.contains("task") || !args.contains("budget")) throw Error("invalid_arguments");
+            if (kind == "graph") {
+                project.graph = true;
+                args["view"] = "repo_map";
+            }
+            if (kind == "architecture") project.architecture = true;
+            if (kind == "changes") project.changes = true;
+            packet = run(project, "context", args);
+        }
+        std::ofstream file(dest);
+        if (!file) throw Error("filesystem_unavailable");
+        file << render_report(packet, kind);
+        std::cout << json::serialize(json::object{{"wrote", dest.string()}, {"kind", kind}}) << '\n';
         return 0;
     }
     auto result = run(project, op, args);

@@ -13,6 +13,7 @@ add_executable(repomem
   src/memory/contrast.cpp
   src/memory/delta.cpp
   src/memory/changes.cpp
+  src/memory/report.cpp
   src/adapters/reports.cpp
   src/core/snapshot.cpp
   src/adapters/git.cpp
@@ -46,7 +47,9 @@ if(BUILD_TESTING)
   add_test(NAME change_aware COMMAND Python3::Interpreter -B
     "${CMAKE_CURRENT_SOURCE_DIR}/eval/change_aware.py" --exe $<TARGET_FILE:repomem>
     --allow-missing-parser)
-  set_tests_properties(first_slice memory structure evaluation changes change_aware PROPERTIES TIMEOUT 60)
+  add_test(NAME roadmap COMMAND Python3::Interpreter
+    "${CMAKE_CURRENT_SOURCE_DIR}/tests/roadmap.py" $<TARGET_FILE:repomem> -v)
+  set_tests_properties(first_slice memory structure evaluation changes change_aware roadmap PROPERTIES TIMEOUT 60)
   find_program(NODE_EXECUTABLE node)
   if(NODE_EXECUTABLE)
     add_test(NAME node_client COMMAND "${NODE_EXECUTABLE}"

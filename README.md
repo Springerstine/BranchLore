@@ -148,6 +148,7 @@ build/repomem context --root "$repo" --task 'Where are retries configured?' \
 |---|---|
 | `index`, `status` | Refresh local state and inspect source mode, coverage, generation and capabilities |
 | `context`, `expand` | Find evidence and reread selected lines by handle |
+| `explore`, `report` | Guided next steps, or a local HTML graph, architecture, change, or review report |
 | `mcp` | Run the stdio server for one project |
 | `propose`, `inspect` | Create a pending decision or read revision history |
 | `review`, `revoke` | Approve, reject or withdraw guidance interactively |
@@ -368,6 +369,10 @@ to eight current paths. These are path changes, **not** historical source
 or proof a symbol is identical across versions. `--graph on` adds structure
 to `find_code`. Repeat `--anchor` for up to 16 eligible paths. `--phase`
 labels the response. In MCP use `view`, `anchors` and `phase`.
+`path --from START --to END` and `explain --symbol NAME` trace a bounded
+call chain or a symbol's immediate callers and callees. `--task-map on`
+narrows `repo_map` to files that match the task. `--impact-hops N` (1–6)
+extends `impact_slice` along reverse calls.
 
 Literal CMake and package scripts are declarations, never check results.
 Syntax facts are cached per file. Imports, incomplete parses, manifest data,
@@ -472,6 +477,16 @@ The following flags are local CLI options or fixed at MCP launch, off by default
   `stale_snapshot`, not reused as current evidence. Compact search rejects
   the flag. Compare ordinary and change-aware packets with
   `python3 -B eval/change_aware.py --exe build/repomem`.
+- `--architecture on`: attach discovered subsystems, documentation path
+  mentions, path-prefix constraints, and snapshot drift. These are inferred
+  or declared observations, not verified architectural rules.
+- `explore --task ...`: return a guided sequence of context, explain,
+  impact, change, architecture, and human-review steps. It does not approve
+  decisions.
+- `report --kind graph|architecture|changes|review --output FILE`: write a
+  local HTML report outside the indexed root. The review dashboard lists
+  revision IDs and statuses only. Approval still requires an interactive
+  terminal. Compact search rejects the new flags.
 
 ## Inference and verification
 

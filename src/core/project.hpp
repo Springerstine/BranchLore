@@ -21,6 +21,8 @@ struct ModelError : Error { using Error::Error; };
 struct Project {
     fs::path root, database, model;
     bool graph = false, contrast = false, delta = false, memory = true, traces = false, changes = false;
+    bool task_map = false, architecture = false;
+    int impact_hops = 1;
     string retrieval = "hybrid";
     bool compact = false, grouped = false;
 };

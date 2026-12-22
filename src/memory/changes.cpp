@@ -103,6 +103,10 @@ array report_decisions(Database& db, const Inventory& inv) {
 }
 }
 
+json::array snapshot_changes(Database& db, const Inventory& inv) {
+    return changed_files(db, inv, prior_snapshot(db));
+}
+
 json::object change_report(Database& db, const Inventory& inv, const Project& project, const Index& index) {
     auto prior = prior_snapshot(db);
     auto files = changed_files(db, inv, prior);

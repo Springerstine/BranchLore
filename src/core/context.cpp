@@ -19,6 +19,7 @@ struct Request {
     string task, match, focus, prefix, to;
     string view = "find_code";
     std::vector<string> terms, handles, anchors;
+    bool explore = false;
 };
 
 Request validate(string_view op, const json::object& args, const Project& project) {
@@ -27,7 +28,8 @@ Request validate(string_view op, const json::object& args, const Project& projec
         if (!args.empty()) throw Error("invalid_arguments");
         return r;
     }
-    if (op != "context" && op != "expand") throw Error("unsupported_operation");
+    if (op != "context" && op != "expand" && op != "explore") throw Error("unsupported_operation");
+    if (op == "explore") r.explore = true;
     auto* b = args.if_contains("budget");
     if (!b || !b->is_object() || b->as_object().size() != 1) throw Error("invalid_budget");
     auto* bytes = b->as_object().if_contains("bytes");
@@ -373,9 +375,11 @@ json::object answer(Database& db, const Project& project, const Request& req, co
                 spans.push_back(&*it);
         }
 #ifdef BRANCHLORE_STRUCTURE
-        if (req.view != "find_code" || project.graph || project.retrieval.starts_with("graph"))
+        if (req.view != "find_code" || project.graph || project.retrieval.starts_with("graph") ||
+            project.task_map || project.impact_hops > 1)
             packet["structure"] = structure(inv,index,req.view,req.task,req.anchors,spans,
-                                            load_bindings(db,inv,index.project), &db,req.to);
+                                            load_bindings(db,inv,index.project), &db,req.to,
+                                            project.impact_hops, project.task_map);
 #endif
         if (req.view == "symbol_history") {
             packet["history"] = history(db,inv,spans);
@@ -385,6 +389,15 @@ json::object answer(Database& db, const Project& project, const Request& req, co
         lessons(db,inv,project,req.task,args,spans,index,packet);
         checks(db,inv,packet,project.traces,spans,index);
         if (project.changes) packet["changes"] = change_report(db,inv,project,index);
+        if (project.architecture) {
+#ifdef BRANCHLORE_STRUCTURE
+            packet["architecture"] = architecture_report(inv,index,load_bindings(db,inv,index.project),
+                                                         &db, snapshot_changes(db,inv));
+#else
+            packet["architecture"] = json::object{{"gaps", json::array{"structure_unavailable"}}};
+#endif
+        }
+        if (req.explore) packet["explore"] = explore_plan(req.task);
         if (project.retrieval == "graph") spans.clear();
         if (project.delta) packet["receipt"] = string(32,'0');
     }

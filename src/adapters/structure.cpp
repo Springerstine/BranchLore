@@ -642,9 +642,12 @@ void mentions(Graph& graph, const Index& index, const std::set<string>& seeds,
 }
 }
 
+json::object reverse_impact(const Inventory& inv, const Index& index, const std::vector<string>& changed,
+                            const Bindings& bindings, Database* cache, int max_hops);
+
 json::object structure(const Inventory& inv, const Index& index, string_view view, const string& task,
                        const std::vector<string>& anchors, Lines& selected, const Bindings& bindings, Database* cache,
-                       const string& to) {
+                       const string& to, int impact_hops, bool task_map) {
     Graph graph;
     auto coverage = collect(graph, inv, index, cache);
     link_calls(graph, bindings, index, inv);
@@ -666,6 +669,37 @@ json::object structure(const Inventory& inv, const Index& index, string_view vie
             seeds.insert(s->path);
             if (seeds.size() == 4) break;
         }
+    }
+    json::array impact;
+    if (view == "impact_slice" && impact_hops > 1) {
+        std::vector<string> changed(seeds.begin(), seeds.end());
+        auto walked = reverse_impact(inv, index, changed, bindings, cache, impact_hops);
+        impact = walked.at("impact").as_array();
+        for (const auto& item : impact) {
+            auto path = string(item.as_object().at("path").as_string());
+            if (graph.line(path)) seeds.insert(path);
+        }
+        for (const auto& gap : walked.at("gaps").as_array())
+            graph.gaps.insert(string(gap.as_string()));
+    }
+    if (overview && task_map) {
+        std::set<string> relevant;
+        for (const auto& [path, lines] : graph.files) {
+            if (terms.contains(lower(path)) || terms.contains(lower(fs::path(path).filename().string())) ||
+                terms.contains(lower(fs::path(path).stem().string())))
+                relevant.insert(path);
+            for (auto* line : lines)
+                for (const auto& term : terms)
+                    if (lower(line->text).find(term) != string::npos) relevant.insert(path);
+        }
+        for (const auto& fact : graph.facts) {
+            if (!fact.symbol.empty() && terms.contains(lower(fact.symbol))) {
+                relevant.insert(fact.source->path);
+                if (fact.target) relevant.insert(fact.target->path);
+            }
+        }
+        if (relevant.empty()) graph.gaps.insert("task_map_empty");
+        seeds = std::move(relevant);
     }
     std::map<string, const Span*> representative;
     for (const auto& f : graph.facts) {
@@ -691,6 +725,8 @@ json::object structure(const Inventory& inv, const Index& index, string_view vie
         bool named = !f.symbol.empty() && terms.contains(lower(f.symbol));
         bool declaration = f.kind == "defines" || f.kind == "declares";
         if (history && !named && !source) continue;
+        if (overview && task_map && !seeds.contains(f.source->path) &&
+            !(f.target && seeds.contains(f.target->path))) continue;
         if (!overview && !source && !target && !named && !symbols.contains(f.symbol)) continue;
         int priority = f.basis == "textual" ? 5 : named && declaration ? 0 :
                        target || f.basis == "resolved" ? 1 : declaration && source ? 2 : 3;
@@ -713,6 +749,7 @@ json::object structure(const Inventory& inv, const Index& index, string_view vie
     for (const auto& path : anchors) if (seeds.contains(path)) add(first(path));
     if (overview) {
         for (const auto& [path, lines] : graph.files) {
+            if (task_map && !seeds.contains(path)) continue;
             if (result.size() == 64) { graph.gaps.insert("map_limit"); break; }
             add(first(path));
         }
@@ -738,8 +775,12 @@ json::object structure(const Inventory& inv, const Index& index, string_view vie
     selected = std::move(result);
     json::array gaps;
     for (const auto& gap : graph.gaps) gaps.emplace_back(gap);
-    return {{"version", 1}, {"coverage", std::move(coverage)}, {"max_hops", 1},
-            {"relationships", std::move(relationships)}, {"gaps", std::move(gaps)}};
+    json::object out{{"version", 1}, {"coverage", std::move(coverage)},
+                     {"max_hops", view == "impact_slice" ? impact_hops : 1},
+                     {"relationships", std::move(relationships)}, {"gaps", std::move(gaps)}};
+    if (!impact.empty()) out["impact"] = std::move(impact);
+    if (overview && task_map) out["task_map"] = true;
+    return out;
 }
 
 json::object structure(const Inventory& inv, const Index& index, string_view view, const string& task,
@@ -819,5 +860,59 @@ json::object reverse_impact(const Inventory& inv, const Index& index, const std:
     json::array gaps;
     for (const auto& gap : graph.gaps) gaps.emplace_back(gap);
     return {{"max_hops", max_hops}, {"impact", std::move(impact)}, {"gaps", std::move(gaps)}};
+}
+
+json::object architecture_report(const Inventory& inv, const Index& index, const Bindings& bindings,
+                                 Database* cache, const json::array& drift) {
+    Graph graph;
+    collect(graph, inv, index, cache);
+    link_calls(graph, bindings, index, inv);
+    auto subsystem = [](const string& path) {
+        auto slash = path.find('/');
+        return slash == string::npos ? string(".") : path.substr(0, slash);
+    };
+    std::map<string, json::array> groups;
+    std::map<string, std::set<string>> symbols;
+    for (const auto& [path, _] : inv.files) groups[subsystem(path)].emplace_back(path);
+    for (const auto& fact : graph.facts)
+        if ((fact.kind == "defines" || fact.kind == "declares") && fact.source)
+            symbols[subsystem(fact.source->path)].insert(fact.symbol);
+    json::array subsystems;
+    for (auto& [name, files] : groups) {
+        json::array names;
+        for (const auto& symbol : symbols[name]) names.emplace_back(symbol);
+        subsystems.emplace_back(json::object{{"name", name}, {"files", std::move(files)},
+                                             {"symbols", std::move(names)}});
+    }
+    json::array documentation;
+    for (const auto& [path, text] : inv.files) {
+        auto ext = fs::path(path).extension().string();
+        if (ext != ".md" && ext != ".txt" && fs::path(path).filename() != "README") continue;
+        for (const auto& [other, _] : inv.files) {
+            if (other != path && text.find(other) != string::npos)
+                documentation.emplace_back(json::object{{"path", path}, {"target", other},
+                                                        {"basis", "textual"}});
+        }
+    }
+    json::array constraints;
+    for (const auto& [name, files] : groups)
+        constraints.emplace_back(json::object{{"kind", "subsystem_membership"}, {"subsystem", name},
+                                              {"basis", "path_prefix"}});
+    for (const auto& fact : graph.facts) {
+        if (!fact.target || (fact.kind != "call" && fact.kind != "possible_call" && fact.kind != "imports"))
+            continue;
+        auto from = subsystem(fact.source->path), to = subsystem(fact.target->path);
+        if (from == to) continue;
+        json::object item{{"kind", "cross_subsystem"}, {"from", from}, {"to", to},
+                          {"path", fact.source->path}, {"target", fact.target->path},
+                          {"basis", fact.basis}};
+        if (!fact.status.empty()) item["status"] = fact.status;
+        constraints.emplace_back(std::move(item));
+    }
+    json::array gaps;
+    for (const auto& gap : graph.gaps) gaps.emplace_back(gap);
+    return {{"version", 1}, {"subsystems", std::move(subsystems)},
+            {"documentation", std::move(documentation)}, {"constraints", std::move(constraints)},
+            {"drift", drift}, {"gaps", std::move(gaps)}};
 }
 }
