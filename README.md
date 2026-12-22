@@ -484,9 +484,10 @@ The following flags are local CLI options or fixed at MCP launch, off by default
   impact, change, architecture, and human-review steps. It does not approve
   decisions.
 - `report --kind graph|architecture|changes|review --output FILE`: write a
-  local HTML report outside the indexed root. The review dashboard lists
-  revision IDs and statuses only. Approval still requires an interactive
-  terminal. Compact search rejects the new flags.
+  local HTML report outside the indexed root. Graph nodes and review rows
+  are clickable in the local file. The review dashboard lists revision IDs,
+  statuses, and lessons. Approval still requires an interactive terminal.
+  Compact search rejects the new flags.
 
 ## Inference and verification
 

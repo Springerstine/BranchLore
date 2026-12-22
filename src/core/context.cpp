@@ -397,7 +397,7 @@ json::object answer(Database& db, const Project& project, const Request& req, co
             packet["architecture"] = json::object{{"gaps", json::array{"structure_unavailable"}}};
 #endif
         }
-        if (req.explore) packet["explore"] = explore_plan(req.task);
+        if (req.explore) packet["explore"] = explore_plan(req.task, packet);
         if (project.retrieval == "graph") spans.clear();
         if (project.delta) packet["receipt"] = string(32,'0');
     }

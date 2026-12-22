@@ -885,16 +885,19 @@ json::object architecture_report(const Inventory& inv, const Index& index, const
                                              {"symbols", std::move(names)}});
     }
     json::array documentation;
+    json::array constraints;
     for (const auto& [path, text] : inv.files) {
         auto ext = fs::path(path).extension().string();
         if (ext != ".md" && ext != ".txt" && fs::path(path).filename() != "README") continue;
         for (const auto& [other, _] : inv.files) {
-            if (other != path && text.find(other) != string::npos)
+            if (other != path && text.find(other) != string::npos) {
                 documentation.emplace_back(json::object{{"path", path}, {"target", other},
                                                         {"basis", "textual"}});
+                constraints.emplace_back(json::object{{"kind", "documented_reference"}, {"path", path},
+                                                      {"target", other}, {"basis", "textual"}});
+            }
         }
     }
-    json::array constraints;
     for (const auto& [name, files] : groups)
         constraints.emplace_back(json::object{{"kind", "subsystem_membership"}, {"subsystem", name},
                                               {"basis", "path_prefix"}});

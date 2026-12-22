@@ -128,7 +128,10 @@ class Roadmap(unittest.TestCase):
         self.assertTrue(any(item.get("path") == "docs/pipeline.md" and
                             item.get("target") == "pipeline/read_store.cpp"
                             for item in arch["documentation"]))
-        self.assertTrue(arch["constraints"])
+        kinds = {item.get("kind") for item in arch["constraints"]}
+        self.assertTrue({"documented_reference", "subsystem_membership"} <= kinds or
+                        "cross_subsystem" in kinds)
+        self.assertTrue(any(item.get("kind") == "documented_reference" for item in arch["constraints"]))
         self.assertFalse(arch["drift"])
         (self.root / "pipeline/read_store.cpp").write_text("void read_store() {\n  int value = 9;\n}\n")
         drifted = self.context("--architecture", "on", task="read_store")["architecture"]
@@ -139,6 +142,8 @@ class Roadmap(unittest.TestCase):
         explored = self.call("explore", "--task", "read_store", "--budget-bytes", "16384")
         self.assertEqual([step["action"] for step in explored["explore"]["steps"][:3]],
                          ["context", "explain", "impact_slice"])
+        self.assertTrue(explored["explore"].get("next"))
+        self.assertTrue(explored["evidence"])
         self.assertNotIn("architecture", self.context())
         graph = self.base / "graph.html"
         review = self.base / "review.html"
@@ -148,9 +153,13 @@ class Roadmap(unittest.TestCase):
         html = graph.read_text()
         self.assertIn("pipeline/read_store.cpp", html)
         self.assertIn("<svg", html)
+        self.assertIn("data-node", html)
+        self.assertIn("addEventListener", html)
         dashboard = review.read_text()
         self.assertIn(pending["id"], dashboard)
         self.assertIn("pending", dashboard)
+        self.assertIn(self.note["lesson"], dashboard)
+        self.assertIn("data-decision", dashboard)
         self.assertNotIn("approve(", dashboard)
         self.call("report", "--kind", "review", "--output", str(self.root / "inside.html"),
                   error="input_inside_root")

@@ -110,8 +110,13 @@ json::object operate(Database& db, const Inventory& inv, string_view op, const o
     if (op == "inspect" && args.empty()) {
         Statement rows(db, "SELECT id,status,created FROM decisions ORDER BY rowid DESC");
         array entries;
-        while (rows.row()) entries.emplace_back(object{{"id",rows.text(0)}, {"status",rows.text(1)},
-                                                       {"created",rows.number(2)}});
+        while (rows.row()) {
+            auto item = decision(db, rows.text(0));
+            const auto& proposal = item.at("proposal").as_object();
+            entries.emplace_back(object{{"id",rows.text(0)}, {"status",rows.text(1)},
+                                        {"created",rows.number(2)}, {"lesson",proposal.at("lesson")},
+                                        {"scope",proposal.at("scope")}, {"anchors",proposal.at("anchors")}});
+        }
         return {{"decisions", entries}};
     }
     if ((op != "inspect" && op != "review" && op != "revoke") ||
