@@ -46,7 +46,7 @@ int cli(int argc, char** argv) {
         }
         else if (flag == "--id" || flag == "--action") args[flag.substr(2)] = value;
         else if (flag == "--graph" || flag == "--contrast" || flag == "--delta" ||
-                 flag == "--memory" || flag == "--traces") {
+                 flag == "--memory" || flag == "--traces" || flag == "--changes") {
             if ((op != "context" && op != "mcp") || (value != "on" && value != "off"))
                 throw Error("invalid_arguments");
             bool on = value == "on";
@@ -55,6 +55,7 @@ int cli(int argc, char** argv) {
             if (flag == "--delta") options.delta = on;
             if (flag == "--memory") options.memory = on;
             if (flag == "--traces") options.traces = on;
+            if (flag == "--changes") options.changes = on;
         } else if (flag == "--handle" || flag == "--anchor") {
             auto key = flag == "--handle" ? "handles" : "anchors";
             if (!args.contains(key)) args[key] = json::array{};
@@ -76,7 +77,7 @@ int cli(int argc, char** argv) {
     }
     if (seen.contains("--grouped") && !seen.contains("--compact")) throw Error("invalid_arguments");
     if (seen.contains("--compact")) {
-        for (auto flag : {"--graph", "--contrast", "--delta", "--memory", "--traces", "--retrieval"})
+        for (auto flag : {"--graph", "--contrast", "--delta", "--memory", "--traces", "--changes", "--retrieval"})
             if (seen.contains(flag)) throw Error("invalid_arguments");
         if (op == "context" && !args.contains("budget"))
             args["budget"] = json::object{{"bytes", compact_budget}};
@@ -89,6 +90,7 @@ int cli(int argc, char** argv) {
     project.memory = options.memory;
     project.traces = options.traces;
     project.delta = options.delta;
+    project.changes = options.changes;
     project.retrieval = options.retrieval;
     if (!input.empty()) {
         if (!args.empty() || fs::is_symlink(input)) throw Error("invalid_input");

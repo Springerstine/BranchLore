@@ -20,7 +20,7 @@ struct ModelError : Error { using Error::Error; };
 
 struct Project {
     fs::path root, database, model;
-    bool graph = false, contrast = false, delta = false, memory = true, traces = false;
+    bool graph = false, contrast = false, delta = false, memory = true, traces = false, changes = false;
     string retrieval = "hybrid";
     bool compact = false, grouped = false;
 };

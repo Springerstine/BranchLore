@@ -18,5 +18,7 @@ struct Bindings {
 json::object structure(const Inventory&, const Index&, string_view view, const string& task,
                        const std::vector<string>& anchors, std::vector<const Span*>& selected,
                        const Bindings& bindings, Database* cache = nullptr, const string& to = {});
+json::object reverse_impact(const Inventory&, const Index&, const std::vector<string>& changed,
+                            const Bindings& bindings, Database* cache = nullptr, int max_hops = 6);
 Bindings load_bindings(Database&,const Inventory&,const string& project);
 }

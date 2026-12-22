@@ -746,4 +746,78 @@ json::object structure(const Inventory& inv, const Index& index, string_view vie
                        const std::vector<string>& anchors, Lines& selected) {
     return structure(inv, index, view, task, anchors, selected, {});
 }
+
+json::object reverse_impact(const Inventory& inv, const Index& index, const std::vector<string>& changed,
+                            const Bindings& bindings, Database* cache, int max_hops) {
+    Graph graph;
+    collect(graph, inv, index, cache);
+    link_calls(graph, bindings, index, inv);
+    std::set<string> seeds(changed.begin(), changed.end());
+    std::map<string, std::vector<const Fact*>> definitions;
+    std::map<const Span*, const Fact*> defined;
+    for (const auto& fact : graph.facts) {
+        if (fact.kind != "defines" || !fact.source) continue;
+        definitions[fact.symbol].push_back(&fact);
+        defined[fact.source] = &fact;
+    }
+    json::array impact;
+    std::set<std::pair<string, int>> seen;
+    auto emit = [&](json::object item) {
+        if (impact.size() >= 64) {
+            graph.gaps.insert("relationship_limit");
+            return false;
+        }
+        impact.emplace_back(std::move(item));
+        return true;
+    };
+    using Node = std::pair<const Span*, string>;
+    std::deque<std::pair<Node, int>> queue;
+    std::set<Node> visited;
+    for (const auto& fact : graph.facts) {
+        if (fact.kind != "defines" || !fact.source || !seeds.contains(fact.source->path)) continue;
+        if (!seen.emplace(fact.source->path + ":" + std::to_string(fact.source->line), 0).second) continue;
+        emit({{"kind", "definition"}, {"symbol", fact.symbol}, {"path", fact.source->path},
+              {"line", fact.source->line}, {"hop", 0}, {"basis", "changed_definition"},
+              {"status", "changed"}});
+        Node node{fact.source, fact.symbol};
+        if (visited.insert(node).second) queue.emplace_back(node, 0);
+        for (auto* other : definitions[fact.symbol]) {
+            if (other->source == fact.source) continue;
+            emit({{"kind", "definition"}, {"symbol", other->symbol}, {"path", other->source->path},
+                  {"line", other->source->line}, {"hop", 0}, {"basis", "syntactic"},
+                  {"status", definitions[fact.symbol].size() > 1 ? "ambiguous" : "lookalike"}});
+        }
+    }
+    while (!queue.empty()) {
+        auto [current, depth] = queue.front();
+        queue.pop_front();
+        if (depth == max_hops) {
+            graph.gaps.insert("hop_limit");
+            continue;
+        }
+        for (const auto& fact : graph.facts) {
+            if (fact.kind != "call" && fact.kind != "possible_call") continue;
+            bool matched = fact.target == current.first;
+            if (!matched && !fact.target && fact.symbol == current.second) matched = true;
+            if (!matched || !fact.owner) continue;
+            json::object item{{"kind", fact.kind}, {"basis", fact.basis}, {"path", fact.source->path},
+                              {"line", fact.source->line}, {"symbol", fact.symbol},
+                              {"caller", fact.caller}, {"caller_line", fact.owner->line},
+                              {"hop", depth + 1}};
+            if (!fact.status.empty()) item["status"] = fact.status;
+            else if (fact.target) {
+                item["target"] = fact.target->path;
+                item["target_line"] = fact.target->line;
+                item["status"] = fact.basis == "resolved" ? "resolved" : "name_only";
+            }
+            if (fact.status == "ambiguous") graph.gaps.insert("ambiguous_calls");
+            emit(std::move(item));
+            Node next{fact.owner, fact.caller};
+            if (visited.insert(next).second) queue.emplace_back(next, depth + 1);
+        }
+    }
+    json::array gaps;
+    for (const auto& gap : graph.gaps) gaps.emplace_back(gap);
+    return {{"max_hops", max_hops}, {"impact", std::move(impact)}, {"gaps", std::move(gaps)}};
+}
 }

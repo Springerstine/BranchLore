@@ -464,6 +464,14 @@ The following flags are local CLI options or fixed at MCP launch, off by default
   Replace the receipt afterwards. A full packet resets the base. The last 64
   projections expire after 15 minutes; missing, incompatible or foreign IDs
   yield fresh responses. See [replay tests](tests/memory.py).
+- `--changes on`: attach a snapshot-to-snapshot change report to ordinary
+  `context`. Default `find_code` ranking is unchanged. The report names the
+  prior snapshot, changed files, bounded reverse impact, look-alike symbols,
+  withheld decisions, current versus stale check reports, and verification
+  gaps. Ambiguous names stay unresolved. A stale imported report is listed as
+  `stale_snapshot`, not reused as current evidence. Compact search rejects
+  the flag. Compare ordinary and change-aware packets with
+  `python3 -B eval/change_aware.py --exe build/repomem`.
 
 ## Inference and verification
 

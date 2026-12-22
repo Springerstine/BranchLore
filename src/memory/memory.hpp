@@ -11,6 +11,7 @@ json::object import_report(Database&, const Inventory&, const json::object&);
 void checks(Database&, const Inventory&, json::object&, bool traces, std::vector<const Span*>&, const Index&);
 void lessons(Database&, const Inventory&, const Project&, const string& task,
              const json::object& args, std::vector<const Span*>&, const Index&, json::object&);
+json::object change_report(Database&, const Inventory&, const Project&, const Index&);
 void validate_guard(const json::object&, const Inventory&);
 bool contrast(Database&, const json::object&, const Inventory&, const json::object&, json::object&, json::object&);
 json::object continuation(Database&, const Project&, const json::object& args, json::object packet);

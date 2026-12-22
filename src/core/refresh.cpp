@@ -60,10 +60,17 @@ void update_files(Database& db, const Inventory& inv, Embeddings& embeddings, bo
             span.write();
         }
     }
-    Statement update(db, "UPDATE meta SET snapshot=?,model=?,generation=lower(hex(randomblob(16))),changed=?");
-    update.bind(1, inv.snapshot);
-    update.bind(2, embeddings.key);
-    update.bind(3, static_cast<int>(changed));
+    string prior;
+    {
+        Statement current(db, "SELECT snapshot FROM meta");
+        if (!current.row()) throw Error("storage_corrupt");
+        prior = current.text(0);
+    }
+    Statement update(db, "UPDATE meta SET prior_snapshot=?,snapshot=?,model=?,generation=lower(hex(randomblob(16))),changed=?");
+    update.bind(1, prior);
+    update.bind(2, inv.snapshot);
+    update.bind(3, embeddings.key);
+    update.bind(4, static_cast<int>(changed));
     update.write();
 }
 }

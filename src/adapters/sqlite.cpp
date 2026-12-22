@@ -48,7 +48,14 @@ void Database::migrate() {
             CREATE TABLE guard_results(id TEXT PRIMARY KEY, inputs TEXT, difference TEXT);
             PRAGMA user_version=3;
         )SQL");
-    } else if (version != "3") {
+        version = "3";
+    }
+    if (version == "3") {
+        exec(R"SQL(
+            ALTER TABLE meta ADD COLUMN prior_snapshot TEXT DEFAULT '';
+            PRAGMA user_version=4;
+        )SQL");
+    } else if (version != "4") {
         throw Error("unsupported_schema");
     }
 }

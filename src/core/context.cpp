@@ -384,6 +384,7 @@ json::object answer(Database& db, const Project& project, const Request& req, co
         }
         lessons(db,inv,project,req.task,args,spans,index,packet);
         checks(db,inv,packet,project.traces,spans,index);
+        if (project.changes) packet["changes"] = change_report(db,inv,project,index);
         if (project.retrieval == "graph") spans.clear();
         if (project.delta) packet["receipt"] = string(32,'0');
     }
