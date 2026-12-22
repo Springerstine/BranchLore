@@ -521,7 +521,13 @@ and the only person with write access to the upstream repository.
 
 ## License
 
-BranchLore is open source under the [MIT License](LICENSE). You can use,
-modify and distribute it, including commercially. Keep the copyright and
-permission notices in all copies or substantial portions of the software.
+Copyright (C) 2026 Springerstine
+
+You may redistribute and modify BranchLore under the terms of the
+[GNU General Public License](LICENSE) as published by the Free Software
+Foundation, either version 3 or (at your option) any later version
+(`GPL-3.0-or-later`).
+
+BranchLore comes without any warranty, including the implied warranties
+of merchantability or fitness for a particular purpose.
 External dependencies retain their own licenses.
