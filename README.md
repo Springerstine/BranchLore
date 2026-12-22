@@ -11,7 +11,7 @@ Protocol (MCP). Keyword search works without a model or API key.
 [Quick start](#quick-start) · [Build](#build) · [CLI](#read-evidence) ·
 [MCP](#connect-an-mcp-client) · [Reviewed memory](#test-a-decision-across-sessions) ·
 [Privacy](#privacy-and-storage) · [Troubleshooting](#troubleshooting) ·
-[Contributing](#contributing)
+[Contributing](#contributing) · [License](#license)
 
 > [!NOTE]
 > **Development preview.** Tested on macOS arm64. The filesystem and terminal
@@ -519,9 +519,9 @@ and the only person with write access to the upstream repository.
    Describe the problem, the change, the checks you ran and any skipped tests.
    Only the maintainer can merge changes upstream.
 
-### License
+## License
 
-This repository is public and can be viewed and forked on GitHub. No
-open-source license has been selected for BranchLore. See
-[GitHub's licensing guidance](https://docs.github.com/en/repositories/managing-your-repositorys-settings-and-features/customizing-your-repository/licensing-a-repository)
-for what that means. External dependencies retain their own licenses.
+BranchLore is open source under the [MIT License](LICENSE). You can use,
+modify and distribute it, including commercially. Keep the copyright and
+permission notices in all copies or substantial portions of the software.
+External dependencies retain their own licenses.
