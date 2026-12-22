@@ -12,6 +12,21 @@ using json::array;
 using json::object;
 using json::value;
 
+object search_tool(bool grouped) {
+    object properties{
+        {"task", object{{"type","string"},{"minLength",1},{"maxLength",max_line}}},
+        {"scope", object{{"type","string"},{"description","Project-relative directory"},{"minLength",1},{"maxLength",2048}}},
+        {"around", object{{"type","integer"},{"minimum",0},{"maximum",max_around}}}
+    };
+    if (grouped) properties["focus"] = object{{"type","string"},{"minLength",1},{"maxLength",2060}};
+    return {{"name","search"},
+            {"description",grouped
+                ? "Source [path,line,text], repeated path omitted. Focus path:line; around adds context."
+                : "Find source [path, first line, text]. Optional around adds lines on each side."},
+            {"inputSchema",object{{"type","object"},{"additionalProperties",false},
+                                  {"required",array{"task"}},{"properties",properties}}}};
+}
+
 object proposal_tool() {
     object fields;
     array required;
@@ -43,7 +58,9 @@ object tool(bool expand, bool delta) {
     } else {
         properties["task"] = object{{"type", "string"}, {"minLength", 1}, {"maxLength", max_line}};
         properties["view"] = object{{"type", "string"},
-            {"enum", array{"find_code","repo_map","impact_slice","symbol_history"}}};
+            {"enum", array{"find_code","repo_map","impact_slice","symbol_history","path","explain"}}};
+        properties["to"] = object{{"type","string"},{"minLength",1},{"maxLength",192},
+            {"description","Only for path: task is the start symbol, to is the destination. Explain takes one symbol."}};
         properties["anchors"] = object{{"type","array"},{"minItems",1},{"maxItems",16},
             {"items",object{{"type","string"},{"minLength",1},{"maxLength",2048}}}};
         properties["phase"] = object{{"type","string"},{"minLength",1},{"maxLength",64}};
@@ -78,6 +95,15 @@ struct Call {
     object args;
     bool cancelled = false;
 };
+
+bool valid_tool(const object& params, bool compact) {
+    auto* name = params.if_contains("name");
+    auto* args = params.if_contains("arguments");
+    if (!name || !name->is_string() || !args || !args->is_object()) return false;
+    const auto& op = name->as_string();
+    if (compact) return op == "search" && !args->as_object().contains("budget");
+    return op == "context" || op == "expand" || (op == "propose" && args->as_object().size() == 7);
+}
 
 object invoke(const Project& project, const Call& call) {
     try {
@@ -181,18 +207,24 @@ void serve(const Project& project) {
         } else if (state != State::ready) {
             send(*id, failure(-32002, "not_initialized"));
         } else if (method == "tools/list") {
-            send(*id, {{"result", object{{"tools", array{tool(false,project.delta),tool(true,false),proposal_tool()}}}}});
+            auto tools = project.compact ? array{search_tool(project.grouped)}
+                                         : array{tool(false,project.delta),tool(true,false),proposal_tool()};
+            send(*id, {{"result", object{{"tools", std::move(tools)}}}});
         } else if (method == "tools/call") {
-            if (!params["name"].is_string() ||
-                (params.at("name").as_string() != "context" && params.at("name").as_string() != "expand" &&
-                 params.at("name").as_string() != "propose") ||
-                !params["arguments"].is_object() ||
-                (params.at("name").as_string() == "propose" && params.at("arguments").as_object().size() != 7)) {
+            if (!valid_tool(params, project.compact)) {
                 send(*id, failure(-32602, "invalid_tool"));
-            } else if (calls.size() >= 32) {
+                continue;
+            }
+            if (calls.size() >= 32) {
                 send(*id, failure(-32000, "busy"));
             } else {
-                calls.push_back({*id, string(params.at("name").as_string()), params.at("arguments").as_object()});
+                auto& args = params.at("arguments").as_object();
+                string op(params.at("name").as_string());
+                if (project.compact) {
+                    op = "context";
+                    args["budget"] = object{{"bytes", compact_budget}};
+                }
+                calls.push_back({*id, std::move(op), std::move(args)});
                 wake.notify_one();
             }
         } else {

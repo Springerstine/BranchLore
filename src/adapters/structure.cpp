@@ -29,6 +29,8 @@ struct Fact {
     string basis;
     const Span* target = nullptr;
     string status;
+    string caller;
+    const Span* owner = nullptr;
 };
 
 struct Graph {
@@ -51,7 +53,7 @@ struct Graph {
             gaps.insert("extraction_limit");
             return;
         }
-        facts.push_back({s, string(kind), string(name), string(basis), target, string(status)});
+        facts.push_back({s, string(kind), string(name), string(basis), target, string(status), {}});
     }
 
     const Span* relative(const string& from, string_view name) const {
@@ -185,7 +187,31 @@ void extract(Graph& graph, const string& path, string_view text, string_view lan
             graph.gaps.insert("unsupported_symbol");
             return;
         }
+        auto before = graph.facts.size();
         graph.add(location(name), relation, symbol, "syntactic", nullptr, dynamic ? "dynamic_unknown" : "");
+        if (relation != "possible_call" || before == graph.facts.size()) return;
+        // Use syntax ancestry, not the preceding definition (which may be a sibling).
+        auto parent = ts_node_parent(node);
+        for (int depth = 0; depth < 64 && !ts_node_is_null(parent); ++depth, parent = ts_node_parent(parent)) {
+            auto t = type(parent);
+            if (t == "lambda_expression" || t == "lambda") return;
+            TSNode owner{};
+            if (t == "function_definition") owner = declarator(parent);
+            else if (t == "method" || t == "singleton_method" || t == "method_definition" ||
+                     t == "function_declaration" || t == "generator_function_declaration")
+                owner = field(parent, "name");
+            else if (t == "arrow_function" || t == "function_expression" || t == "generator_function") {
+                auto variable = ts_node_parent(parent);
+                if (type(variable) != "variable_declarator") return;
+                owner = field(variable, "name");
+            } else continue;
+            auto id = value(owner);
+            if (!id.empty() && id.size() <= 192 && std::ranges::all_of(id, identifier)) {
+                graph.facts.back().caller = id;
+                graph.facts.back().owner = location(owner);
+            }
+            return;
+        }
     }
 }
 #endif
@@ -317,7 +343,7 @@ void scripts(Graph& graph, const string& path, const string& text) {
 bool cached_syntax(Database* db, Graph& graph, const string& path, const string& text, const string& lang) {
 #ifdef BRANCHLORE_TREE_SITTER
     if (db) {
-        const string key = digest("syntax-v1:" + lang + ":" + text);
+        const string key = digest("syntax-v2:" + lang + ":" + text);
         Statement cached(*db, "SELECT facts FROM syntax_outputs WHERE path=? AND key=?");
         cached.bind(1,path);
         cached.bind(2,key);
@@ -327,8 +353,13 @@ bool cached_syntax(Database* db, Graph& graph, const string& path, const string&
                 const auto& fact = item.as_array();
                 auto line = graph.line(path,static_cast<int>(fact.at(0).as_int64()));
                 if (!line) throw Error("storage_corrupt");
+                auto before = graph.facts.size();
                 graph.add(line,string(fact.at(1).as_string()),string(fact.at(2).as_string()),
                           "syntactic",nullptr,string(fact.at(3).as_string()));
+                if (before != graph.facts.size() && fact.size() == 6) {
+                    graph.facts.back().caller = string(fact.at(4).as_string());
+                    graph.facts.back().owner = graph.line(path,static_cast<int>(fact.at(5).as_int64()));
+                }
             }
             return true;
         }
@@ -344,7 +375,12 @@ bool cached_syntax(Database* db, Graph& graph, const string& path, const string&
             const auto& f = graph.facts[n];
             // Imports depend on directory membership, including files that did not exist yet.
             if (f.kind == "imports" || f.target) return true;
-            facts.emplace_back(json::array{f.source->line,f.kind,f.symbol,f.status});
+            json::array row{f.source->line,f.kind,f.symbol,f.status};
+            if (f.owner) {
+                row.emplace_back(f.caller);
+                row.emplace_back(f.owner->line);
+            }
+            facts.emplace_back(std::move(row));
         }
         Statement save(*db,"INSERT OR REPLACE INTO syntax_outputs VALUES(?,?,?)");
         save.bind(1,path);
@@ -470,6 +506,115 @@ json::object describe(const Fact& fact, const Bindings& bindings) {
     return out;
 }
 
+struct Report {
+    Graph& graph;
+    const Bindings& bindings;
+    Lines& spans;
+    std::set<const Span*> seen;
+    json::array links;
+
+    Report(Graph& g, const Bindings& b, Lines& s) : graph(g), bindings(b), spans(s) { spans.clear(); }
+
+    void cite(const Span* line) {
+        if (line && seen.insert(line).second) spans.push_back(line);
+    }
+
+    void link(const Fact& f) {
+        if (links.size() >= 64) {
+            graph.gaps.insert("relationship_limit");
+            return;
+        }
+        auto item = describe(f,bindings);
+        if (f.owner) {
+            item["caller"] = f.caller;
+            item["caller_line"] = f.owner->line;
+        }
+        links.emplace_back(std::move(item));
+        cite(f.owner);
+        cite(f.source);
+        cite(f.target);
+    }
+
+    json::object finish(json::object coverage, int hops, json::object data) {
+        json::array gaps;
+        for (const auto& gap : graph.gaps) gaps.emplace_back(gap);
+        data["version"] = 1;
+        data["coverage"] = std::move(coverage);
+        data["max_hops"] = hops;
+        data["relationships"] = std::move(links);
+        data["gaps"] = std::move(gaps);
+        return data;
+    }
+};
+
+string trace(Report& report, const string& start, const string& end) {
+    auto& graph = report.graph;
+    using Node = std::pair<const Span*,string>;
+    std::map<string,std::vector<const Fact*>> definitions;
+    std::map<Node,std::vector<const Fact*>> outgoing;
+    for (const auto& f : graph.facts) {
+        if (f.kind == "defines") definitions[f.symbol].push_back(&f);
+        if (f.owner) outgoing[{f.owner,f.caller}].push_back(&f);
+    }
+    bool ambiguous = false, missing = false;
+    for (const auto& name : {start,end}) {
+        if (name.empty()) continue;
+        const auto& matches = definitions[name];
+        if (matches.empty()) missing = true;
+        if (matches.size() > 1) {
+            ambiguous = true;
+            for (auto* match : matches) report.link(*match);
+        }
+    }
+    if (missing) graph.gaps.insert("definition_unavailable");
+    if (ambiguous) return "ambiguous";
+    if (missing) return "unknown";
+    const auto& entry = *definitions.at(start).front();
+    if (end.empty()) {
+        report.link(entry);
+        for (const auto& f : graph.facts)
+            if ((f.owner == entry.source && f.caller == start) ||
+                (f.target == entry.source && f.symbol == start && (f.kind == "call" || f.kind == "possible_call")))
+                report.link(f);
+        return "definition";
+    }
+    const Node root{entry.source,start}, goal{definitions.at(end).front()->source,end};
+    report.cite(root.first);
+    if (root == goal) return "same_definition";
+    std::deque<std::pair<Node,int>> queue{{root,0}};
+    std::map<Node,const Fact*> previous{{root,nullptr}};
+    while (!queue.empty()) {
+        auto [current,depth] = queue.front();
+        queue.pop_front();
+        if (depth == 6) {
+            graph.gaps.insert("hop_limit");
+            break;
+        }
+        for (auto* f : outgoing[current]) {
+            if (!f->target) {
+                graph.gaps.insert(f->status == "ambiguous" ? "ambiguous_calls" :
+                                  f->status == "dynamic_unknown" ? "dynamic_dispatch" : "unresolved_calls");
+                continue;
+            }
+            Node next{f->target,f->symbol};
+            if (!previous.emplace(next,f).second) continue;
+            if (next == goal) {
+                std::vector<const Fact*> chain;
+                bool candidate = false;
+                for (auto* edge = f; edge; edge = previous.at({edge->owner,edge->caller})) {
+                    chain.push_back(edge);
+                    candidate |= edge->basis != "resolved";
+                }
+                for (auto it = chain.rbegin(); it != chain.rend(); ++it) report.link(**it);
+                return candidate ? "candidate" : "resolved";
+            }
+            queue.emplace_back(next,depth + 1);
+        }
+    }
+    graph.gaps.insert("no_supported_path");
+    return "unknown";
+}
+
 void mentions(Graph& graph, const Index& index, const std::set<string>& seeds,
               const std::set<string>& symbols) {
     std::set<std::pair<const Span*, string>> covered;
@@ -498,10 +643,16 @@ void mentions(Graph& graph, const Index& index, const std::set<string>& seeds,
 }
 
 json::object structure(const Inventory& inv, const Index& index, string_view view, const string& task,
-                       const std::vector<string>& anchors, Lines& selected, const Bindings& bindings, Database* cache) {
+                       const std::vector<string>& anchors, Lines& selected, const Bindings& bindings, Database* cache,
+                       const string& to) {
     Graph graph;
     auto coverage = collect(graph, inv, index, cache);
     link_calls(graph, bindings, index, inv);
+    if (view == "path" || view == "explain") {
+        Report report(graph,bindings,selected);
+        auto result = trace(report,task,to);
+        return report.finish(std::move(coverage),to.empty() ? 1 : 6,{{"view",view},{"result",result}});
+    }
     bool overview = view == "repo_map", history = view == "symbol_history";
     std::set<string> seeds, terms, symbols;
     words(task, [&](string_view word) { terms.insert(lower(string(word))); });

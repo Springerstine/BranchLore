@@ -15,13 +15,13 @@ string field(const json::object& obj, const char* key, size_t limit, const char*
     return text;
 }
 
-void check_path(const string& path) {
+void check_path(const string& path, const char* error) {
     fs::path p(path);
     if (path.empty() || path.size() > 2048 || p.is_absolute() || p.generic_string() != path ||
         path.find_first_of("\\:") != string::npos || path.find('\0') != string::npos)
-        throw Error("blocked_path");
+        throw Error(error);
     for (const auto& part : p)
-        if (part.empty() || part.string().starts_with('.')) throw Error("blocked_path");
+        if (part.empty() || part.string().starts_with('.')) throw Error(error);
 }
 
 void confirm(const json::object& preview) {

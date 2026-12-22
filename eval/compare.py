@@ -1,7 +1,7 @@
 """Replay inert retrieval fixtures, or score matched independent evaluator records."""
 
 import argparse
-from collections import defaultdict
+from collections import Counter, defaultdict
 import hashlib
 import json
 import math
@@ -212,6 +212,83 @@ def score(rows, min_families=None):
             "min_families": min_families, "repair_gates": gates}
 
 
+def agent_usage(rows, edited):
+    fields = {"input_tokens", "cached_input_tokens", "output_tokens", "generation_tokens", "total_tokens"}
+    totals = Counter(requests=0, failed_requests=0)
+    complete = True
+    for number, row in enumerate(rows, 1):
+        if "requests" not in row:
+            complete = False
+            continue
+        requests = row["requests"]
+        if not isinstance(requests, list) or not requests:
+            raise ValueError(f"row {number}: expected nonempty request list")
+        inputs = 0
+        for index, req in enumerate(requests, 1):
+            if req is None:
+                complete = False
+                continue
+            if (not isinstance(req, dict) or set(req) != fields | {"failed"} or
+                    type(req["failed"]) is not bool or
+                    any(type(req[k]) is not int or req[k] < 0 for k in fields) or
+                    req["cached_input_tokens"] > req["input_tokens"] or
+                    req["total_tokens"] != req["input_tokens"] + req["output_tokens"] + req["generation_tokens"]):
+                raise ValueError(f"row {number}: invalid usage for request {index}")
+            inputs += req["input_tokens"]
+            totals["requests"] += 1
+            totals["failed_requests"] += req["failed"]
+            for field in fields:
+                totals[field] += req[field]
+        if None not in requests and row["schema_tokens"] is not None and row["schema_tokens"] > inputs:
+            raise ValueError(f"row {number}: schema cost exceeds full input")
+    if not complete:
+        return None
+    return dict(totals, fresh_input_tokens=totals["input_tokens"] - totals["cached_input_tokens"],
+                tokens_per_attempt=totals["total_tokens"] / len(rows),
+                tokens_per_edited_attempt=totals["total_tokens"] / edited if edited else None)
+
+
+def tool_fit(rows):
+    if not rows:
+        raise ValueError("no tool observations")
+    retrieval = Counter()
+    edits = Counter()
+    fields = {"exposed", "retrieval", "edits", "exhausted", "schema_tokens"}
+    outcomes = {"malformed", "invalid", "tool_error", "truncated", "packet", "relevant", "unknown"}
+    edit_results = {"accepted", "stale_snapshot", "empty_match", "match_not_found",
+                    "ambiguous_match", "unchanged_replacement", "rejected", "unknown"}
+    for number, row in enumerate(rows, 1):
+        if not isinstance(row, dict) or set(row) - {"requests"} != fields:
+            raise ValueError(f"row {number}: expected only tool observation fields")
+        tokens = row["schema_tokens"]
+        if (type(row["exposed"]) is not bool or type(row["exhausted"]) is not bool or
+                (tokens is not None and (type(tokens) is not int or tokens < 0))):
+            raise ValueError(f"row {number}: invalid exposure, exhaustion or schema cost")
+        for field, allowed in (("retrieval", outcomes), ("edits", edit_results)):
+            if not isinstance(row[field], list) or any(not isinstance(x, str) or x not in allowed
+                                                       for x in row[field]):
+                raise ValueError(f"row {number}: invalid {field} outcomes")
+        if not row["exposed"] and (row["retrieval"] or tokens):
+            raise ValueError(f"row {number}: retrieval or schema cost without exposure")
+        retrieval.update(row["retrieval"])
+        edits.update(row["edits"])
+
+    costs = [row["schema_tokens"] for row in rows]
+    packets = retrieval["packet"] + retrieval["relevant"]
+    edited = sum("accepted" in r["edits"] for r in rows)
+    return dict(attempts=len(rows), exposed=sum(r["exposed"] for r in rows),
+                exposed_without_call=sum(r["exposed"] and not r["retrieval"] for r in rows),
+                attempted_retrieval=sum(bool(r["retrieval"]) for r in rows),
+                valid_calls=packets + retrieval["tool_error"] + retrieval["truncated"],
+                successful_packets=packets, relevant_attempts=sum("relevant" in r["retrieval"] for r in rows),
+                edit_attempts=sum(edits.values()),
+                attempts_with_accepted_edit=edited, agent_usage=agent_usage(rows, edited),
+                relevant_and_edited_attempts=sum("relevant" in r["retrieval"] and "accepted" in r["edits"]
+                                                 for r in rows),
+                exhausted=sum(r["exhausted"] for r in rows), retrieval=retrieval, edits=edits,
+                schema_tokens=None if None in costs else sum(costs))
+
+
 def prefix(rows):
     orders = {"relevance", "canonical", "stable_first"}
     groups = defaultdict(dict)
@@ -241,6 +318,7 @@ if __name__ == "__main__":
     mode.add_argument("--exe")
     mode.add_argument("--attempts", type=Path)
     mode.add_argument("--prefix", type=Path)
+    mode.add_argument("--tool-fit", type=Path)
     parser.add_argument("--model")
     parser.add_argument("--min-families", type=int,
                         help="predeclared minimum independent task families for --attempts (at least 2)")
@@ -251,8 +329,12 @@ if __name__ == "__main__":
         result = replay(args.exe, args.model)
     else:
         try:
-            records = [json.loads(line) for line in (args.attempts or args.prefix).read_text().splitlines()]
-            result = score(records, args.min_families) if args.attempts else prefix(records)
+            source = args.attempts or args.prefix or args.tool_fit
+            records = [json.loads(line) for line in source.read_text().splitlines()]
+            if args.tool_fit:
+                result = tool_fit(records)
+            else:
+                result = score(records, args.min_families) if args.attempts else prefix(records)
         except (OSError, ValueError, KeyError) as exc:
             parser.error(str(exc))
     print(json.dumps(result, indent=2))

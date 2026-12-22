@@ -165,6 +165,110 @@ build/repomem expand --root tests/fixtures/registry --state-dir "$state" \
 Handles belong to the indexed generation. If the source changes, request
 fresh context rather than treating a handle as a permanent bookmark.
 
+### Compact source search
+
+Use `--compact` for source-only lookups. From the quick start:
+
+```sh
+build/repomem context --compact --root tests/fixtures/registry \
+  --state-dir "$state" --task stale --around 1 --json
+```
+
+```json
+{"mode":"lexical_only","excluded":0,"partial_paths":0,"omitted":0,"lines":[["check.txt",1,"missing = present_names - listed_names\nstale = listed_names - present_names"]]}
+```
+
+Each result is `[relative path, first line (one-based), text]`. Start with
+matches alone. `--around N` adds up to 0–4 lines on each side of **each**
+hit (default 0). Windows can overlap. They stop at file boundaries or
+overlong lines. Line separators are normalized to `\n`; indentation and
+blank lines are preserved. Reread current bytes before editing.
+
+`excluded` and `partial_paths` describe inventory limits; `omitted` counts
+ranked hits that did not fit. The CLI defaults to 4,096 bytes; override with
+`--budget-bytes`. Windows are not cut to fit. If even the first hit cannot
+fit, reduce the radius or use a larger CLI budget.
+
+This profile does not return snapshot IDs, handles, reviewed guidance,
+check reports or structural views. Use normal `context` for those, or for
+anchors, retrieval options and experiments. Ranking and source filtering
+are unchanged.
+
+### Grouped results and focused reads
+
+Add `--grouped` to `--compact` to reduce repeated paths and overlapping
+context. First find a match, then request context for just that location:
+
+```sh
+build/repomem context --compact --grouped --root tests/fixtures/registry \
+  --state-dir "$state" --task stale --json
+build/repomem context --compact --grouped --root tests/fixtures/registry \
+  --state-dir "$state" --task stale --focus check.txt:2 --around 1 --json
+```
+
+The first lookup returns:
+
+```json
+{"mode":"lexical_only","rows":[["check.txt",2,"stale = listed_names - present_names"]]}
+```
+
+In `rows`, `[first_line, text]` inherits the preceding row's path **within
+this response**. Start a new path with `[path, first_line, text]`. Windows
+skip lines already returned, so a row can be just the rest of a window.
+Absent `excluded`, `partial_paths` and `omitted` counts mean zero.
+`omitted` counts hits left out by the byte cap, not hits outside a focus.
+
+Use `path:line` from a lookup without surrounding lines. The server repeats
+the search and accepts only a current match; `invalid_focus` means search
+again. A focus is not a snapshot handle or permission to write.
+
+### Search one directory
+
+When you know the component, add `--scope` to compact search, with or
+without `--grouped`:
+
+```sh
+build/repomem context --compact --grouped --root tests/fixtures/registry \
+  --state-dir "$state" --task First --scope entries --json
+```
+
+The result is `["entries/alpha.txt",1,"First entry"]` in `rows`. Paths
+remain relative to the project root, including in `--focus`. Repeat the
+scope on follow-up requests. Only matches and linked files within that
+directory are returned. Use a project-relative directory with at least
+one eligible file. A trailing slash is optional. Absolute paths, traversal,
+hidden directories, links, files and missing directories give `invalid_scope`.
+Correct the path or omit the option to search the whole project.
+
+Unlike changing `--root`, this keeps one project and index. Coverage counts
+and freshness checks still cover the whole project. An edit outside the
+directory can invalidate an earlier handle. Scope narrows results; it is
+not an access control.
+
+### Prepare an exact edit in a Python host
+
+The optional [exact edit helper](eval/exact_edit.py) returns replacement
+bytes in memory. It does not open files or give MCP clients write access.
+Keep the full UTF-8 bytes from the host's original read as `expected`.
+Pass a fresh read of the same file as `current` and use untrimmed text for
+`old`. For example, from the project root:
+
+```python
+from eval.exact_edit import replace_exact
+
+expected = b"void refresh() {\r\n    old_helper();\r\n}\r\n"
+current = expected  # Simulate a fresh read of an unchanged file.
+edited = replace_exact(current, expected=expected,
+                       old="    old_helper();", new="    new_helper();")
+assert edited == b"void refresh() {\r\n    new_helper();\r\n}\r\n"
+```
+
+The helper raises `ValueError` for a stale snapshot, empty or missing
+search text, multiple matches (including overlaps), or an unchanged
+replacement. An empty `new` deletes the match. On failure, reread the
+source and revise the edit rather than guessing. The host must authorize
+the target and check the file version again when applying the edit.
+
 ## Connect an MCP client
 
 Configure a client that supports local stdio servers. For example, this is
@@ -202,6 +306,19 @@ budget fails. Unavailable handles produce per-item errors, exit 1 on CLI
 or `isError` via MCP. Cancellation suppresses a pending response; it does
 not interrupt a running native call.
 
+For **compact MCP**, append `--compact` to the server's launch arguments.
+It advertises and accepts only `search`, with arguments `{"task":"stale"}`
+or `{"task":"stale","around":1}`. It returns the same
+[compact source format](#compact-source-search) with a fixed 4,096-byte
+cap. Budget overrides, `context`, `expand` and `propose` are rejected.
+Omit the flag for the normal three-tool interface.
+
+Both compact formats accept a [directory scope](#search-one-directory)
+per call, for example `{"task":"First","scope":"entries"}`.
+Launch with `--compact --grouped` for the [grouped format](#grouped-results-and-focused-reads).
+The same `search` tool then also accepts `focus`, for example
+`{"task":"stale","focus":"check.txt:2","around":1}`.
+
 ## Privacy and storage
 
 > [!IMPORTANT]
@@ -223,6 +340,19 @@ rules without opening project config. Linked worktrees are rejected, not followe
 Hidden, ignored, vendor, generated, binary, linked and common secret-bearing
 files are filtered conservatively; this is not a general secret detector.
 Files over 4 MiB and lines over 4,096 bytes reduce reported coverage.
+
+Compact lexical search loads indexed lines only for candidate files and
+one-hop links. Before committing, BranchLore walks the project again and
+compares eligible files byte for byte with the first scan. Unchanged bytes
+need no second hash or content classification. File size and timestamps
+alone never establish freshness.
+
+`coverage.complete` describes **eligible** input, not the entire checkout.
+When entries are excluded, normal `context` and `expand` include `coverage.excluded`
+and a warning in `unknowns`. Each skipped directory counts once; names and
+contents are not returned. `index` and `status` always report the top-level
+`excluded` count. A search miss does not establish absence in excluded or
+partially indexed files.
 
 ## Structure and history
 
@@ -384,6 +514,134 @@ For a reproducible problem, [open an issue](https://github.com/Springerstine/Bra
 with your platform, build options, a minimal synthetic example and the
 expected versus actual result. Do not paste private code, databases, access
 tokens or full agent transcripts.
+
+## Developing BranchLore with BranchLore
+
+Use the source directory for a focused lookup, then inspect possible callers
+with a structure-enabled build. Run from the checkout with a private state
+directory outside it:
+
+```sh
+state=$(mktemp -d)
+build/repomem context --root src --state-dir "$state" \
+  --task partial_paths --budget-bytes 4096 --json
+build/repomem context --root src --state-dir "$state" \
+  --task coverage --view impact_slice --anchor core/context.cpp \
+  --budget-bytes 8192 --json
+```
+
+Paths are relative to `src`. Check the cited lines before editing. Inferred
+calls are leads, not proof. Check `coverage` and `unknowns` too: the filter
+can exclude source that contains its own private-key detection marker.
+
+Run the [self-benchmark](eval/self_bench.py) in a Git checkout after rebuilding:
+
+```sh
+python3 -B eval/self_bench.py --exe build/repomem
+```
+
+It copies selected working-tree sources, tests, fixtures, evaluation and
+build scripts, README and license into a temporary file-only project with
+separate private state. It uses tracked paths plus the exact-edit helper,
+not the benchmark driver, build trees, weights or private logs. The only
+source edit is to the copy. Compare runs on the same corpus and Release build.
+
+The JSON reports fresh indexing, ten unchanged refreshes, one edited refresh
+and three lexical queries at 4,096 bytes. After one warmup per query, it
+alternates CLI and MCP order for 30 pairs, reporting median and p95.
+CLI includes process startup; MCP uses one initialized stdio process.
+Check rank, returned and omitted spans alongside timings. A wrong citation,
+missing implementation, differing packets, stale handle accepted or missed
+edit fails the command. These scripted checks do not measure agent adoption.
+
+### Compare lookup tokens
+
+The optional [token benchmark](eval/token_bench.py) needs `rg`, Node.js
+and a local `gpt-tokenizer` installation. To provision the counter separately
+from the checkout, use a trusted npm cache or registry once:
+
+```sh
+tools=$(mktemp -d)
+npm install --prefix "$tools" --ignore-scripts --no-save --no-audit --no-fund gpt-tokenizer@3.4.0
+NODE_PATH="$tools/node_modules" python3 -B eval/token_bench.py --exe build/repomem
+```
+
+The benchmark runs offline. It uses the same disposable source selection,
+three single-line edit targets and three nine-line comprehension windows.
+`rg` is literal search. `normal`, `compact` and `grouped` measure actual
+MCP results. `windows` and `grouped_windows` request four lines on each
+side of every comprehension hit. `focused` counts **both** the initial
+grouped search and a focused MCP request for each comprehension target.
+`scoped` repeats that strategy with the known top-level directory (`src`
+or `eval`) on both calls. Compare it with `rg_scoped`, which gets the
+same directory hint. All MCP profiles share the same project index.
+The script knows the target locations; it does not test model selection.
+Other methods pay for a numbered, targeted read if context is missing.
+
+`warm_mcp` reports per-call median and p95 for `focused` and `scoped` in
+one initialized grouped server. After collecting reference responses it
+alternates request order for ten rounds of six searches and three follow-ups
+per strategy (90 calls each). Each response must match its reference.
+
+In one Apple M1 Max Release run (lexical only, 42 staged files, 303,296
+bytes, 40 indexed files, 5,071 spans), all six targets were found. `focused`
+used 1,265 result tokens and `scoped` used 1,012. The matching `rg` and
+`rg_scoped` totals were 1,396 and 991. Warm scoped calls took 4.51 ms
+median and 5.37 ms p95. These numbers depend on the checkout and host;
+the directory hint helped both tools.
+
+The command fails on a missing or incorrect target, duplicate grouped lines,
+or if compact exact lookup does not reduce both lookup and schema tokens
+relative to normal MCP. Grouped lookup must beat compact lookup, and focused
+reads must beat all-hit compact windows on total lookup tokens. Ripgrep
+is a comparison, not a pass criterion.
+
+Counts use `o200k_base`. Tool descriptions and schemas are counted once
+separately from results. This excludes model prompts, tool-call arguments,
+transport framing, cache effects and generation. It is not a measure of
+billed usage, agent adoption or verified repairs.
+
+### Agent tool and edit outcomes
+
+Use `python3 -B eval/compare.py --tool-fit FILE.jsonl` on **local, sanitized**
+host observations, one line per attempt, including failures and no-call
+controls. Run separately for each condition. Example of a failed request,
+a successful retry and an accepted edit:
+
+```json
+{"exposed":true,"retrieval":["tool_error","relevant"],"edits":["accepted"],"exhausted":false,"schema_tokens":null}
+```
+
+- `exposed` means the retrieval schema reached the model. `schema_tokens`
+  counts its total cost including retries, or `null` if unknown. An unknown
+  value keeps the aggregate unknown. `exhausted` records turn exhaustion.
+- Record each retrieval attempt once: `malformed` or `invalid` before
+  dispatch; `tool_error`, `truncated`, `packet` or `relevant` for valid
+  calls. Use `relevant` instead of `packet` for a confirmed useful citation.
+  Use `unknown` for an unclassified outcome, `[]` for no call.
+- Record each edit as `accepted`, `rejected`, `unknown`, or the exact helper
+  refusal: `stale_snapshot`, `empty_match`, `match_not_found`,
+  `ambiguous_match` or `unchanged_replacement`. Keep edits without retrieval.
+
+The scorer separates attempt counts from individual calls and edits.
+`relevant_and_edited_attempts` counts co-occurrence, not causation or verified
+repairs. Never include prompts, arguments, paths, code or credentials.
+
+For end-to-end token accounting, add a `requests` array to each attempt.
+Record each **model** request once, including failures and retries. Example:
+
+```json
+{"exposed":true,"retrieval":["relevant"],"edits":["accepted"],"exhausted":false,"schema_tokens":96,"requests":[{"input_tokens":916,"cached_input_tokens":566,"output_tokens":64,"generation_tokens":0,"total_tokens":980,"failed":false}]}
+```
+
+`input_tokens` includes cached input, schemas and tool results. Count only
+generation not already in output as `generation_tokens`. The scorer checks
+`total_tokens = input_tokens + output_tokens + generation_tokens`; here
+fresh input is 350, not 916. Missing `requests` or a `null` entry for an
+unmeasured request leaves `agent_usage` null. Its `tokens_per_edited_attempt`
+divides all tokens, including failed attempts, by attempts with at least one
+accepted edit. No accepted edits means no ratio. These are host-reported
+tokens, not billing amounts or independently verified repairs.
 
 ## Evaluation and release decision
 

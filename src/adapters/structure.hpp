@@ -17,6 +17,6 @@ struct Bindings {
 };
 json::object structure(const Inventory&, const Index&, string_view view, const string& task,
                        const std::vector<string>& anchors, std::vector<const Span*>& selected,
-                       const Bindings& bindings, Database* cache = nullptr);
+                       const Bindings& bindings, Database* cache = nullptr, const string& to = {});
 Bindings load_bindings(Database&,const Inventory&,const string& project);
 }

@@ -44,7 +44,7 @@ class Memory(unittest.TestCase):
     def context(self, *args, task="stale", **kwargs):
         return self.call("context", "--task", task, "--budget-bytes", "8192", *args, **kwargs)
 
-    def human(self, op, *args):
+    def human(self, op, *args, before_confirm=None):
         master, slave = pty.openpty()
         try:
             with subprocess.Popen(self.cmd(op, *args), stdin=slave, stderr=slave,
@@ -57,8 +57,15 @@ class Memory(unittest.TestCase):
                     if op == "review":
                         self.assertIn(b'"lesson"', data)
                         self.assertIn(b'"scope"', data)
+                    if before_confirm:
+                        before_confirm()
                     os.write(master, b"yes\n")
                     out, _ = child.communicate(timeout=5)
+                    if before_confirm:
+                        self.assertNotEqual(child.returncode, 0)
+                        self.assertFalse(out)
+                        self.assertIn(b"snapshot_changed", os.read(master, 8192))
+                        return
                     self.assertEqual(child.returncode, 0, data)
                     return json.loads(out)
                 finally:
@@ -184,6 +191,30 @@ class Memory(unittest.TestCase):
         with sqlite3.connect(next(self.state.glob("*/index.sqlite"))) as db:
             self.assertEqual(db.execute("SELECT generation FROM meta").fetchone()[0], old["generation"])
         self.assertEqual(self.context(task="new_item")["evidence"][0]["path"], "extra.txt")
+
+    def test_source_changed_during_publication(self):
+        pending = self.submit("propose", self.note)
+        path = self.root / "entries/alpha.txt"
+        original = path.read_bytes()
+        stamp = path.stat().st_mtime_ns
+
+        def same_metadata_edit():
+            path.write_bytes(b"X" + original[1:])
+            os.utime(path, ns=(stamp, stamp))
+
+        extra = self.root / "entries/gamma.txt"
+        changes = {
+            "same size and timestamp": same_metadata_edit,
+            "rename": lambda: path.rename(extra),
+            "delete": extra.unlink,
+            "add": lambda: extra.write_text("new entry\n"),
+            "excluded": lambda: os.link(extra, self.base / "other-link"),
+            "partial": lambda: path.write_bytes(b"x" * (4 * 1024 * 1024 + 1)),
+        }
+        for name, change in changes.items():
+            with self.subTest(name=name):
+                self.human("review", "--id", pending["id"], "--action", "approve", before_confirm=change)
+                self.assertEqual(self.call("inspect", "--id", pending["id"])["status"], "pending")
 
     def test_rejection_and_drift(self):
         pending = self.submit("propose", self.note)

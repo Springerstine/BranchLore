@@ -3,10 +3,138 @@ from pathlib import Path
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "eval"))
-from compare import prefix, score
+from compare import prefix, score, tool_fit
+from exact_edit import replace_exact
+from self_bench import check_citations
+from token_bench import decode_rows, reduced, required_read
+
+
+class ExactEdit(unittest.TestCase):
+    def test_preserves_unmatched_bytes(self):
+        source = b"\xef\xbb\xbfstart\r\n\told  \r\nend"
+        result = replace_exact(source, expected=source, old="\told  ", new="\tcaf\u00e9 ")
+        self.assertEqual(result, b"\xef\xbb\xbfstart\r\n\tcaf\xc3\xa9 \r\nend")
+
+    def test_refuses_stale_snapshot_even_when_match_is_unique(self):
+        with self.assertRaisesRegex(ValueError, "stale_snapshot"):
+            replace_exact(b"old\nchanged\n", expected=b"old\noriginal\n", old="old", new="new")
+
+    def test_refuses_no_op_but_allows_deletion(self):
+        source = b"remove me\nkeep me\n"
+        with self.assertRaisesRegex(ValueError, "unchanged_replacement"):
+            replace_exact(source, expected=source, old="remove me", new="remove me")
+        self.assertEqual(replace_exact(source, expected=source, old="remove me\n", new=""),
+                         b"keep me\n")
+
+    def test_requires_one_exact_match(self):
+        for source, old, error in (
+            (b"old", "", "empty_match"),
+            (b"\told\r\n", "    old\r\n", "match_not_found"),
+            (b"old\r\n", "old\n", "match_not_found"),
+            (b"old\nold\n", "old", "ambiguous_match"),
+            (b"ababa", "aba", "ambiguous_match"),
+        ):
+            with self.subTest(source=source, old=old), self.assertRaisesRegex(ValueError, error):
+                replace_exact(source, expected=source, old=old, new="new")
 
 
 class Evaluation(unittest.TestCase):
+    def test_grouped_benchmark_requires_path_and_no_duplicate_context(self):
+        rows = [["a", 2, "one\ntwo"], [4, "three"], ["b", 2, "four"]]
+        self.assertEqual(decode_rows(rows), [rows[0], ["a", 4, "three"], rows[2]])
+        for invalid in ([[1, "missing path"]], [rows[0], [3, "two"]]):
+            with self.assertRaises(ValueError):
+                decode_rows(invalid)
+
+    def test_token_regression_checks_schema_and_lookup_separately(self):
+        self.assertFalse(reduced(dict(normal=50, compact=20), dict(normal=100, compact=100)))
+        self.assertFalse(reduced(dict(normal=50, compact=51), dict(normal=100, compact=40)))
+        self.assertTrue(reduced(dict(normal=50, compact=20), dict(normal=100, compact=40)))
+
+    def test_token_lookup_charges_only_needed_followup(self):
+        source = ["before", "target", "after"]
+        center = [["a", 2, "target"]]
+        full = [["a", 1, "before\ntarget\nafter"]]
+        self.assertEqual(required_read("a", source, 2, 1, center), "a:1:before\na:2:target\na:3:after\n")
+        self.assertEqual(required_read("a", source, 2, 1, full), "")
+        with self.assertRaisesRegex(ValueError, "missing target"):
+            required_read("a", source, 2, 1, [["b", 2, "target"]])
+        with self.assertRaisesRegex(ValueError, "incorrect source"):
+            required_read("a", source, 2, 1, [["a", 1, "wrong\ntarget\nafter"]])
+
+    def test_self_benchmark_requires_current_implementation_line(self):
+        root = Path(__file__).resolve().parents[1]
+        target = "eval/exact_edit.py"
+        task = "ambiguous_match"
+        lines = (root / target).read_text().splitlines()
+        number = next(i for i, line in enumerate(lines, 1) if task in line)
+        span = dict(path=target, start=number, end=number, text=lines[number - 1])
+        self.assertEqual(check_citations(root, [span], target, task), 1)
+        with self.assertRaisesRegex(ValueError, "missing implementation"):
+            check_citations(root, [span], "tests/evaluation.py", task)
+        with self.assertRaisesRegex(ValueError, "invalid citation"):
+            check_citations(root, [span, dict(span, text="wrong")], target, task)
+
+    def test_tool_fit_counts_retries_and_independent_edits(self):
+        rows = [
+            dict(exposed=True, retrieval=["packet", "tool_error", "relevant"],
+                 edits=["stale_snapshot", "accepted"], exhausted=False, schema_tokens=90),
+            dict(exposed=True, retrieval=["malformed"], edits=[], exhausted=True, schema_tokens=80),
+            dict(exposed=True, retrieval=[], edits=[], exhausted=False, schema_tokens=80),
+            dict(exposed=False, retrieval=[], edits=["accepted"], exhausted=False, schema_tokens=0),
+        ]
+        result = tool_fit(rows)
+        self.assertEqual(result["attempts"], 4)
+        self.assertEqual(result["exposed_without_call"], 1)
+        self.assertEqual(result["attempted_retrieval"], 2)
+        self.assertEqual(result["valid_calls"], 3)
+        self.assertEqual(result["successful_packets"], 2)
+        self.assertEqual(result["retrieval"]["tool_error"], 1)
+        self.assertEqual(result["relevant_attempts"], 1)
+        self.assertEqual(result["attempts_with_accepted_edit"], 2)
+        self.assertEqual(result["edit_attempts"], 3)
+        self.assertEqual(result["relevant_and_edited_attempts"], 1)
+        self.assertEqual(result["edits"]["stale_snapshot"], 1)
+        self.assertEqual(result["schema_tokens"], 250)
+        self.assertEqual(result["exhausted"], 1)
+        rows[1]["schema_tokens"] = None
+        self.assertIsNone(tool_fit(rows)["schema_tokens"])
+
+    def test_tool_fit_rejects_inconsistent_or_private_fields(self):
+        row = dict(exposed=False, retrieval=[], edits=[], exhausted=False, schema_tokens=0)
+        for change in (dict(retrieval=["relevant"]), dict(edits=["other"]),
+                       dict(exposed=1), dict(prompt="not telemetry"), dict(schema_tokens=True)):
+            with self.subTest(change=change), self.assertRaisesRegex(ValueError, "row 1"):
+                tool_fit([dict(row, **change)])
+
+    def test_host_usage_counts_failed_attempts_without_double_counting(self):
+        request = dict(input_tokens=916, cached_input_tokens=566, output_tokens=64,
+                       generation_tokens=0, total_tokens=980, failed=False)
+        failure = dict(input_tokens=50, cached_input_tokens=0, output_tokens=2,
+                       generation_tokens=3, total_tokens=55, failed=True)
+        row = dict(exposed=True, retrieval=["relevant"], edits=["accepted"],
+                   schema_tokens=78, exhausted=False, requests=[request])
+        retry = dict(row, retrieval=["tool_error"], edits=[], requests=[failure, request])
+        usage = tool_fit([row, retry])["agent_usage"]
+        self.assertEqual((usage["requests"], usage["failed_requests"]), (3, 1))
+        self.assertEqual(usage["fresh_input_tokens"], 750)
+        self.assertEqual(usage["cached_input_tokens"], 1132)
+        self.assertEqual(usage["total_tokens"], 2015)
+        self.assertEqual(usage["tokens_per_edited_attempt"], 2015)
+        self.assertIsNone(tool_fit([retry])["agent_usage"]["tokens_per_edited_attempt"])
+        self.assertIsNone(tool_fit([row, dict(retry, requests=[None, request])])["agent_usage"])
+        del retry["requests"]
+        self.assertIsNone(tool_fit([row, retry])["agent_usage"])
+
+    def test_host_usage_rejects_inconsistent_totals_and_content(self):
+        request = dict(input_tokens=100, cached_input_tokens=20, output_tokens=10,
+                       generation_tokens=2, total_tokens=112, failed=False)
+        row = dict(exposed=True, retrieval=[], edits=[], schema_tokens=80, exhausted=False)
+        for change in (dict(cached_input_tokens=101), dict(total_tokens=132), dict(input_tokens=True),
+                       dict(failed=1), dict(prompt="private"), dict(input_tokens=60, total_tokens=72)):
+            with self.subTest(change=change), self.assertRaisesRegex(ValueError, "row 1"):
+                tool_fit([dict(row, requests=[dict(request, **change)])])
+
     def attempts(self):
         return [dict(family=family, task="task", session="cold", solver="fixture", seed=1,
                      budget=100, verified=True, calls=5 if variant == "baseline" else 4,

@@ -4,7 +4,7 @@
 
 namespace lore {
 string field(const json::object&, const char* key, size_t limit = 1024, const char* error = "invalid_arguments");
-void check_path(const string& path);
+void check_path(const string& path, const char* error = "blocked_path");
 void confirm(const json::object&);
 json::object operate(Database&, const Inventory&, string_view op, const json::object&);
 json::object import_report(Database&, const Inventory&, const json::object&);

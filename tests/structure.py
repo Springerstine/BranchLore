@@ -22,13 +22,15 @@ class Structure(unittest.TestCase):
         dest.parent.mkdir(exist_ok=True, parents=True)
         dest.write_text(text, encoding="utf-8")
 
-    def query(self, task, *anchors, view="impact_slice", state="state", graph=None):
+    def query(self, task, *anchors, view="impact_slice", state="state", graph=None, to=None):
         command = [EXE, "context", "--root", self.root, "--state-dir", self.base / state,
                    "--view", view, "--task", task, "--budget-bytes", "16384", "--json"]
         for path in anchors:
             command.extend(["--anchor", path])
         if graph:
             command.extend(["--graph", graph])
+        if to:
+            command.extend(["--to", to])
         result = subprocess.run(command, capture_output=True, timeout=15)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertLessEqual(len(result.stdout.rstrip(b"\n")), 16384)
@@ -37,6 +39,32 @@ class Structure(unittest.TestCase):
             lines = (self.root / span["path"]).read_text().splitlines()
             self.assertEqual(lines[span["start"] - 1], span["text"])
         return packet
+
+    def test_directed_path_and_explanation(self):
+        self.write("start.cpp", "void start() {\n  first();\n}\nvoid unrelated() { end(); }\n")
+        self.write("lib.cpp", "void first() { second(); }\nvoid second() { first(); end(); }\n")
+        self.write("end.cpp", "void end() {}\n")
+        def route(a, b):
+            return self.query(a, view="path", to=b)["structure"]
+        data = route("start", "end")
+        if "grammar_unavailable" in data["gaps"]:
+            self.assertEqual(data["relationships"], [])
+            self.assertEqual(data["result"], "unknown")
+            return
+        self.assertEqual(data["result"], "candidate")
+        self.assertEqual([(r["caller"], r["symbol"], r["line"], r["status"])
+                          for r in data["relationships"]],
+                         [("start", "first", 2, "name_only"), ("first", "second", 1, "name_only"),
+                          ("second", "end", 2, "name_only")])
+        self.assertEqual(route("end", "start")["result"], "unknown")
+        explanation = self.query("first", view="explain")["structure"]
+        self.assertTrue(any(r.get("caller") == "start" for r in explanation["relationships"]))
+        self.assertTrue(any(r.get("caller") == "first" for r in explanation["relationships"]))
+        self.write("other.cpp", "void second() {}\n")
+        self.assertEqual(route("start", "end")["result"], "unknown")
+        ambiguous = route("second", "end")
+        self.assertEqual(ambiguous["result"], "ambiguous")
+        self.assertEqual({r["path"] for r in ambiguous["relationships"]}, {"lib.cpp", "other.cpp"})
 
     def test_language_map_and_manifest_data(self):
         self.write("lib.c", "int tune(void) { return 9; }\n")

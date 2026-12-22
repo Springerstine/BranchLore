@@ -15,12 +15,13 @@ namespace lore {
 namespace {
 struct Request {
     int64_t budget = 0;
-    string task, match;
+    int around = 0;
+    string task, match, focus, prefix, to;
     string view = "find_code";
     std::vector<string> terms, handles, anchors;
 };
 
-Request validate(string_view op, const json::object& args) {
+Request validate(string_view op, const json::object& args, const Project& project) {
     Request r;
     if (op == "index" || op == "status" || op == "rebuild") {
         if (!args.empty()) throw Error("invalid_arguments");
@@ -46,13 +47,39 @@ Request validate(string_view op, const json::object& args) {
     }
     for (const auto& item : args) {
         auto key = item.key();
-        if (key != "task" && key != "budget" && key != "view" && key != "anchors" &&
+        if (project.compact) {
+            if (key == "scope") {
+                auto scope = field(args, "scope", 2048, "invalid_scope");
+                if (scope.ends_with('/')) scope.pop_back();
+                check_path(scope, "invalid_scope");
+                r.prefix = scope + "/";
+                continue;
+            }
+            if (project.grouped && key == "focus") {
+                r.focus = field(args, "focus", 2060, "invalid_focus");
+                continue;
+            }
+            if (key != "task" && key != "budget" && key != "around") throw Error("invalid_arguments");
+            continue;
+        }
+        if (key != "task" && key != "budget" && key != "view" && key != "anchors" && key != "to" &&
             key != "phase" && key != "proposed_changes" && key != "prior_receipt")
             throw Error("invalid_arguments");
     }
+    if (auto* radius = args.if_contains("around")) {
+        if (!radius->is_int64() || radius->as_int64() < 0 || radius->as_int64() > max_around)
+            throw Error("invalid_arguments");
+        r.around = static_cast<int>(radius->as_int64());
+    }
     if (args.contains("view")) r.view = field(args,"view");
     if (r.view != "find_code" && r.view != "impact_slice" && r.view != "repo_map" &&
-        r.view != "symbol_history") throw Error("unsupported_view");
+        r.view != "symbol_history" && r.view != "path" && r.view != "explain") throw Error("unsupported_view");
+    if (r.view == "path") r.to = field(args,"to",192);
+    else if (args.contains("to")) throw Error("invalid_arguments");
+    if (r.view == "path" || r.view == "explain") {
+        if (args.contains("anchors") || args.contains("proposed_changes")) throw Error("invalid_arguments");
+        field(args,"task",192,"invalid_task");
+    }
     if (auto* a = args.if_contains("anchors")) {
         if (!a->is_array() || a->as_array().empty() || a->as_array().size() > 16) throw Error("invalid_arguments");
         for (const auto& path : a->as_array()) {
@@ -93,7 +120,7 @@ struct Rank {
     std::vector<const Span*> lines;
 };
 
-std::vector<const Span*> select(const Index& index, const Request& req,
+std::vector<const Span*> select(Index& index, const Request& req, const Inventory& inv, Database* deferred,
                                 const std::vector<float>& query, json::array& errors, const string& retrieval) {
     std::vector<const Span*> selected;
     if (!req.handles.empty()) {
@@ -125,6 +152,27 @@ std::vector<const Span*> select(const Index& index, const Request& req,
             }
         }
     }
+    const string exact = lower(req.task);
+    auto named = [&](const string& path) {
+        return lower(path) == exact || lower(fs::path(path).filename().string()) == exact;
+    };
+    std::optional<Statement> by_path;
+    auto load = [&](const string& path, Rank& file, int limit = -1) {
+        by_path->bind(1, path);
+        by_path->bind(2, limit);
+        while (by_path->row()) {
+            auto& span = index.spans.emplace_back(Span{path, by_path->text(0), {}, by_path->number(1), {}});
+            file.lines.push_back(&span);
+        }
+        by_path->reset();
+    };
+    if (deferred) {
+        by_path.emplace(*deferred, "SELECT body,line FROM spans WHERE path=? ORDER BY line LIMIT ?");
+        for (auto it = inv.files.lower_bound(req.prefix);
+             it != inv.files.end() && it->first.starts_with(req.prefix); ++it)
+            if (named(it->first)) files.try_emplace(it->first);
+        for (auto& [path, file] : files) load(path, file);
+    }
     std::vector<string> order;
     for (const auto& [path, file] : files) if (!file.lines.empty()) order.push_back(path);
     if (!query.empty()) {
@@ -134,9 +182,8 @@ std::vector<const Span*> select(const Index& index, const Request& req,
         for (size_t i = 0; i < order.size(); ++i)
             files.at(order[i]).score += 1 / (k + i + 1);
     }
-    const string exact = lower(req.task);
     for (auto& [path, file] : files) {
-        if (retrieval == "hybrid" && (lower(path) == exact || lower(fs::path(path).filename().string()) == exact))
+        if (retrieval == "hybrid" && named(path))
             file.score += 1;
     }
     std::ranges::sort(order, [&](const auto& a, const auto& b) {
@@ -162,29 +209,115 @@ std::vector<const Span*> select(const Index& index, const Request& req,
     }
     if (retrieval != "hybrid") return selected;
     // Follow only literal, project-relative filename mentions, one hop.
+    constexpr int linked_lines = 8;
     for (auto* span : selected) {
         std::istringstream input(span->text);
         string token;
         while (linked.size() < 8 && input >> token) {
             while (!token.empty() && string_view(".,;:)`'\"").find(token.back()) != string::npos)
                 token.pop_back();
-            if (token.find('.') != string::npos && files.contains(token) && token != span->path)
-                linked.insert(token);
+            if (token.find('.') == string::npos || token == span->path || !token.starts_with(req.prefix))
+                continue;
+            if (deferred && !files.contains(token) && inv.files.contains(token)) {
+                Rank file;
+                load(token, file, linked_lines);
+                if (!file.lines.empty()) files.emplace(token, std::move(file));
+            }
+            if (files.contains(token)) linked.insert(token);
         }
         if (linked.size() == 8) break;
     }
     std::set<const Span*> seen(selected.begin(), selected.end());
     for (const auto& path : linked) {
         for (auto* line : files.at(path).lines)
-            if (line->line <= 8 && seen.insert(line).second) selected.push_back(line);
+            if (line->line <= linked_lines && seen.insert(line).second) selected.push_back(line);
     }
     return selected;
+}
+
+void pack(json::object& packet, json::array& evidence, json::value& omitted,
+          const std::vector<const Span*>& spans, size_t limit, auto make_item, bool grouped = false) {
+    size_t bytes = json::serialize(packet).size() - json::serialize(omitted).size();
+    // A complete grouped result can fit even when a prefix plus its omission count cannot.
+    size_t allowance = grouped ? string_view(",\"omitted\":").size() : 0;
+    size_t fitted = 0, remaining = spans.size();
+    for (auto* s : spans) {
+        auto item = make_item(*s);
+        if (!item.empty()) {
+            bytes += json::serialize(item).size() + (evidence.empty() ? 0 : 1);
+            if (bytes > limit + allowance) break;
+            evidence.emplace_back(std::move(item));
+        }
+        --remaining;
+        if ((grouped && !remaining) || bytes + std::to_string(remaining).size() <= limit) {
+            fitted = evidence.size();
+            omitted = remaining;
+        }
+    }
+    evidence.resize(fitted);
+    if (grouped && !remaining) packet.erase("omitted");
+    if ((!spans.empty() && !fitted) || json::serialize(packet).size() > limit)
+        throw Error("budget_too_small");
+}
+
+json::object compact_answer(const Inventory& inv, const Request& req, const Embeddings& model, bool grouped,
+                            const std::vector<const Span*>& spans) {
+    json::object packet{{"mode", model.reason.empty() ? "hybrid" : "lexical_only"}};
+    if (!grouped || inv.excluded) packet["excluded"] = inv.excluded;
+    if (!grouped || inv.partial) packet["partial_paths"] = inv.partial;
+    packet["omitted"] = spans.size();
+    auto key = grouped ? "rows" : "lines";
+    packet[key] = json::array{};
+    if (!model.reason.empty() && model.reason != "model_not_configured") packet["reason"] = model.reason;
+    string_view path, previous;
+    std::map<string_view, std::set<int>> sent;
+    std::vector<string_view> lines;
+    pack(packet, packet.at(key).as_array(), packet.at("omitted"), spans, req.budget, [&](const Span& s) {
+        if (path != s.path) {
+            auto file = inv.files.find(s.path);
+            if (file == inv.files.end()) throw Error("storage_corrupt");
+            path = file->first;
+            lines.clear();
+            string_view rest = file->second;
+            while (!rest.empty()) {
+                auto end = rest.find('\n');
+                auto line = rest.substr(0, end);
+                if (line.ends_with('\r')) line.remove_suffix(1);
+                lines.push_back(line);
+                if (end == string_view::npos) break;
+                rest.remove_prefix(end + 1);
+            }
+        }
+        if (s.line < 1 || static_cast<size_t>(s.line) > lines.size() || lines[s.line - 1] != s.text)
+            throw Error("storage_corrupt");
+        int first = s.line - 1, last = first;
+        for (int i = 0; i < req.around && first > 0 && lines[first - 1].size() <= max_line; ++i) --first;
+        for (int i = 0; i < req.around && last + 1 < static_cast<int>(lines.size()) &&
+                        lines[last + 1].size() <= max_line; ++i) ++last;
+        if (grouped && req.around) {
+            auto& covered = sent[path];
+            while (first <= last && covered.contains(first)) ++first;
+            while (last >= first && covered.contains(last)) --last;
+            if (first > last) return json::array{};
+            for (int i = first; i <= last; ++i) covered.insert(i);
+        }
+        string text(lines[first]);
+        for (int i = first + 1; i <= last; ++i) {
+            text += '\n';
+            text += lines[i];
+        }
+        if (grouped && previous == path) return json::array{first + 1, text};
+        previous = path;
+        return json::array{s.path, first + 1, text};
+    }, grouped);
+    return packet;
 }
 
 json::object answer(Database& db, const Project& project, const Request& req, const Inventory& inv,
                     Embeddings& model, const json::object& args) {
     auto query = req.task.empty() ? std::vector<float>{} : model.encode(req.task, true);
-    auto index = refresh(db, inv, model, req.match);
+    const bool defer_spans = project.compact && query.empty();
+    auto index = refresh(db, inv, model, req.match, req.prefix, defer_spans);
     json::object packet{
         {"schema_version", 1}, {"snapshot", inv.snapshot},
         {"mode", model.reason.empty() ? "hybrid" : "lexical_only"},
@@ -213,7 +346,17 @@ json::object answer(Database& db, const Project& project, const Request& req, co
         return packet;
     }
     json::array errors;
-    auto spans = select(index, req, query, errors,project.retrieval);
+    auto spans = select(index, req, inv, defer_spans ? &db : nullptr, query, errors, project.retrieval);
+    if (project.compact) {
+        if (!req.focus.empty()) {
+            auto hit = std::ranges::find_if(spans, [&](const Span* s) {
+                return s->path + ":" + std::to_string(s->line) == req.focus;
+            });
+            if (hit == spans.end()) throw Error("invalid_focus");
+            spans = {*hit};
+        }
+        return compact_answer(inv, req, model, project.grouped, spans);
+    }
     if (!errors.empty()) packet["errors"] = std::move(errors);
     packet["decisions"] = json::array{};
     packet["checks"] = json::array{};
@@ -232,7 +375,7 @@ json::object answer(Database& db, const Project& project, const Request& req, co
 #ifdef BRANCHLORE_STRUCTURE
         if (req.view != "find_code" || project.graph || project.retrieval.starts_with("graph"))
             packet["structure"] = structure(inv,index,req.view,req.task,req.anchors,spans,
-                                            load_bindings(db,inv,index.project), &db);
+                                            load_bindings(db,inv,index.project), &db,req.to);
 #endif
         if (req.view == "symbol_history") {
             packet["history"] = history(db,inv,spans);
@@ -244,28 +387,23 @@ json::object answer(Database& db, const Project& project, const Request& req, co
         if (project.retrieval == "graph") spans.clear();
         if (project.delta) packet["receipt"] = string(32,'0');
     }
+    if (inv.excluded) {
+        packet.at("coverage").as_object()["excluded"] = inv.excluded;
+        packet.at("unknowns").as_array().push_back("Coverage does not include excluded files or directories.");
+    }
     if (inv.partial) packet["unknowns"].as_array().push_back("Incomplete inventory or line coverage.");
     packet["omitted"] = json::object{{"spans", spans.size()}};
     packet["cost"] = json::object{{"unit", "bytes"}, {"limit", req.budget}};
     packet["evidence"] = json::array{};
     auto& evidence = packet.at("evidence").as_array();
     auto& omitted = packet.at("omitted").as_object().at("spans");
-    size_t limit = static_cast<size_t>(req.budget);
-    size_t bytes = json::serialize(packet).size() - json::serialize(omitted).size();
-    for (auto* s : spans) {
-        json::object item{
+    pack(packet, evidence, omitted, spans, req.budget, [&](const Span& s) {
+        return json::object{
             {"id", "e" + std::to_string(evidence.size() + 1)}, {"kind", "source"},
-            {"path", s->path}, {"start", s->line}, {"end", s->line},
-            {"text", s->text}, {"handle", s->handle}
+            {"path", s.path}, {"start", s.line}, {"end", s.line},
+            {"text", s.text}, {"handle", s.handle}
         };
-        bytes += json::serialize(item).size() + (evidence.empty() ? 0 : 1);
-        size_t remaining = spans.size() - evidence.size() - 1;
-        if (bytes + std::to_string(remaining).size() > limit) break;
-        evidence.emplace_back(std::move(item));
-        omitted = remaining;
-    }
-    if ((!spans.empty() && evidence.empty()) || json::serialize(packet).size() > limit)
-        throw Error("budget_too_small");
+    });
     std::map<string,std::map<int,string_view>> anchors;
     for (size_t i = 0; i < evidence.size(); ++i) {
         const auto& span = *spans[i];
@@ -294,13 +432,17 @@ json::object run(const Project& project, string_view op, const json::object& arg
     Database db(project.database);
     auto inv = scan(project.root);
     auto publish = [&](json::object packet) {
-        if (scan(project.root).snapshot != inv.snapshot) throw Error("snapshot_changed");
+        verify_snapshot(project.root, inv);
         db.exec("COMMIT");
         return packet;
     };
     if (op == "propose" || op == "review" || op == "inspect" || op == "revoke" ||
         op == "import" || op == "purge") return publish(operate(db,inv,op,args));
-    auto req = validate(op, args);
+    auto req = validate(op, args, project);
+    if (!req.prefix.empty()) {
+        auto first = inv.files.lower_bound(req.prefix);
+        if (first == inv.files.end() || !first->first.starts_with(req.prefix)) throw Error("invalid_scope");
+    }
     if (args.contains("prior_receipt") && !project.delta) throw Error("invalid_arguments");
     for (const auto& path : req.anchors)
         if (!inv.files.contains(path)) throw Error("blocked_path");

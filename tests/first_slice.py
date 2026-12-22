@@ -17,6 +17,9 @@ if len(sys.argv) > 2 and sys.argv[1] == "--model":
     del sys.argv[1]
     MODEL = sys.argv.pop(1)
 HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE.parent / "eval"))
+from exact_edit import replace_exact
+
 CASES = json.loads((HERE.parent / "eval/development.json").read_text())
 VERSION = "2025-06-18"
 
@@ -139,10 +142,14 @@ class Slice(unittest.TestCase):
     def test_body_edit(self):
         self.root = shutil.copytree(HERE / "fixtures/body-edit", self.base / "body")
         case = CASES["body-edit"]
-        handle = self.check_span(self.query(case["task"]), case)
         path = self.root / case["path"]
+        original = path.read_bytes()
+        packet = self.query(case["task"])
+        handle = self.check_span(packet, case)
         stamp = path.stat().st_mtime_ns
-        path.write_text(path.read_text().replace(case["text"], case["replacement"]))
+        edited = replace_exact(path.read_bytes(), expected=original,
+                               old=packet["evidence"][0]["text"], new=case["replacement"])
+        path.write_bytes(edited)
         os.utime(path, ns=(stamp, stamp))
         self.check_span(self.query(case["updated_task"]), case, True)
         self.assertEqual(self.query(case["task"])["evidence"], [])
@@ -183,6 +190,23 @@ class Slice(unittest.TestCase):
         self.cli("index", error="state_inside_root")
         self.assertFalse(self.state.exists())
 
+    def test_exclusions_are_visible_without_disclosing_paths(self):
+        (self.root / ".hidden-file").write_text("privateMarker")
+        (self.root / "build").mkdir()
+        (self.root / "build/nested.txt").write_text("privateMarker")
+        (self.root / "binary").write_bytes(b"privateMarker\0")
+        status = self.cli("status")
+        self.assertEqual(status["excluded"], 3)
+        missing = self.query("privateMarker")
+        self.assertEqual(missing["evidence"], [])
+        handle = self.query("stale")["evidence"][0]["handle"]
+        expanded = self.cli("expand", "--handle", handle, "--budget-bytes", "4096")
+        for packet in (missing, expanded):
+            self.assertEqual(packet["coverage"], {"complete": True, "partial_paths": 0, "excluded": 3})
+            self.assertIn("excluded", str(packet["unknowns"]))
+            self.assertNotIn(".hidden-file", str(packet))
+            self.assertNotIn("privateMarker", str(packet))
+
     def test_budget_and_unknowns(self):
         absent = CASES["registry"]["absent"]
         self.assertEqual(self.query(absent["task"])["evidence"], absent["paths"])
@@ -198,6 +222,120 @@ class Slice(unittest.TestCase):
         self.assertEqual(len(packet["evidence"]) + packet["omitted"]["spans"], 24)
         (self.root / "long").write_text("X" * 4097)
         self.assertEqual(self.cli("status")["coverage"], {"complete": False, "partial_paths": 1})
+
+    def test_compact_lookup(self):
+        full = self.query("stale")
+        compact = self.cli("context", "--compact", "--task", "stale")
+        self.assertEqual(compact["lines"], [[s["path"], s["start"], s["text"]] for s in full["evidence"]])
+        self.assertEqual(compact["omitted"], 0)
+        self.assertEqual(compact["mode"], full["mode"])
+        self.assertLess(len(json.dumps(compact)), len(json.dumps(full)) / 2)
+        self.assertEqual(self.query("absentQuartzZebra782", "--compact")["lines"], [])
+        self.query("stale", "--around", "1", error="invalid_arguments")
+        self.query("stale", "--compact", "--view", "repo_map", error="invalid_arguments")
+        self.query("stale", "--compact", "--delta", "on", error="invalid_arguments")
+        for radius in ("-1", "5", "1.5"):
+            self.query("stale", "--compact", "--around", radius, error="invalid_arguments")
+
+    def test_compact_windows_and_budget(self):
+        path = self.root / "example.txt"
+        path.write_bytes('first\r\n\r\n  uniqueMarker "\u00e9"  \r\nlast'.encode())
+        (self.root / ".hidden").write_text("uniqueMarker")
+        args = ["--compact", "--task", "uniqueMarker", "--around", "4"]
+        raw = subprocess.check_output(self.command("context", *args, "--json"))
+        packet = json.loads(raw)
+        self.assertEqual(packet["lines"], [[path.name, 1, 'first\n\n  uniqueMarker "\u00e9"  \nlast']])
+        self.assertEqual(packet["excluded"], 1)
+        size = len(raw.rstrip(b"\n"))
+        self.assertEqual(self.cli("context", *args, "--budget-bytes", str(size)), packet)
+        self.cli("context", *args, "--budget-bytes", str(size - 1), error="budget_too_small")
+        path.write_text("x" * 4097 + "\nuniqueMarker\n" + "x" * 4097)
+        partial = self.cli("context", *args)
+        self.assertEqual(partial["partial_paths"], 1)
+        self.assertEqual(partial["lines"], [[path.name, 2, "uniqueMarker"]])
+        path.write_text("uniqueMarker\n" * 15)
+        short = self.cli("context", "--compact", "--task", "uniqueMarker", "--budget-bytes", "220")
+        self.assertTrue(short["lines"])
+        self.assertGreater(short["omitted"], 0)
+        self.assertEqual(len(short["lines"]) + short["omitted"], 15)
+
+    def test_grouped_windows_and_focus(self):
+        path = self.root / "lines.txt"
+        path.write_text("a\nneedleOne\n\nneedleOne\nb\nc\nd\nneedleOne\n")
+        flags = ["--compact", "--grouped"]
+        exact = self.query("needleOne", *flags)
+        self.assertEqual(exact, {"mode": "lexical_only", "rows": [
+            [path.name, 2, "needleOne"], [4, "needleOne"], [8, "needleOne"]]})
+        windows = self.query("needleOne", *flags, "--around", "2")
+        self.assertEqual(windows["rows"], [[path.name, 1, "a\nneedleOne\n\nneedleOne"],
+                                          [5, "b\nc"], [7, "d\nneedleOne"]])
+        focus = ["--focus", "lines.txt:4", "--around", "1"]
+        focused = self.query("needleOne", *flags, *focus)
+        self.assertEqual(focused["rows"], [[path.name, 3, "\nneedleOne\nb"]])
+        self.query("needleOne", "--compact", *focus, error="invalid_arguments")
+        self.query("needleOne", *flags, "--focus", "../other:1", error="invalid_focus")
+        path.write_text("a\nneedleOne\n\nchanged\n")
+        self.query("needleOne", *flags, *focus, error="invalid_focus")
+
+    def test_grouped_budget_and_coverage(self):
+        path = self.root / "quotes.txt"
+        path.write_text('quotedMarker "\u00e9"\n' * 14 + "x" * 4097)
+        (self.root / ".hidden").write_text("quotedMarker")
+        args = ["--compact", "--grouped", "--task", "quotedMarker"]
+        raw = subprocess.check_output(self.command("context", *args))
+        size = len(raw.rstrip(b"\n"))
+        for limit in (size, size - 1, 160):
+            out = subprocess.check_output(self.command("context", *args, "--budget-bytes", str(limit)))
+            self.assertLessEqual(len(out.rstrip(b"\n")), limit)
+            packet = json.loads(out)
+            self.assertEqual((packet["excluded"], packet["partial_paths"]), (1, 1))
+            self.assertEqual(len(packet["rows"]) + packet.get("omitted", 0), 14)
+            self.assertEqual("omitted" in packet, limit < size)
+        self.cli("context", *args, "--budget-bytes", "8", error="budget_too_small")
+
+    def test_scoped_search_keeps_project_identity_and_limits_links(self):
+        source = self.root / "src"
+        source.mkdir()
+        (self.root / "src2").mkdir()
+        (self.root / "src2/outside.txt").write_text("scopeMarker\n")
+        (source / "inner.txt").write_text("insideLink\n")
+        (source / "match.txt").write_text("scopeMarker src/inner.txt src2/outside.txt check.txt\n")
+        before = self.cli("index")
+        handle = self.query("stale")["evidence"][0]["handle"]
+        flags = ["--compact", "--scope", "src"]
+        scoped = self.query("scopeMarker", *flags)
+        self.assertEqual([item[0] for item in scoped["lines"]], ["src/match.txt", "src/inner.txt"])
+        self.assertEqual(self.query("stale", *flags)["lines"], [])
+        self.assertEqual(self.query("inner.txt", *flags)["lines"][0][0], "src/inner.txt")
+        self.query("scopeMarker", *flags, "--grouped", "--focus", "src2/outside.txt:1", error="invalid_focus")
+        self.assertEqual(self.cli("status"), before)
+        (self.root / "src2/outside.txt").write_text("different\n")
+        self.assertEqual(self.query("scopeMarker", *flags)["lines"], scoped["lines"])
+        self.stale(handle)
+        self.assertEqual(len(list(self.state.glob("*/index.sqlite"))), 1)
+
+    def test_compact_candidate_parity(self):
+        (self.root / "caller.txt").write_text("findMarker detail.txt\n")
+        (self.root / "detail.txt").write_text("nested.txt\n" + "line\n" * 8)
+        (self.root / "nested.txt").write_text("not a second hop\n")
+        for task in ("findMarker", "caller.txt", "entries/alpha.txt", "stale", "noSuchMarker"):
+            with self.subTest(task=task):
+                full = self.query(task)
+                compact = self.query(task, "--compact")
+                self.assertEqual(compact["lines"],
+                                 [[s["path"], s["start"], s["text"]] for s in full["evidence"]])
+        rows = self.query("findMarker", "--compact")["lines"]
+        self.assertEqual([(p, n) for p, n, _ in rows],
+                         [("caller.txt", 1)] + [("detail.txt", n) for n in range(1, 9)])
+
+    def test_scope_never_rebinds_or_falls_back(self):
+        (self.root / "link").symlink_to(self.root / "entries")
+        (self.root / ".hidden").mkdir()
+        (self.root / ".hidden/data.txt").write_text("hiddenMarker")
+        for scope in ("../", "/tmp", ".hidden", "link", "missing", "check.txt", "entries/../entries"):
+            with self.subTest(scope=scope):
+                self.query("stale", "--compact", "--scope", scope, error="invalid_scope")
+        self.query("stale", "--scope", "entries", error="invalid_arguments")
 
     def test_missing_and_invalid_models(self):
         model = self.base / "missing.gguf"
@@ -235,6 +373,9 @@ class Slice(unittest.TestCase):
         with sqlite3.connect(next(self.state.glob("*/index.sqlite"))) as db:
             db.execute("UPDATE spans SET body='wrong' WHERE handle=?", (handle,))
         self.cli("expand", "--handle", handle, "--budget-bytes", "4096", error="storage_corrupt")
+        with sqlite3.connect(next(self.state.glob("*/index.sqlite"))) as db:
+            db.execute("UPDATE spans SET body='stale fabricated text' WHERE handle=?", (handle,))
+        self.query("stale", "--compact", "--around", "2", error="storage_corrupt")
 
     def test_newer_schema(self):
         self.cli("index")
@@ -265,6 +406,38 @@ class Slice(unittest.TestCase):
         self.assertLessEqual(len(payload.encode()), CASES["budget"]["bytes"])
         self.assertGreater(len(json.dumps(response).encode()), len(payload.encode()))
         return json.loads(payload)
+
+    def test_compact_mcp(self):
+        (self.root / "many.txt").write_text(("lookupMarker " + "z" * 90 + "\n") * 50)
+        self.sequence = 0
+        with subprocess.Popen(self.command("mcp", "--compact"), stdin=subprocess.PIPE,
+                              stdout=subprocess.PIPE) as self.server:
+            self.send("initialize", {"protocolVersion": VERSION, "capabilities": {},
+                                     "clientInfo": {"name": "compact", "version": "1"}})
+            self.send("notifications/initialized", {}, False)
+            tool, = self.send("tools/list", {})["result"]["tools"]
+            self.assertEqual(tool["name"], "search")
+            self.assertEqual(tool["inputSchema"]["required"], ["task"])
+            self.assertFalse(tool["inputSchema"]["additionalProperties"])
+            for name, args in (("propose", {}), ("context", {"task": "stale", "budget": CASES["budget"]}),
+                               ("search", {"task": "stale", "budget": CASES["budget"]}),
+                               ("search", {"task": "stale", "scope": "../"}),
+                               ("search", {"task": "stale", "root": "."}),
+                               ("search", {"task": "stale", "around": True}),
+                               ("search", {"task": "stale", "around": 5})):
+                error = self.send("tools/call", {"name": name, "arguments": args})["error"]
+                self.assertEqual(error["code"], -32602)
+            scoped = self.send("tools/call", {"name": "search", "arguments": {"task": "stale", "scope": "entries"}})
+            self.assertEqual(json.loads(scoped["result"]["content"][0]["text"])["lines"], [])
+            for task, radius in (("lookupMarker", 0), ("stale", 1)):
+                response = self.send("tools/call", {"name": "search", "arguments": {"task": task, "around": radius}})
+                payload = response["result"]["content"][0]["text"]
+                self.assertLessEqual(len(payload.encode()), 4096)
+                self.assertEqual(json.loads(payload), self.query(task, "--compact", "--around", str(radius)))
+                if task == "lookupMarker":
+                    self.assertGreater(json.loads(payload)["omitted"], 0)
+            self.server.stdin.close()
+            self.assertEqual(self.server.wait(timeout=5), 0)
 
     def mcp_flow(self, case, target, changed):
         self.sequence = 0

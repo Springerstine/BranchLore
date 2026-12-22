@@ -9,6 +9,7 @@ namespace lore {
 int cli(int argc, char** argv) {
     if (argc < 2) throw Error("missing_operation");
     string op = argv[1];
+    const bool shortcut = op == "path" || op == "explain";
     fs::path root, state, model;
     fs::path input;
     Project options;
@@ -19,13 +20,20 @@ int cli(int argc, char** argv) {
         if (flag != "--handle" && flag != "--anchor" && !seen.insert(flag).second)
             throw Error("duplicate_argument");
         if (flag == "--json" && op != "mcp") continue;
+        if ((flag == "--compact" || flag == "--grouped") && (op == "context" || op == "mcp")) continue;
         if (++i == argc || !*argv[i]) throw Error("invalid_arguments");
         string value = argv[i];
         if (!utf8(value)) throw Error("invalid_arguments");
         if (flag == "--root") root = value;
         else if (flag == "--state-dir") state = value;
         else if (flag == "--model") model = value;
+        else if ((op == "path" && flag == "--from") || (op == "explain" && flag == "--symbol"))
+            args["task"] = value;
+        else if (flag == "--to" && (op == "context" || op == "path")) args["to"] = value;
+        else if (shortcut && (flag == "--task" || flag == "--view")) throw Error("invalid_arguments");
         else if (flag == "--task") args["task"] = value;
+        else if (flag == "--focus" && op == "context") args["focus"] = value;
+        else if (flag == "--scope" && op == "context") args["scope"] = value;
         else if (flag == "--view") args["view"] = value;
         else if (flag == "--input" && (op == "propose" || op == "import")) input = value;
         else if (flag == "--prior-receipt") args["prior_receipt"] = value;
@@ -51,15 +59,31 @@ int cli(int argc, char** argv) {
             auto key = flag == "--handle" ? "handles" : "anchors";
             if (!args.contains(key)) args[key] = json::array{};
             args[key].as_array().push_back(json::value(value));
-        } else if (flag == "--budget-bytes") {
+        } else if (flag == "--budget-bytes" || (flag == "--around" && op == "context")) {
             int64_t limit;
             auto end = value.data() + value.size();
             auto [pos, error] = std::from_chars(value.data(), end, limit);
-            if (error != std::errc{} || pos != end) throw Error("invalid_budget");
-            args["budget"] = json::object{{"bytes", limit}};
+            if (error != std::errc{} || pos != end)
+                throw Error(flag == "--around" ? "invalid_arguments" : "invalid_budget");
+            if (flag == "--around") args["around"] = limit;
+            else args["budget"] = json::object{{"bytes", limit}};
         } else throw Error("invalid_arguments");
     }
+    if (shortcut) {
+        args["view"] = op;
+        if (!args.contains("budget")) args["budget"] = json::object{{"bytes",16384}};
+        op = "context";
+    }
+    if (seen.contains("--grouped") && !seen.contains("--compact")) throw Error("invalid_arguments");
+    if (seen.contains("--compact")) {
+        for (auto flag : {"--graph", "--contrast", "--delta", "--memory", "--traces", "--retrieval"})
+            if (seen.contains(flag)) throw Error("invalid_arguments");
+        if (op == "context" && !args.contains("budget"))
+            args["budget"] = json::object{{"bytes", compact_budget}};
+    }
     auto project = bind(root, state, model);
+    project.compact = seen.contains("--compact");
+    project.grouped = seen.contains("--grouped");
     project.graph = options.graph;
     project.contrast = options.contrast;
     project.memory = options.memory;

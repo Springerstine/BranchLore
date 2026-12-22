@@ -53,7 +53,8 @@ void Database::migrate() {
     }
 }
 
-Index refresh(Database& db, const Inventory& inv, Embeddings& embeddings, const string& match) {
+Index refresh(Database& db, const Inventory& inv, Embeddings& embeddings, const string& match,
+              const string& prefix, bool defer_spans) {
     Index result;
     string snapshot, model;
     {
@@ -76,11 +77,24 @@ Index refresh(Database& db, const Inventory& inv, Embeddings& embeddings, const 
     if (!match.empty()) {
         Statement search(db, "SELECT path FROM docs WHERE docs MATCH ? ORDER BY bm25(docs,3,1),path");
         search.bind(1, match);
-        while (search.row()) result.lexical.push_back(search.text(0));
+        while (search.row()) {
+            auto path = search.text(0);
+            if (path.starts_with(prefix)) result.lexical.push_back(std::move(path));
+        }
     }
-    Statement spans(db, embeddings.key.empty()
-        ? "SELECT path,body,handle,line,NULL FROM spans ORDER BY path,line"
-        : "SELECT path,body,handle,line,vec FROM spans ORDER BY path,line");
+    if (defer_spans) return result;
+    string sql = embeddings.key.empty() ? "SELECT path,body,handle,line,NULL FROM spans"
+                                        : "SELECT path,body,handle,line,vec FROM spans";
+    if (!prefix.empty()) sql += " WHERE path>=? AND path<?";
+    sql += " ORDER BY path,line";
+    Statement spans(db, sql.c_str());
+    if (!prefix.empty()) {
+        // Binary range over a checked prefix ending in '/' uses the by_location index.
+        string end = prefix;
+        ++end.back();
+        spans.bind(1, prefix);
+        spans.bind(2, end);
+    }
     while (spans.row())
         result.spans.push_back({spans.text(0), spans.text(1), spans.text(2), spans.number(3), spans.vector(4)});
     return result;

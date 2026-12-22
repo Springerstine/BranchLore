@@ -1,6 +1,7 @@
 #pragma once
 
 #include <boost/json.hpp>
+#include <deque>
 #include <filesystem>
 #include <map>
 #include <memory>
@@ -21,13 +22,14 @@ struct Project {
     fs::path root, database, model;
     bool graph = false, contrast = false, delta = false, memory = true, traces = false;
     string retrieval = "hybrid";
+    bool compact = false, grouped = false;
 };
 
 struct Inventory {
     string snapshot;
-    string lineage;
+    string lineage, git_identity;
     bool git = false;
-    size_t excluded = 0, partial = 0;
+    size_t excluded = 0, partial = 0, partial_entries = 0;
     std::map<string, string> files;
     std::vector<string> unavailable;
 };
@@ -35,6 +37,8 @@ struct Inventory {
 constexpr size_t max_line = 4096;
 constexpr int max_budget = 1048576;
 constexpr int max_handles = 32;
+constexpr int compact_budget = 4096;
+constexpr int max_around = 4;
 
 struct Span {
     string path, text, handle;
@@ -48,6 +52,7 @@ string digest(string_view data);
 string digest_file(const fs::path& path);
 string lower(string text);
 Inventory scan(const fs::path& root);
+void verify_snapshot(const fs::path& root, const Inventory& expected);
 std::optional<string> read_local(const fs::path& root, const fs::path& relative, size_t limit);
 
 class Embeddings {
@@ -64,11 +69,12 @@ struct Index {
     string project, generation;
     int changed = 0;
     std::vector<string> lexical;
-    std::vector<Span> spans;
+    // Loading literal links must not invalidate pointers to already ranked spans.
+    std::deque<Span> spans;
 };
 
 class Database;
-Index refresh(Database&, const Inventory&, Embeddings&, const string& match);
+Index refresh(Database&, const Inventory&, Embeddings&, const string& match, const string& prefix, bool defer_spans);
 json::object run(const Project&, string_view op, const json::object& args);
 void serve(const Project&);
 }

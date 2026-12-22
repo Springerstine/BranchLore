@@ -3,6 +3,7 @@
 
 #include <boost/locale/utf.hpp>
 #include <openssl/evp.h>
+#include <dirent.h>
 #include <fcntl.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -58,16 +59,62 @@ bool blocked(const string& name) {
     return false;
 }
 
-void walk(const fs::path& root, const string& base, const GitScope& git, Inventory& inv) {
-    auto ignore = read_local(root, base + ".gitignore", 1 << 20);
+struct Descriptor {
+    int fd;
+    explicit Descriptor(int fd) : fd(fd) {}
+    Descriptor(const Descriptor&) = delete;
+    Descriptor& operator=(const Descriptor&) = delete;
+    ~Descriptor() { if (fd >= 0) close(fd); }
+};
+
+string read_file(int fd, size_t limit) {
+    struct stat st{};
+    if (fstat(fd, &st) || !S_ISREG(st.st_mode) || st.st_nlink != 1)
+        throw Error("blocked_path");
+    if (st.st_size < 0 || static_cast<size_t>(st.st_size) > limit) throw Error("file_limit");
+    string result(static_cast<size_t>(st.st_size), '\0');
+    size_t offset = 0;
+    while (offset < result.size()) {
+        auto n = read(fd, result.data() + offset, result.size() - offset);
+        if (n <= 0) throw Error("snapshot_changed");
+        offset += n;
+    }
+    char extra;
+    if (read(fd, &extra, 1) != 0) throw Error("snapshot_changed");
+    return result;
+}
+
+std::optional<string> read_entry(int directory, const string& name, size_t limit) {
+    Descriptor file(openat(directory, name.c_str(), O_RDONLY | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC));
+    if (file.fd < 0) {
+        if (errno == ENOENT) return std::nullopt;
+        throw Error("blocked_path");
+    }
+    return read_file(file.fd, limit);
+}
+
+void walk(Descriptor& owner, const string& base, const GitScope& git,
+          Inventory& inv, const Inventory* expected) {
+    const int directory = owner.fd;
+    std::unique_ptr<DIR, decltype(&closedir)> entries(fdopendir(directory), closedir);
+    if (!entries) throw Error("blocked_path");
+    owner.fd = -1; // closedir now owns the descriptor used for both enumeration and reads.
+    auto ignore = read_entry(directory, ".gitignore", 1 << 20);
     if (ignore && ignore->find('\0') != string::npos) throw Error("invalid_ignore");
-    for (const auto& entry : fs::directory_iterator(root / base)) {
-        string name = entry.path().filename().string();
+    while (true) {
+        errno = 0;
+        auto* entry = readdir(entries.get());
+        if (!entry) {
+            if (errno) throw Error("snapshot_changed");
+            break;
+        }
+        string name = entry->d_name;
+        if (name == "." || name == "..") continue;
         string path = base + name;
-        auto type = entry.symlink_status().type();
-        bool dir = type == fs::file_type::directory;
-        if (blocked(lower(name)) || (!dir && type != fs::file_type::regular) ||
-            git.ignored(path)) {
+        struct stat st{};
+        if (fstatat(directory, name.c_str(), &st, AT_SYMLINK_NOFOLLOW)) throw Error("snapshot_changed");
+        bool dir = S_ISDIR(st.st_mode);
+        if (blocked(lower(name)) || (!dir && !S_ISREG(st.st_mode)) || git.ignored(path)) {
             inv.unavailable.push_back(path);
             ++inv.excluded;
             continue;
@@ -77,42 +124,61 @@ void walk(const fs::path& root, const string& base, const GitScope& git, Invento
             continue;
         }
         if (dir) {
-            if (fs::symlink_status(entry.path() / ".git").type() != fs::file_type::not_found) {
+            Descriptor child(openat(directory, name.c_str(), O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC | O_RDONLY));
+            if (child.fd < 0) throw Error("blocked_path");
+            if (fstatat(child.fd, ".git", &st, AT_SYMLINK_NOFOLLOW) == 0) {
                 inv.unavailable.push_back(path);
                 ++inv.excluded;
-            } else
-                walk(root, path + "/", git, inv);
+            } else {
+                if (errno != ENOENT) throw Error("blocked_path");
+                walk(child, path + "/", git, inv, expected);
+            }
             continue;
         }
         constexpr size_t limit = 4 * 1024 * 1024;
-        if (entry.hard_link_count() != 1) {
+        if (st.st_nlink != 1) {
             inv.unavailable.push_back(path);
             ++inv.excluded;
             continue;
         }
-        if (entry.file_size() > limit) {
+        if (st.st_size < 0 || static_cast<size_t>(st.st_size) > limit) {
             ++inv.partial;
             continue;
         }
-        auto text = read_local(root, path, limit);
+        auto text = read_entry(directory, name, limit);
         if (!text) throw Error("snapshot_changed");
+        // Reuse eligibility only after a fresh, byte-for-byte comparison.
+        if (expected) {
+            auto prior = expected->files.find(path);
+            if (prior != expected->files.end()) {
+                if (*text != prior->second) throw Error("snapshot_changed");
+                inv.files.try_emplace(path);
+                continue;
+            }
+        }
         if (text->find('\0') != string::npos || !utf8(*text) ||
             text->find("PRIVATE KEY-----") != string::npos) {
             inv.unavailable.push_back(path);
             ++inv.excluded;
             continue;
         }
-        for (size_t start = 0; start < text->size();) {
-            auto end = text->find('\n', start);
-            if ((end == string::npos ? text->size() : end) - start > max_line) {
-                ++inv.partial;
-                break;
-            }
-            if (end == string::npos) break;
-            start = end + 1;
-        }
+        if (expected) throw Error("snapshot_changed");
         inv.files.emplace(path, std::move(*text));
     }
+}
+
+Inventory inventory(const fs::path& root, const Inventory* expected) {
+    Inventory inv;
+    GitScope git(root);
+    inv.git_identity = git.identity;
+    inv.git = !git.identity.empty();
+    inv.lineage = inv.git ? git.lineage : "files";
+    Descriptor directory(open(root.c_str(), O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC | O_RDONLY));
+    if (directory.fd < 0) throw Error("blocked_path");
+    walk(directory, "", git, inv, expected);
+    inv.partial_entries = inv.partial;
+    std::sort(inv.unavailable.begin(), inv.unavailable.end());
+    return inv;
 }
 }
 
@@ -172,10 +238,7 @@ Project bind(fs::path root, fs::path state, fs::path model) {
 }
 
 std::optional<string> read_local(const fs::path& root, const fs::path& relative, size_t limit) {
-    struct Descriptor {
-        int fd;
-        ~Descriptor() { if (fd >= 0) close(fd); }
-    } current{open(root.c_str(), O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)};
+    Descriptor current(open(root.c_str(), O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC));
     if (current.fd < 0 || relative.is_absolute()) throw Error("blocked_path");
     for (const auto& part : relative) {
         if (part == ".." || part == "." || part.empty()) throw Error("blocked_path");
@@ -187,37 +250,37 @@ std::optional<string> read_local(const fs::path& root, const fs::path& relative,
         close(current.fd);
         current.fd = next;
     }
-    struct stat st{};
-    if (fstat(current.fd, &st) || !S_ISREG(st.st_mode) || st.st_nlink != 1)
-        throw Error("blocked_path");
-    if (st.st_size < 0 || static_cast<size_t>(st.st_size) > limit) throw Error("file_limit");
-    string result(static_cast<size_t>(st.st_size), '\0');
-    size_t offset = 0;
-    while (offset < result.size()) {
-        auto n = read(current.fd, result.data() + offset, result.size() - offset);
-        if (n <= 0) throw Error("snapshot_changed");
-        offset += n;
-    }
-    char extra;
-    if (read(current.fd, &extra, 1) != 0) throw Error("snapshot_changed");
-    return result;
+    return read_file(current.fd, limit);
 }
 
 Inventory scan(const fs::path& root) {
-    Inventory inv;
-    GitScope git(root);
-    inv.git = !git.identity.empty();
-    inv.lineage = inv.git ? git.lineage : "files";
-    walk(root, "", git, inv);
+    auto inv = inventory(root, nullptr);
+    for (const auto& [path, text] : inv.files) {
+        for (size_t start = 0; start < text.size();) {
+            auto end = text.find('\n', start);
+            if ((end == string::npos ? text.size() : end) - start > max_line) {
+                ++inv.partial;
+                break;
+            }
+            if (end == string::npos) break;
+            start = end + 1;
+        }
+    }
     Hash hash;
-    hash.update("inventory-v1:" + git.identity + ":" + std::to_string(inv.partial) + ":");
+    hash.update("inventory-v1:" + inv.git_identity + ":" + std::to_string(inv.partial) + ":");
     for (const auto& [path, text] : inv.files) {
         hash.update(digest(path));
         hash.update(digest(text));
     }
-    std::sort(inv.unavailable.begin(),inv.unavailable.end());
     for (const auto& path : inv.unavailable) hash.update("excluded:" + digest(path));
     inv.snapshot = hash.finish();
     return inv;
+}
+
+void verify_snapshot(const fs::path& root, const Inventory& expected) {
+    auto observed = inventory(root, &expected);
+    if (observed.git_identity != expected.git_identity || observed.partial_entries != expected.partial_entries ||
+        observed.files.size() != expected.files.size() || observed.unavailable != expected.unavailable)
+        throw Error("snapshot_changed");
 }
 }

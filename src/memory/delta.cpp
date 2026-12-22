@@ -71,7 +71,7 @@ array changes(const object& before, const object& after, const object& packet) {
 
 json::object continuation(Database& db, const Project& project, const object& args, object packet) {
     object query;
-    for (auto key : {"task","view","anchors","budget","phase","proposed_changes"})
+    for (auto key : {"task","view","to","anchors","budget","phase","proposed_changes"})
         if (auto* value = args.if_contains(key)) query[key] = *value;
     auto policy = digest(json::serialize(array{"delta-v1",query,project.retrieval,project.graph,project.memory,
                                                project.contrast,project.traces}));

@@ -51,9 +51,10 @@ public:
         if (rc != SQLITE_DONE) throw Error("storage_unavailable");
         return false;
     }
+    void reset() { check(sqlite3_reset(stmt.get())); }
     void write() {
         if (row()) throw Error("storage_unavailable");
-        check(sqlite3_reset(stmt.get()));
+        reset();
     }
     string text(int i) {
         auto ptr = sqlite3_column_text(stmt.get(), i);
