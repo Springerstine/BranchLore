@@ -1,0 +1,598 @@
+#include "adapters/structure.hpp"
+#include "adapters/sqlite.hpp"
+
+#include <algorithm>
+#include <cctype>
+#include <set>
+#include <sstream>
+
+#ifdef BRANCHLORE_TREE_SITTER
+#include <tree_sitter/api.h>
+extern "C" {
+const TSLanguage* tree_sitter_c();
+const TSLanguage* tree_sitter_cpp();
+const TSLanguage* tree_sitter_ruby();
+const TSLanguage* tree_sitter_javascript();
+}
+#endif
+
+namespace lore {
+namespace {
+using Lines = std::vector<const Span*>;
+using Files = std::map<string, Lines>;
+constexpr size_t fact_limit = 65536;
+
+struct Fact {
+    const Span* source;
+    string kind;
+    string symbol;
+    string basis;
+    const Span* target = nullptr;
+    string status;
+};
+
+struct Graph {
+    Files files;
+    std::vector<Fact> facts;
+    std::set<string> gaps;
+
+    const Span* line(const string& path, int number = 0) const {
+        auto file = files.find(path);
+        if (file == files.end()) return nullptr;
+        const auto& lines = file->second;
+        auto it = std::lower_bound(lines.begin(), lines.end(), number,
+            [](auto* s, int n) { return s->line < n; });
+        return it != lines.end() && (!number || (*it)->line == number) ? *it : nullptr;
+    }
+
+    void add(const Span* s, string_view kind, string_view name, string_view basis,
+             const Span* target = nullptr, string_view status = {}) {
+        if (!s || name.size() > 192 || facts.size() == fact_limit) {
+            gaps.insert("extraction_limit");
+            return;
+        }
+        facts.push_back({s, string(kind), string(name), string(basis), target, string(status)});
+    }
+
+    const Span* relative(const string& from, string_view name) const {
+        if (name.empty() || name.size() > 2048 || name.front() == '/') return nullptr;
+        // Lexical normalization only: no filesystem access, including for ../ imports.
+        return line((fs::path(from).parent_path() / name).lexically_normal().generic_string());
+    }
+};
+
+string format(const string& path) {
+    auto file = fs::path(path);
+    auto ext = file.extension().string();
+    if (ext == ".c") return "c";
+    if (ext == ".cpp" || ext == ".cc" || ext == ".cxx" || ext == ".C" ||
+        ext == ".h" || ext == ".hh" || ext == ".hpp" || ext == ".hxx") return "cpp";
+    if (ext == ".rb") return "ruby";
+    if (ext == ".js" || ext == ".mjs" || ext == ".cjs" || ext == ".jsx") return "javascript";
+    if (file.filename() == "CMakeLists.txt") return "cmake";
+    if (file.filename() == "package.json") return "package";
+    return "text";
+}
+
+bool identifier(char c) {
+    return std::isalnum(static_cast<unsigned char>(c)) || c == '_' || c == '$' ||
+           static_cast<unsigned char>(c) >= 128;
+}
+
+template<class Visit>
+void words(string_view text, Visit visit) {
+    for (size_t pos = 0; pos < text.size();) {
+        if (!identifier(text[pos])) { ++pos; continue; }
+        auto start = pos++;
+        while (pos < text.size() && identifier(text[pos])) ++pos;
+        if (pos - start <= 192) visit(text.substr(start, pos - start));
+    }
+}
+
+#ifdef BRANCHLORE_TREE_SITTER
+TSNode field(TSNode node, string_view name) {
+    return ts_node_is_null(node) ? TSNode{} :
+        ts_node_child_by_field_name(node, name.data(), static_cast<uint32_t>(name.size()));
+}
+
+string_view type(TSNode node) {
+    return ts_node_is_null(node) ? "" : ts_node_type(node);
+}
+
+TSNode declarator(TSNode node) {
+    for (int i = 0; i < 12; ++i) {
+        if (type(node) == "identifier" || type(node) == "field_identifier" ||
+            type(node) == "type_identifier") return node;
+        node = field(node, type(node) == "qualified_identifier" ? "name" : "declarator");
+        if (ts_node_is_null(node)) break;
+    }
+    return {};
+}
+
+void extract(Graph& graph, const string& path, string_view text, string_view lang, TSNode node) {
+    auto value = [&](TSNode n) -> string_view {
+        if (ts_node_is_null(n)) return {};
+        auto start = ts_node_start_byte(n);
+        return text.substr(start, ts_node_end_byte(n) - start);
+    };
+    auto location = [&](TSNode n) { return graph.line(path, ts_node_start_point(n).row + 1); };
+    auto kind = type(node);
+    TSNode name{}, source{};
+    string_view relation = "defines";
+    bool dynamic = false, relative = false;
+    if (kind == "function_definition" || kind == "type_definition") {
+        name = declarator(node);
+    } else if (kind == "function_declarator") {
+        auto parent = type(ts_node_parent(node));
+        if (parent != "declaration" && parent != "field_declaration") return;
+        name = declarator(node);
+        relation = "declares";
+    } else if (kind == "class_specifier" || kind == "struct_specifier" || kind == "enum_specifier") {
+        name = field(node, "name");
+        if (ts_node_is_null(field(node, "body"))) relation = "declares";
+    } else if (kind == "preproc_def" || kind == "preproc_function_def" ||
+               kind == "method" || kind == "singleton_method" || kind == "module" ||
+               kind == "class" || kind == "method_definition" || kind == "class_declaration" ||
+               kind == "function_declaration" || kind == "generator_function_declaration" ||
+               kind == "variable_declarator") {
+        name = field(node, "name");
+    } else if (kind == "preproc_include") {
+        source = field(node, "path");
+        relative = true;
+    } else if (kind == "import_statement" || kind == "export_statement") {
+        source = field(node, "source");
+    } else if (kind == "call" || kind == "call_expression") {
+        name = field(node, kind == "call" ? "method" : "function");
+        auto callee = value(name);
+        if ((lang == "javascript" && (callee == "require" || callee == "import")) ||
+            (lang == "ruby" && (callee == "require" || callee == "require_relative") &&
+             ts_node_is_null(field(node, "receiver")))) {
+            auto args = field(node, "arguments");
+            if (!ts_node_is_null(args)) source = ts_node_named_child(args, 0);
+            relative = callee == "require_relative";
+            name = {};
+        } else {
+            relation = "possible_call";
+            dynamic = lang == "ruby" || type(name) != "identifier";
+            if (type(name) == "member_expression") name = field(name, "property");
+            else if (type(name) == "field_expression") name = field(name, "field");
+            else if (type(name) == "qualified_identifier") name = field(name, "name");
+        }
+    } else {
+        return;
+    }
+    if (!ts_node_is_null(source)) {
+        auto literal = value(source);
+        const Span* target = nullptr;
+        string_view status = "unresolved";
+        if ((type(source) == "string_literal" || type(source) == "string") &&
+            literal.size() > 2 && literal.size() <= 2048 &&
+            literal.find('\\') == string_view::npos && literal.find("#{") == string_view::npos) {
+            auto ref = literal.substr(1, literal.size() - 2);
+            if (relative || (lang == "javascript" && (ref.starts_with("./") || ref.starts_with("../")))) {
+                target = graph.relative(path, ref);
+                if (target) status = "literal_path";
+                else if (lang == "ruby" || lang == "javascript") {
+                    target = graph.relative(path, string(ref) + (lang == "ruby" ? ".rb" : ".js"));
+                    if (target) status = "extension_candidate";
+                }
+            }
+        }
+        graph.add(location(source), "imports", {}, "syntactic", target, status);
+    } else if (!ts_node_is_null(name)) {
+        auto symbol = value(name);
+        if (symbol.empty() || !std::ranges::all_of(symbol, identifier)) {
+            graph.gaps.insert("unsupported_symbol");
+            return;
+        }
+        graph.add(location(name), relation, symbol, "syntactic", nullptr, dynamic ? "dynamic_unknown" : "");
+    }
+}
+#endif
+
+bool syntax(Graph& graph, const string& path, const string& text, string_view lang) {
+#ifdef BRANCHLORE_TREE_SITTER
+    auto* language = lang == "c" ? tree_sitter_c() : lang == "cpp" ? tree_sitter_cpp() :
+                     lang == "ruby" ? tree_sitter_ruby() : tree_sitter_javascript();
+    std::unique_ptr<TSParser, decltype(&ts_parser_delete)> parser(ts_parser_new(), ts_parser_delete);
+    if (!parser || !ts_parser_set_language(parser.get(), language)) {
+        graph.gaps.insert("grammar_unavailable");
+        return false;
+    }
+    TSInput input{};
+    input.payload = const_cast<string*>(&text);
+    input.read = [](void* data, uint32_t offset, TSPoint, uint32_t* bytes) -> const char* {
+        const auto& s = *static_cast<const string*>(data);
+        *bytes = offset < s.size() ? static_cast<uint32_t>(s.size() - offset) : 0;
+        return *bytes ? s.data() + offset : nullptr;
+    };
+    unsigned remaining = 50000;
+    TSParseOptions options{&remaining, [](TSParseState* state) {
+        return --*static_cast<unsigned*>(state->payload) == 0;
+    }};
+    std::unique_ptr<TSTree, decltype(&ts_tree_delete)> tree(
+        ts_parser_parse_with_options(parser.get(), nullptr, input, options), ts_tree_delete);
+    if (!tree) {
+        graph.gaps.insert("parse_limit");
+        return false;
+    }
+    auto root = ts_tree_root_node(tree.get());
+    if (ts_node_has_error(root)) {
+        graph.gaps.insert("parse_error");
+        return false;
+    }
+    auto cursor = ts_tree_cursor_new(root);
+    do {
+        auto node = ts_tree_cursor_current_node(&cursor);
+        if (ts_node_is_named(node)) extract(graph, path, text, lang, node);
+        if (ts_tree_cursor_goto_first_child(&cursor)) continue;
+        while (!ts_tree_cursor_goto_next_sibling(&cursor)) {
+            if (!ts_tree_cursor_goto_parent(&cursor)) {
+                ts_tree_cursor_delete(&cursor);
+                return true;
+            }
+        }
+    } while (graph.facts.size() < fact_limit);
+    ts_tree_cursor_delete(&cursor);
+    graph.gaps.insert("extraction_limit");
+    return false;
+#else
+    (void)path; (void)text; (void)lang;
+    graph.gaps.insert("grammar_unavailable");
+    return false;
+#endif
+}
+
+// A deliberately small, literal-only subset. Never expand variables or run CMake.
+void cmake(Graph& graph, const string& path) {
+    std::vector<std::pair<string, const Span*>> args;
+    string command;
+    for (auto* s : graph.files.at(path)) {
+        string line = s->text.substr(0, s->text.find('#'));
+        if (command.empty()) {
+            auto pos = line.find('(');
+            if (pos == string::npos) continue;
+            std::istringstream(line.substr(0, pos)) >> command;
+            command = lower(command);
+            line.erase(0, pos + 1);
+            args.clear();
+        }
+        auto end = line.find(')');
+        std::istringstream tokens(line.substr(0, end));
+        string token;
+        while (tokens >> token) {
+            if (token.size() > 1 && token.front() == '"' && token.back() == '"')
+                token = token.substr(1, token.size() - 2);
+            if (args.size() < 1024) args.emplace_back(token, s);
+            else graph.gaps.insert("manifest_limit");
+        }
+        if (end == string::npos) continue;
+        if (!args.empty() && (command == "add_executable" || command == "add_library" ||
+                              command == "target_sources" || command == "add_test")) {
+            bool test = command == "add_test";
+            size_t pos = test && args[0].first == "NAME" ? 1 : 0;
+            if (pos < args.size() && args[pos].first.find_first_of("$;\"\\") == string::npos) {
+                const auto& [name, location] = args[pos];
+                graph.add(location, test ? "test" : "build_target", name, "declared");
+                for (++pos; pos < args.size(); ++pos) {
+                    const auto& [arg, from] = args[pos];
+                    if (arg.find_first_of("$;\"\\") != string::npos) continue;
+                    if (auto* target = graph.relative(path, arg))
+                        graph.add(from, test ? "test_input" : "build_input", name, "declared", target);
+                }
+            }
+        }
+        command.clear();
+    }
+    if (!command.empty()) graph.gaps.insert("manifest_partial");
+}
+
+void scripts(Graph& graph, const string& path, const string& text) {
+    boost::system::error_code ec;
+    auto doc = json::parse(text, ec);
+    if (ec || !doc.is_object()) {
+        graph.gaps.insert("invalid_manifest");
+        return;
+    }
+    auto* scripts = doc.as_object().if_contains("scripts");
+    if (!scripts || !scripts->is_object()) return;
+    size_t count = 0;
+    for (auto& script : scripts->as_object()) {
+        if (++count > 64) {
+            graph.gaps.insert("manifest_limit");
+            break;
+        }
+        if (!script.value().is_string() || script.key().size() > 192) continue;
+        auto key = json::serialize(script.key());
+        auto pos = text.find(key);
+        if (pos == string::npos || text.find(key, pos + key.size()) != string::npos) {
+            graph.gaps.insert("manifest_partial");
+            continue;
+        }
+        int line = 1 + std::count(text.begin(), text.begin() + pos, '\n');
+        graph.add(graph.line(path, line), "script", script.key(), "declared");
+    }
+}
+
+bool cached_syntax(Database* db, Graph& graph, const string& path, const string& text, const string& lang) {
+#ifdef BRANCHLORE_TREE_SITTER
+    if (db) {
+        const string key = digest("syntax-v1:" + lang + ":" + text);
+        Statement cached(*db, "SELECT facts FROM syntax_outputs WHERE path=? AND key=?");
+        cached.bind(1,path);
+        cached.bind(2,key);
+        if (cached.row()) {
+            auto data = object_from(cached.text(0));
+            for (const auto& item : data.at("facts").as_array()) {
+                const auto& fact = item.as_array();
+                auto line = graph.line(path,static_cast<int>(fact.at(0).as_int64()));
+                if (!line) throw Error("storage_corrupt");
+                graph.add(line,string(fact.at(1).as_string()),string(fact.at(2).as_string()),
+                          "syntactic",nullptr,string(fact.at(3).as_string()));
+            }
+            return true;
+        }
+        auto start = graph.facts.size();
+        auto gaps = std::move(graph.gaps);
+        graph.gaps.clear();
+        bool parsed = syntax(graph,path,text,lang);
+        bool cacheable = parsed && graph.gaps.empty();
+        graph.gaps.insert(gaps.begin(),gaps.end());
+        if (!cacheable) return parsed;
+        json::array facts;
+        for (size_t n = start; n < graph.facts.size(); ++n) {
+            const auto& f = graph.facts[n];
+            // Imports depend on directory membership, including files that did not exist yet.
+            if (f.kind == "imports" || f.target) return true;
+            facts.emplace_back(json::array{f.source->line,f.kind,f.symbol,f.status});
+        }
+        Statement save(*db,"INSERT OR REPLACE INTO syntax_outputs VALUES(?,?,?)");
+        save.bind(1,path);
+        save.bind(2,key);
+        save.bind(3,json::serialize(json::object{{"facts",facts}}));
+        save.write();
+        return true;
+    }
+#else
+    (void)db;
+#endif
+    return syntax(graph,path,text,lang);
+}
+
+json::object collect(Graph& graph, const Inventory& inv, const Index& index, Database* cache) {
+    for (const auto& s : index.spans)
+        if (inv.files.contains(s.path)) graph.files[s.path].push_back(&s);
+    size_t parsed = 0, partial = 0, remaining = 32 * 1024 * 1024, attempts = 0;
+    struct Counts { size_t eligible = 0, parsed = 0; };
+    std::map<string, Counts> counts;
+    for (const auto& [path, text] : inv.files) {
+        auto lang = format(path);
+        auto& count = counts[lang];
+        ++count.eligible;
+        if (lang == "text" || !graph.files.contains(path)) continue;
+        if (text.size() > 1024 * 1024 || text.size() > remaining ||
+            ++attempts > 2048 || graph.facts.size() == fact_limit) {
+            graph.gaps.insert("extraction_limit");
+            continue;
+        }
+        remaining -= text.size();
+        if (lang == "cmake") cmake(graph, path);
+        else if (lang == "package") scripts(graph, path, text);
+        else if (cached_syntax(cache,graph,path,text,lang)) {
+            ++parsed;
+            ++count.parsed;
+        } else {
+#ifdef BRANCHLORE_TREE_SITTER
+            ++partial;
+#endif
+        }
+    }
+    if (inv.partial) graph.gaps.insert("inventory_partial");
+    if (inv.files.size() > parsed) graph.gaps.insert("text_fallback");
+    json::object formats;
+    for (const auto& [name, n] : counts)
+        formats[name] = json::object{{"eligible", n.eligible}, {"parsed", n.parsed}};
+    // Excluded subtrees count once; partial paths can overlap indexed files.
+    return {{"discovered_entries_at_least", inv.files.size() + inv.excluded},
+            {"eligible", inv.files.size()}, {"excluded", inv.excluded},
+            {"indexed", inv.files.size()}, {"with_spans", graph.files.size()},
+            {"parsed", parsed}, {"partially_parsed", partial},
+            {"text_only", inv.files.size() - parsed - partial}, {"formats", formats}};
+}
+
+void link_calls(Graph& graph, const Bindings& bindings, const Index& index, const Inventory& inv) {
+    std::map<string, Lines> definitions;
+    for (const auto& f : graph.facts)
+        if (f.kind == "defines") definitions[f.symbol].push_back(f.source);
+
+    using Key = std::pair<const Span*, string>;
+    std::map<Key, const Span*> resolved;
+    if (!bindings.calls.empty()) {
+        if (bindings.snapshot != inv.snapshot || bindings.project != index.project ||
+            bindings.producer.empty() || bindings.producer.size() > 128 ||
+            !utf8(bindings.producer) || bindings.calls.size() > 4096) {
+            graph.gaps.insert("bindings_rejected");
+        } else {
+            for (const auto& call : bindings.calls) {
+                auto* from = graph.line(call.path, call.line);
+                auto* to = graph.line(call.target, call.target_line);
+                auto it = definitions.find(call.symbol);
+                if (!from || !to || call.line <= 0 || call.target_line <= 0 ||
+                    it == definitions.end() || std::ranges::find(it->second, to) == it->second.end() ||
+                    !resolved.emplace(Key{from, call.symbol}, to).second) {
+                    graph.gaps.insert("bindings_rejected");
+                    resolved.clear();
+                    break;
+                }
+            }
+        }
+    }
+    std::map<Key, size_t> references;
+    if (!resolved.empty())
+        for (const auto& f : graph.facts)
+            if (f.kind == "possible_call") ++references[{f.source, f.symbol}];
+    for (auto& f : graph.facts) {
+        if (f.kind != "possible_call") continue;
+        auto binding = resolved.find({f.source, f.symbol});
+        if (binding != resolved.end() && references.at(binding->first) == 1) {
+            f.target = binding->second;
+            f.kind = "call";
+            f.basis = "resolved";
+            f.status = {};
+            resolved.erase(binding);
+            continue;
+        }
+        if (!f.status.empty()) continue;
+        auto it = definitions.find(f.symbol);
+        if (it == definitions.end()) f.status = "unresolved";
+        else if (it->second.size() != 1) f.status = "ambiguous";
+        else if ((format(f.source->path) == "javascript") !=
+                 (format(it->second.front()->path) == "javascript") ||
+                 format(it->second.front()->path) == "ruby") f.status = "unresolved";
+        else {
+            f.target = it->second.front();
+            f.status = "name_only";
+        }
+    }
+    if (!resolved.empty()) graph.gaps.insert("bindings_unmatched");
+}
+
+json::object describe(const Fact& fact, const Bindings& bindings) {
+    json::object out{{"kind", fact.kind}, {"basis", fact.basis},
+                     {"path", fact.source->path}, {"line", fact.source->line}};
+    if (!fact.symbol.empty()) out["symbol"] = fact.symbol;
+    if (!fact.status.empty()) out["status"] = fact.status;
+    if (fact.basis == "resolved") out["producer"] = bindings.producer;
+    if (fact.target) {
+        out["target"] = fact.target->path;
+        out["target_line"] = fact.target->line;
+    }
+    return out;
+}
+
+void mentions(Graph& graph, const Index& index, const std::set<string>& seeds,
+              const std::set<string>& symbols) {
+    std::set<std::pair<const Span*, string>> covered;
+    for (const auto& f : graph.facts)
+        if (!f.symbol.empty()) covered.emplace(f.source, f.symbol);
+    size_t remaining = 16 * 1024 * 1024;
+    for (const auto& span : index.spans) {
+        if (span.text.size() > remaining || graph.facts.size() == fact_limit) {
+            graph.gaps.insert("mention_limit");
+            break;
+        }
+        remaining -= span.text.size();
+        if (!graph.files.contains(span.path)) continue;
+        words(span.text, [&](string_view word) {
+            if (symbols.contains(string(word)) && covered.emplace(&span, string(word)).second)
+                graph.add(&span, "mentions", word, "textual");
+        });
+        for (const auto& path : seeds) {
+            if (span.path != path && span.text.find(path) != string::npos) {
+                graph.add(&span, "mentions_path", {}, "textual", graph.line(path));
+                break;
+            }
+        }
+    }
+}
+}
+
+json::object structure(const Inventory& inv, const Index& index, string_view view, const string& task,
+                       const std::vector<string>& anchors, Lines& selected, const Bindings& bindings, Database* cache) {
+    Graph graph;
+    auto coverage = collect(graph, inv, index, cache);
+    link_calls(graph, bindings, index, inv);
+    bool overview = view == "repo_map", history = view == "symbol_history";
+    std::set<string> seeds, terms, symbols;
+    words(task, [&](string_view word) { terms.insert(lower(string(word))); });
+    for (const auto& path : anchors) {
+        if (seeds.size() == 16) { graph.gaps.insert("anchor_limit"); break; }
+        if (graph.line(path)) seeds.insert(path);
+        else graph.gaps.insert("anchor_unavailable");
+    }
+    if (anchors.empty() && !overview) {
+        for (auto* s : selected) {
+            seeds.insert(s->path);
+            if (seeds.size() == 4) break;
+        }
+    }
+    std::map<string, const Span*> representative;
+    for (const auto& f : graph.facts) {
+        if (f.kind == "defines" || f.kind == "declares" || f.kind == "build_target" ||
+            f.kind == "test" || f.kind == "script") {
+            representative.try_emplace(f.source->path, f.source);
+            if (seeds.contains(f.source->path) || terms.contains(lower(f.symbol))) {
+                if (symbols.size() < 128) symbols.insert(f.symbol);
+                else graph.gaps.insert("symbol_limit");
+            }
+        }
+    }
+    if (!overview && (!seeds.empty() || !symbols.empty())) {
+        words(task, [&](string_view word) { if (symbols.size() < 128) symbols.emplace(word); });
+        mentions(graph, index, seeds, symbols);
+    }
+
+    struct Ranked { int priority; const Fact* fact; };
+    std::vector<Ranked> ranked;
+    for (const auto& f : graph.facts) {
+        bool source = seeds.contains(f.source->path);
+        bool target = f.target && seeds.contains(f.target->path);
+        bool named = !f.symbol.empty() && terms.contains(lower(f.symbol));
+        bool declaration = f.kind == "defines" || f.kind == "declares";
+        if (history && !named && !source) continue;
+        if (!overview && !source && !target && !named && !symbols.contains(f.symbol)) continue;
+        int priority = f.basis == "textual" ? 5 : named && declaration ? 0 :
+                       target || f.basis == "resolved" ? 1 : declaration && source ? 2 : 3;
+        ranked.push_back({priority, &f});
+    }
+    std::stable_sort(ranked.begin(), ranked.end(), [](auto a, auto b) {
+        return a.priority < b.priority;
+    });
+
+    Lines result;
+    std::set<const Span*> seen;
+    auto add = [&](const Span* s) {
+        if (s && seen.insert(s).second) result.push_back(s);
+    };
+    auto first = [&](const string& path) {
+        auto it = representative.find(path);
+        return it == representative.end() ? graph.line(path) : it->second;
+    };
+    if (view == "find_code" && !selected.empty()) add(selected.front());
+    for (const auto& path : anchors) if (seeds.contains(path)) add(first(path));
+    if (overview) {
+        for (const auto& [path, lines] : graph.files) {
+            if (result.size() == 64) { graph.gaps.insert("map_limit"); break; }
+            add(first(path));
+        }
+    }
+    json::array relationships;
+    size_t bytes = 0;
+    for (const auto& item : ranked) {
+        const auto& f = *item.fact;
+        auto metadata = describe(f, bindings);
+        auto size = json::serialize(metadata).size();
+        if (relationships.size() >= 16 || bytes + size > 2100) {
+            graph.gaps.insert("relationship_limit");
+            break;
+        }
+        bytes += size;
+        relationships.emplace_back(std::move(metadata));
+        add(f.source);
+        if (!history) add(f.target);
+        if (f.status == "ambiguous") graph.gaps.insert("ambiguous_calls");
+        if (f.status == "dynamic_unknown") graph.gaps.insert("dynamic_dispatch");
+    }
+    if (!overview) for (auto* s : selected) add(s);
+    selected = std::move(result);
+    json::array gaps;
+    for (const auto& gap : graph.gaps) gaps.emplace_back(gap);
+    return {{"version", 1}, {"coverage", std::move(coverage)}, {"max_hops", 1},
+            {"relationships", std::move(relationships)}, {"gaps", std::move(gaps)}};
+}
+
+json::object structure(const Inventory& inv, const Index& index, string_view view, const string& task,
+                       const std::vector<string>& anchors, Lines& selected) {
+    return structure(inv, index, view, task, anchors, selected, {});
+}
+}

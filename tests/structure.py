@@ -1,0 +1,129 @@
+import json
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+
+
+EXE = Path(sys.argv.pop(1)).resolve()
+
+
+class Structure(unittest.TestCase):
+    def setUp(self):
+        private = tempfile.TemporaryDirectory(dir=Path.cwd())
+        self.addCleanup(private.cleanup)
+        self.base = Path(private.name)
+        self.root = self.base / "source"
+        self.root.mkdir()
+
+    def write(self, path, text):
+        dest = self.root / path
+        dest.parent.mkdir(exist_ok=True, parents=True)
+        dest.write_text(text, encoding="utf-8")
+
+    def query(self, task, *anchors, view="impact_slice", state="state", graph=None):
+        command = [EXE, "context", "--root", self.root, "--state-dir", self.base / state,
+                   "--view", view, "--task", task, "--budget-bytes", "16384", "--json"]
+        for path in anchors:
+            command.extend(["--anchor", path])
+        if graph:
+            command.extend(["--graph", graph])
+        result = subprocess.run(command, capture_output=True, timeout=15)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertLessEqual(len(result.stdout.rstrip(b"\n")), 16384)
+        packet = json.loads(result.stdout)
+        for span in packet["evidence"]:
+            lines = (self.root / span["path"]).read_text().splitlines()
+            self.assertEqual(lines[span["start"] - 1], span["text"])
+        return packet
+
+    def test_language_map_and_manifest_data(self):
+        self.write("lib.c", "int tune(void) { return 9; }\n")
+        self.write("app.cpp", "int play() { return tune(); }\n")
+        self.write("tone.rb", "def tone\n  8\nend\n")
+        self.write("tone.js", "export function chord() { return 4; }\n")
+        self.write("main.js", "import {chord} from './tone.js';\nchord();\n")
+        self.write("CMakeLists.txt", "add_executable(player\n  app.cpp lib.c)\n"
+                   "add_test(NAME smoke COMMAND player)\n")
+        self.write("package.json", '{"scripts":{"test":"touch SHOULD_NOT_RUN"}}\n')
+        self.write("vendor/ignored.js", "function notEligible() {}\n")
+        packet = self.query("overview", view="repo_map")
+        data = packet["structure"]
+        coverage = data["coverage"]
+        self.assertEqual(coverage["eligible"], 7)
+        self.assertGreaterEqual(coverage["excluded"], 1)
+        self.assertEqual(len({s["path"] for s in packet["evidence"]}), 7)
+        declared = {(r["kind"], r["symbol"]) for r in data["relationships"]
+                    if r["basis"] == "declared"}
+        self.assertTrue({("build_target", "player"), ("test", "smoke"),
+                         ("script", "test")} <= declared)
+        self.assertFalse((self.root / "SHOULD_NOT_RUN").exists())
+        self.assertEqual(packet["checks"], [])
+        if "grammar_unavailable" in data["gaps"]:
+            self.assertEqual(coverage["parsed"], 0)
+            return
+        self.assertEqual(coverage["parsed"], 5)
+        definitions = {r["symbol"] for r in data["relationships"] if r["kind"] == "defines"}
+        self.assertTrue({"tune", "play", "tone", "chord"} <= definitions)
+        self.assertTrue(any(r["kind"] == "imports" and r.get("target") == "tone.js"
+                            for r in data["relationships"]))
+
+    def test_changed_calls_and_incoming_edges(self):
+        self.write("caller.cpp", "void refresh() {\n  old_label();\n}\n")
+        self.write("old.cpp", "void old_label() {}\n")
+        self.write("new.cpp", "void new_label() {}\n")
+        original = self.query("refresh", "caller.cpp")["structure"]
+        self.write("caller.cpp", "void refresh() {\n  new_label();\n}\n")
+        updated = self.query("refresh", "caller.cpp")
+        self.assertEqual(updated["structure"],
+                         self.query("refresh", "caller.cpp", state="clean")["structure"])
+        self.assertNotIn("old_label", json.dumps(updated["structure"]))
+        self.write("new_caller.cpp", "void again() { refresh(); }\n")
+        self.write("notes.md", "Revisit refresh() here.\n")
+        incoming = self.query("refresh", "caller.cpp")
+        self.assertTrue({"new_caller.cpp", "notes.md"} <= {s["path"] for s in incoming["evidence"]})
+        if "grammar_unavailable" not in original["gaps"]:
+            self.assertIn("old_label", json.dumps(original))
+            self.assertTrue(any(r["kind"] == "possible_call" and r["status"] == "name_only"
+                                and r["target"] == "new.cpp" and r["line"] == 2
+                                for r in updated["structure"]["relationships"]))
+            self.assertIn("new.cpp", {s["path"] for s in updated["evidence"]})
+            self.assertTrue(any(r["basis"] == "textual" and r["path"] == "notes.md"
+                                for r in incoming["structure"]["relationships"]))
+
+    def test_ambiguous_dynamic_and_malformed(self):
+        self.write("app.js", "ring();\nuser.ring();\n")
+        self.write("one.js", "function ring() {}\n")
+        self.write("two.js", "function ring() {}\n")
+        self.write("bad.js", "function ring( {\n")
+        self.write("page.erb", "<%= ring() %>\n")
+        packet = self.query("ring", "one.js")
+        self.assertTrue({"bad.js", "page.erb"} <= {s["path"] for s in packet["evidence"]})
+        data = packet["structure"]
+        self.assertIn("text_fallback", data["gaps"])
+        self.assertFalse(any(r["basis"] == "resolved" for r in data["relationships"]))
+        if "grammar_unavailable" not in data["gaps"]:
+            self.assertIn("parse_error", data["gaps"])
+            self.assertEqual(data["coverage"]["partially_parsed"], 1)
+            calls = [r for r in data["relationships"] if r["kind"] == "possible_call"]
+            self.assertEqual({r["status"] for r in calls}, {"ambiguous", "dynamic_unknown"})
+            self.assertTrue(all("target" not in r for r in calls))
+
+    def test_opt_in_and_bounded_links(self):
+        self.write("entry.rb", "require_relative 'button'\n")
+        self.write("button.rb", "def activate\n  1\nend\n")
+        for i in range(30):
+            self.write(f"note{i}.txt", "entry.rb\n")
+        self.assertNotIn("structure", self.query("entry.rb", view="find_code", graph="off"))
+        data = self.query("entry.rb", "entry.rb", view="find_code", graph="on")["structure"]
+        self.assertLessEqual(len(data["relationships"]), 16)
+        self.assertIn("relationship_limit", data["gaps"])
+        if "grammar_unavailable" not in data["gaps"]:
+            self.assertTrue(any(r.get("target") == "button.rb" for r in data["relationships"]))
+        history = self.query("activate", "button.rb", view="symbol_history")
+        self.assertEqual(history["evidence"][0]["path"], "button.rb")
+
+
+if __name__ == "__main__":
+    unittest.main()

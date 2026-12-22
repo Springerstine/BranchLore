@@ -1,0 +1,136 @@
+#include "adapters/git.hpp"
+
+#include <git2/sys/repository.h>
+#include <set>
+#include <sstream>
+
+namespace lore {
+namespace {
+struct Library {
+    Library() {
+        if (git_libgit2_init() < 0) throw Error("git_unavailable");
+    }
+    ~Library() { git_libgit2_shutdown(); }
+};
+
+string git_identity(const fs::path& root, string& lineage, string& revision) {
+    auto type = fs::symlink_status(root / ".git").type();
+    if (type == fs::file_type::not_found) return {};
+    if (type != fs::file_type::directory) throw Error("unsupported_git_layout");
+    auto head = read_local(root, ".git/HEAD", 4096);
+    if (!head || head->empty()) throw Error("invalid_git_head");
+    string oid = *head;
+    if (head->starts_with("ref: ")) {
+        auto ref = head->substr(5);
+        if (ref.ends_with('\n')) ref.pop_back();
+        if (!ref.starts_with("refs/heads/") || ref.find('\0') != string::npos)
+            throw Error("invalid_git_head");
+        auto loose = read_local(root, fs::path(".git") / ref, 4096);
+        oid = loose.value_or("");
+        if (!loose) {
+            auto packed = read_local(root, ".git/packed-refs", 16 << 20);
+            std::istringstream lines(packed.value_or(""));
+            string line;
+            while (std::getline(lines, line)) {
+                if (line.ends_with(" " + ref)) oid = line.substr(0, line.find(' '));
+            }
+        }
+    }
+    if (oid.ends_with('\n')) oid.pop_back();
+    if ((!oid.empty() && oid.size() != 40 && oid.size() != 64) ||
+        oid.find_first_not_of("0123456789abcdef") != string::npos) throw Error("invalid_git_head");
+    auto index = read_local(root, ".git/index", 64 << 20);
+    revision = oid;
+    lineage = digest(*head + ":" + oid);
+    return digest(lineage + ":" + digest(index.value_or("")));
+}
+}
+
+GitScope::GitScope(const fs::path& root) {
+    identity = git_identity(root, lineage, head);
+    static Library library;
+    // Borrow Git's ignore matcher, not its discovery, target config or worktree redirects.
+    git_repository* raw = nullptr;
+    if (git_repository_new(&raw) < 0) throw Error("git_unavailable");
+    repo.reset(raw);
+    git_config* config = nullptr;
+    if (git_config_new(&config) < 0) throw Error("git_unavailable");
+    std::unique_ptr<git_config, decltype(&git_config_free)> empty(config, git_config_free);
+    if (git_repository_set_config(raw, config) < 0 || git_repository_set_workdir(raw, root.c_str(), 0) < 0)
+        throw Error("git_unavailable");
+    if (!identity.empty()) {
+        auto excludes = read_local(root, ".git/info/exclude", 1 << 20);
+        if (excludes && (excludes->find('\0') != string::npos ||
+                         git_ignore_add_rule(raw, excludes->c_str()) < 0))
+            throw Error("invalid_ignore");
+    }
+}
+
+bool GitScope::ignored(const string& path) const {
+    int result = 0;
+    if (git_ignore_path_is_ignored(&result, repo.get(), path.c_str()) < 0)
+        throw Error("git_ignore_failed");
+    return result != 0;
+}
+
+json::object git_history(const fs::path& root, const Inventory& inv, const std::vector<const Span*>& selected) {
+    GitScope scope(root);
+    auto directory = root / ".git/objects";
+    json::object unknown{{"complete",false},{"reason","local_history_unavailable"}};
+    if (scope.head.size() != 40 || fs::symlink_status(directory).type() != fs::file_type::directory)
+        return unknown;
+    // Do not follow alternates, Git config, or a redirected object database.
+    size_t count = 0;
+    for (const auto& entry : fs::recursive_directory_iterator(directory)) {
+        if (++count > 100000 || entry.is_symlink() || entry.path().filename() == "alternates" ||
+            (!entry.is_directory() && !entry.is_regular_file())) return unknown;
+    }
+    git_odb* raw = nullptr;
+    if (git_odb_open(&raw,directory.c_str()) < 0) return unknown;
+    std::unique_ptr<git_odb,decltype(&git_odb_free)> odb(raw,git_odb_free);
+    git_repository* wrapped = nullptr;
+    if (git_repository_wrap_odb(&wrapped,raw) < 0) return unknown;
+    std::unique_ptr<git_repository,decltype(&git_repository_free)> repository(wrapped,git_repository_free);
+    git_oid oid{};
+    if (git_oid_fromstr(&oid,scope.head.c_str()) < 0) return unknown;
+    std::set<string> paths;
+    for (auto* s : selected) {
+        if (paths.size() == 8) break;
+        if (inv.files.contains(s->path)) paths.insert(s->path);
+    }
+    std::map<string,string> last;
+    string previous;
+    json::array revisions;
+    bool complete = false;
+    for (size_t depth = 0; depth < 32 && revisions.size() < 8; ++depth) {
+        git_commit* commit = nullptr;
+        if (git_commit_lookup(&commit,wrapped,&oid) < 0) return unknown;
+        std::unique_ptr<git_commit,decltype(&git_commit_free)> held(commit,git_commit_free);
+        git_tree* tree = nullptr;
+        if (git_commit_tree(&tree,commit) < 0) return unknown;
+        std::unique_ptr<git_tree,decltype(&git_tree_free)> held_tree(tree,git_tree_free);
+        json::array changed;
+        for (const auto& path : paths) {
+            git_tree_entry* entry = nullptr;
+            int rc = git_tree_entry_bypath(&entry,tree,path.c_str());
+            if (rc != 0 && rc != GIT_ENOTFOUND) return unknown;
+            std::unique_ptr<git_tree_entry,decltype(&git_tree_entry_free)> held_entry(entry,git_tree_entry_free);
+            string value = entry ? git_oid_tostr_s(git_tree_entry_id(entry)) : "";
+            if (!previous.empty() && last.at(path) != value) changed.emplace_back(path);
+            last[path] = value;
+        }
+        if (!changed.empty()) revisions.emplace_back(json::object{{"commit",previous},{"paths",changed}});
+        previous = git_oid_tostr_s(&oid);
+        if (!git_commit_parentcount(commit)) {
+            json::array created;
+            for (const auto& [path,value] : last) if (!value.empty()) created.emplace_back(path);
+            if (!created.empty()) revisions.emplace_back(json::object{{"commit",previous},{"paths",created}});
+            complete = true;
+            break;
+        }
+        oid = *git_commit_parent_id(commit,0);
+    }
+    return {{"kind","observed"},{"relation","first_parent_path_changes"},
+            {"complete",complete},{"revisions",revisions}};
+}
+}

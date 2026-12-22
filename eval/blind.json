@@ -1,0 +1,12 @@
+{
+  "version": 1,
+  "budget": 4096,
+  "families": [
+    {"family":"dispatch","files":{"route.js":"function dispatch() {\n  return sendParcel();\n}\n","send.js":"function sendParcel() { return 1; }\n","readme.txt":"Packaging guide\n"},"task":"sendParcel","expected":["route.js:2","send.js:1"]},
+    {"family":"annotation","files":{"policy.unknown":"# rotation window\nretention_days = 45\n","calendar.txt":"annual reminders\n"},"task":"rotation window","expected":["policy.unknown:1"]},
+    {"family":"build","files":{"CMakeLists.txt":"add_executable(harvest crop.cpp)\nadd_test(NAME orchard COMMAND harvest)\n","crop.cpp":"int main() { return 0; }\n"},"task":"orchard","expected":["CMakeLists.txt:2"]},
+    {"family":"negative","files":{"tools.rb":"def check_stock\n  available?\nend\n"},"task":"absentTransmitter","expected":[]},
+    {"family":"edit","files":{"sync.cpp":"void sync_all() {\n  previous_batch();\n}\n"},"update":{"sync.cpp":"void sync_all() {\n  next_batch();\n}\n"},"task":"next_batch","expected":["sync.cpp:2"]},
+    {"family":"membership","files":{"entry.rb":"def save_order\nend\n"},"update":{"client.rb":"save_order()\n"},"task":"save_order","expected":["entry.rb:1","client.rb:1"]}
+  ]
+}

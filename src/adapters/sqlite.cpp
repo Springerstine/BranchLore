@@ -1,0 +1,88 @@
+#include "adapters/sqlite.hpp"
+
+namespace lore {
+string scalar(Database& db, const char* sql) {
+    Statement stmt(db, sql);
+    if (!stmt.row()) throw Error("storage_corrupt");
+    return stmt.text(0);
+}
+
+json::object object_from(const string& text, const char* error) {
+    boost::system::error_code ec;
+    auto parsed = json::parse(text, ec);
+    if (ec || !parsed.is_object()) throw Error(error);
+    return std::move(parsed.as_object());
+}
+
+void Database::migrate() {
+    auto version = scalar(*this, "PRAGMA user_version");
+    if (version == "0") {
+        if (scalar(*this, "SELECT count(*) FROM sqlite_master") != "0") throw Error("storage_corrupt");
+        exec("CREATE TABLE meta(project TEXT, snapshot TEXT, model TEXT, generation TEXT);"
+             "INSERT INTO meta VALUES(lower(hex(randomblob(16))),'','','');"
+             "CREATE VIRTUAL TABLE docs USING fts5(path,body);"
+             "CREATE TABLE spans(path TEXT,line INTEGER,body TEXT,handle TEXT PRIMARY KEY,vec BLOB)");
+        version = "1";
+    }
+    if (version == "1") {
+        exec(R"SQL(
+            ALTER TABLE meta ADD COLUMN changed INTEGER DEFAULT 0;
+            UPDATE meta SET snapshot='';
+            CREATE INDEX by_location ON spans(path,line);
+            CREATE TABLE decisions(id TEXT PRIMARY KEY, status TEXT, lineage TEXT, snapshot TEXT,
+                                   proposal TEXT, fingerprints TEXT, created INTEGER DEFAULT (strftime('%s','now')));
+            CREATE TABLE events(id TEXT, status TEXT, snapshot TEXT, at INTEGER DEFAULT (strftime('%s','now')));
+            CREATE TABLE reports(id TEXT PRIMARY KEY, snapshot TEXT, payload TEXT);
+            CREATE TABLE receipts(id TEXT PRIMARY KEY, policy TEXT, expires INTEGER, projection TEXT);
+            CREATE TABLE facts(revision INTEGER PRIMARY KEY, lineage TEXT, path TEXT,
+                               relation TEXT, value TEXT, snapshot TEXT, superseded_by INTEGER);
+            CREATE UNIQUE INDEX active ON facts(lineage,path,relation) WHERE superseded_by IS NULL;
+            PRAGMA user_version=2;
+        )SQL");
+        version = "2";
+    }
+    if (version == "2") {
+        exec(R"SQL(
+            CREATE TABLE bindings(snapshot TEXT PRIMARY KEY, digest TEXT, payload TEXT);
+            CREATE TABLE syntax_outputs(path TEXT PRIMARY KEY, key TEXT, facts TEXT);
+            CREATE TABLE guard_results(id TEXT PRIMARY KEY, inputs TEXT, difference TEXT);
+            PRAGMA user_version=3;
+        )SQL");
+    } else if (version != "3") {
+        throw Error("unsupported_schema");
+    }
+}
+
+Index refresh(Database& db, const Inventory& inv, Embeddings& embeddings, const string& match) {
+    Index result;
+    string snapshot, model;
+    {
+        Statement meta(db, "SELECT project,snapshot,model,generation,changed FROM meta");
+        if (!meta.row()) throw Error("storage_corrupt");
+        result.project = meta.text(0);
+        snapshot = meta.text(1);
+        model = meta.text(2);
+        result.generation = meta.text(3);
+        result.changed = meta.number(4);
+    }
+    if (snapshot != inv.snapshot || (!embeddings.key.empty() && model != embeddings.key)) {
+        update_files(db, inv, embeddings, snapshot.empty() || model != embeddings.key);
+        record_facts(db, inv);
+        Statement meta(db, "SELECT generation,changed FROM meta");
+        if (!meta.row()) throw Error("storage_corrupt");
+        result.generation = meta.text(0);
+        result.changed = meta.number(1);
+    }
+    if (!match.empty()) {
+        Statement search(db, "SELECT path FROM docs WHERE docs MATCH ? ORDER BY bm25(docs,3,1),path");
+        search.bind(1, match);
+        while (search.row()) result.lexical.push_back(search.text(0));
+    }
+    Statement spans(db, embeddings.key.empty()
+        ? "SELECT path,body,handle,line,NULL FROM spans ORDER BY path,line"
+        : "SELECT path,body,handle,line,vec FROM spans ORDER BY path,line");
+    while (spans.row())
+        result.spans.push_back({spans.text(0), spans.text(1), spans.text(2), spans.number(3), spans.vector(4)});
+    return result;
+}
+}

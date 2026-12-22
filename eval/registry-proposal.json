@@ -1,0 +1,10 @@
+{
+  "lesson": "Reconcile the ledger",
+  "rationale": "Names must agree",
+  "scope": "registry",
+  "anchors": ["check.txt", "ledger.txt"],
+  "guard": {"directory": "entries", "extension": ".txt", "ledger": "ledger.txt", "checker": "check.txt"},
+  "example": {"members": ["a", "c"], "listed": ["a", "b"], "origin": "synthetic"},
+  "counterexample": {"members": ["a", "b"], "listed": ["a", "b"], "origin": "synthetic"},
+  "rejected_alternative": "trust the prose"
+}

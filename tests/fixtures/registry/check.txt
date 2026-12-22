@@ -1,0 +1,2 @@
+missing = present_names - listed_names
+stale = listed_names - present_names

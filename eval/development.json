@@ -1,0 +1,16 @@
+{
+  "version": 1,
+  "budget": {"bytes": 4096},
+  "registry": {
+    "lookup": {"task": "Why does a rename leave a stale entry?", "paths": ["note.txt", "check.txt"]},
+    "rename": {"task": "rename", "paths": ["note.txt", "check.txt", "ledger.txt"]},
+    "exact": {"task": "stale", "path": "check.txt", "line": 2, "text": "stale = listed_names - present_names"},
+    "replacement": "stale = listed_names.difference(present_names)",
+    "paraphrase": {"task": "Which obsolete records refer to vanished items?", "path": "check.txt"},
+    "absent": {"task": "absentQuartzZebra782", "paths": []}
+  },
+  "body-edit": {
+    "task": "old_helper", "path": "caller.cpp", "line": 2, "text": "    old_helper();",
+    "replacement": "    new_helper();", "updated_task": "new_helper"
+  }
+}

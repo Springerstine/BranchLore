@@ -1,0 +1,17 @@
+#pragma once
+
+#include "adapters/sqlite.hpp"
+
+namespace lore {
+string field(const json::object&, const char* key, size_t limit = 1024, const char* error = "invalid_arguments");
+void check_path(const string& path);
+void confirm(const json::object&);
+json::object operate(Database&, const Inventory&, string_view op, const json::object&);
+json::object import_report(Database&, const Inventory&, const json::object&);
+void checks(Database&, const Inventory&, json::object&, bool traces, std::vector<const Span*>&, const Index&);
+void lessons(Database&, const Inventory&, const Project&, const string& task,
+             const json::object& args, std::vector<const Span*>&, const Index&, json::object&);
+void validate_guard(const json::object&, const Inventory&);
+bool contrast(Database&, const json::object&, const Inventory&, const json::object&, json::object&, json::object&);
+json::object continuation(Database&, const Project&, const json::object& args, json::object packet);
+}

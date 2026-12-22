@@ -1,0 +1,527 @@
+# BranchLore
+
+**Local code search and human-reviewed repository memory for coding agents.**
+
+BranchLore helps you answer two different questions: *Where does the code do
+this?* and *What have we agreed to do when it changes?* Its `repomem` binary
+returns exact source lines and relevant, approved decisions in a bounded JSON
+response. Use it from a terminal or connect an agent through the Model Context
+Protocol (MCP). Keyword search works without a model or API key.
+
+[Quick start](#quick-start) · [Build](#build) · [CLI](#read-evidence) ·
+[MCP](#connect-an-mcp-client) · [Reviewed memory](#test-a-decision-across-sessions) ·
+[Privacy](#privacy-and-storage) · [Troubleshooting](#troubleshooting) ·
+[Contributing](#contributing)
+
+> [!NOTE]
+> **Development preview.** Tested on macOS arm64. The filesystem and terminal
+> adapters use POSIX APIs. Native Windows builds, real embedding quality and
+> savings per verified repair have not been demonstrated.
+
+## What it does
+
+Suppose you rename an entry and a validation check starts failing. Search
+can show you the line that compares the registry with the files on disk.
+An approved decision can explain when to update the registry. An imported
+test report can tell you whether that check actually failed on this snapshot.
+BranchLore keeps those answers separate.
+
+| Evidence | What you get | What it does not prove |
+|---|---|---|
+| Source | Relative path, line number, exact text and a handle for rereading it | That the line ran |
+| Structure | Definitions, possible calls, imports and build declarations | That a matching name resolves to one implementation |
+| Reviewed memory | A human-approved lesson, rationale and source anchors | That it still applies after its defining code changes |
+| Check reports | Results supplied by an external producer for the current snapshot | That BranchLore ran the tests |
+
+The CLI and MCP server share one C++20 engine. It inventories one directory,
+updates a local SQLite FTS5 index, ranks matches, checks citations against the
+source, and verifies the snapshot again before committing. It does not run
+the indexed project's code or contact a hosted search service.
+
+## Quick start
+
+Clone the repository and run these commands **from the BranchLore directory**.
+The minimal build needs a C++20 compiler, CMake, SQLite with FTS5, Boost,
+OpenSSL, libgit2 and Python for tests. See [Build](#build) for versions and
+setup options if you don't already have them.
+
+```sh
+git clone https://github.com/Springerstine/BranchLore.git
+cd BranchLore
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release \
+  -DBRANCHLORE_LLAMA=OFF -DBRANCHLORE_TREE_SITTER=OFF
+cmake --build build --config Release
+```
+
+Try the included five-file example. Keep the same shell open so the state
+directory is reused. `context` creates the index on first use.
+
+```sh
+state=$(mktemp -d)
+build/repomem context --root tests/fixtures/registry --state-dir "$state" \
+  --task stale --budget-bytes 4096 --json
+```
+
+The first match is [check.txt, line 2](tests/fixtures/registry/check.txt#L2).
+Here are selected fields from the response:
+
+```json
+{
+  "mode": "lexical_only",
+  "evidence": [
+    {
+      "kind": "source",
+      "path": "check.txt",
+      "start": 2,
+      "end": 2,
+      "text": "stale = listed_names - present_names"
+    }
+  ]
+}
+```
+
+The result means `stale` contains names still listed but no longer present.
+The full response also includes a snapshot ID, coverage, omitted results,
+unknowns and a handle. `lexical_only` is expected without embeddings.
+
+## Build
+
+Normal CMake configuration is offline. Dependency sources, compiled libraries
+and model weights are **not** bundled. Use installed packages, passing
+`-DCMAKE_PREFIX_PATH=/path/to/prefix` if needed, or the optional setup below.
+
+| Component | Requirement |
+|---|---|
+| Toolchain | C++20 compiler, CMake 3.22+, threads |
+| Index and Git | SQLite 3.31+ with FTS5, libgit2 1.9+ with CMake package config |
+| JSON, text and hashing | Boost 1.78+ with Boost.JSON and Boost.Locale headers, OpenSSL Crypto 3+ |
+| Test harness | Python 3.9+, Git; Node.js 18+ for the second MCP client |
+| Embeddings | llama.cpp, required by default unless `BRANCHLORE_LLAMA=OFF` |
+| Syntax parsing | Optional Tree-sitter 0.25+, `pkg-config` and four pinned grammar archives |
+
+### Optional native dependencies
+
+The following setup scripts **download source code** on first use. Review
+them before running. They use Git, Ninja, CMake and a native toolchain to
+build under `build-deps/`, without installing globally or fetching weights.
+They do not install the other prerequisites above.
+
+```sh
+sh cmake/build-local-libs.sh
+sh cmake/build-local-grammars.sh
+```
+
+[Native setup](cmake/build-local-libs.sh) pins libgit2 v1.9.3 (SSH and HTTPS
+off) and llama.cpp b7987 (CPU, plus Metal on macOS; RPC and server off).
+[Grammar setup](cmake/build-local-grammars.sh) builds C, C++, Ruby and
+JavaScript parsers. Install the Tree-sitter runtime separately. If the
+runtime or any archive is missing, BranchLore falls back to text analysis.
+
+To enable both options, including after the minimal quick start:
+
+```sh
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release \
+  -DBRANCHLORE_LLAMA=ON -DBRANCHLORE_TREE_SITTER=ON
+cmake --build build --config Release
+ctest --test-dir build -C Release --output-on-failure
+```
+
+Use `-DBRANCHLORE_LLAMA=OFF` for an explicit lexical-only build. Otherwise
+a missing llama.cpp package is a configuration error. CPU is the default;
+configure `-DBRANCHLORE_GPU_LAYERS=99` to request GPU offload with a suitable
+backend. A requested layer count isn't proof of device use.
+
+## Read evidence
+
+For your own project, replace the example path with a directory you are
+authorized to index. Omit `--state-dir` to use persistent per-user storage.
+
+```sh
+repo=/absolute/path/to/your/project
+build/repomem index --root "$repo"
+build/repomem status --root "$repo" --json
+build/repomem context --root "$repo" --task 'Where are retries configured?' \
+  --budget-bytes 8192 --json
+```
+
+| Command | Purpose |
+|---|---|
+| `index`, `status` | Refresh local state and inspect source mode, coverage, generation and capabilities |
+| `context`, `expand` | Find evidence and reread selected lines by handle |
+| `mcp` | Run the stdio server for one project |
+| `propose`, `inspect` | Create a pending decision or read revision history |
+| `review`, `revoke` | Approve, reject or withdraw guidance interactively |
+| `import` | Attach external check reports or symbol bindings |
+| `rebuild`, `purge` | Rebuild derived data or permanently erase project state after confirmation |
+
+To follow a result from the quick start, replace `HANDLE` with the
+`evidence[0].handle` value from the full response:
+
+```sh
+build/repomem expand --root tests/fixtures/registry --state-dir "$state" \
+  --handle HANDLE --budget-bytes 4096 --json
+```
+
+Handles belong to the indexed generation. If the source changes, request
+fresh context rather than treating a handle as a permanent bookmark.
+
+## Connect an MCP client
+
+Configure a client that supports local stdio servers. For example, this is
+a VS Code `mcp.json` configuration. Replace both absolute paths. Other
+clients may use a different top-level configuration key.
+
+```json
+{
+  "servers": {
+    "branchlore": {
+      "type": "stdio",
+      "command": "/absolute/path/to/BranchLore/build/repomem",
+      "args": ["mcp", "--root", "/absolute/path/to/your/project"]
+    }
+  }
+}
+```
+
+The server waits for newline-delimited JSON-RPC on stdin, not HTTP. Use
+protocol `2025-06-18`: `initialize`, `notifications/initialized`, then
+`tools/list` and `tools/call`. Close stdin to exit. The client cannot change
+the root, model or state directory through a tool call.
+
+| Tool | Example arguments or contract |
+|---|---|
+| `context` | `{"task":"stale","budget":{"bytes":4096}}` |
+| `expand` | `{"handles":["HANDLE"],"budget":{"bytes":4096}}` |
+| `propose` | [Seven fields for a pending lesson](#test-a-decision-across-sessions); no approval tool |
+
+Read the JSON string in `result.content[0].text`. The default view is `find_code`.
+Limits: 4,096 task bytes, 128 distinct search terms, 32 handles (repeat
+`--handle`), 1–1,048,576 packet bytes. JSON includes citations, unknowns
+and omission counts; framing and MCP escaping are separate. A too-small
+budget fails. Unavailable handles produce per-item errors, exit 1 on CLI
+or `isError` via MCP. Cancellation suppresses a pending response; it does
+not interrupt a running native call.
+
+## Privacy and storage
+
+> [!IMPORTANT]
+> BranchLore runs locally, but a remote model or client can forward the
+> evidence it receives. Use a trusted local client for offline work. Treat
+> the state directory as sensitive: the index contains source text.
+
+State must be private and outside the root. Defaults: `~/Library/Application
+Support/BranchLore` on macOS and `~/.local/share/branchlore` elsewhere.
+Each canonical root has a distinct database and random project ID. Every
+operation scans current content. Changes to allowed paths, bytes, local HEAD
+or index trigger transactional refresh. Unchanged files reuse FTS and vector
+rows, but source handles rotate for the whole generation. `changed_files`
+describes the last publication, not elapsed work on this request. The index
+and durable tables share one versioned SQLite database: do not delete it to
+rebuild. Only a `.git` directory directly under the root counts. HEAD, loose
+or packed refs and index bytes are read directly; libgit2 evaluates ignore
+rules without opening project config. Linked worktrees are rejected, not followed.
+Hidden, ignored, vendor, generated, binary, linked and common secret-bearing
+files are filtered conservatively; this is not a general secret detector.
+Files over 4 MiB and lines over 4,096 bytes reduce reported coverage.
+
+## Structure and history
+
+```sh
+build/repomem context --root tests/fixtures/body-edit --state-dir build/demo-state \
+  --task refresh --view impact_slice --anchor caller.cpp --budget-bytes 8192
+```
+
+`repo_map` selects representative lines; `impact_slice` follows one hop;
+`symbol_history` shows current matches, observed file-content revisions at
+the same HEAD and, when available, up to 32 first-parent Git commits for up
+to eight current paths. These are path changes, **not** historical source
+or proof a symbol is identical across versions. `--graph on` adds structure
+to `find_code`. Repeat `--anchor` for up to 16 eligible paths. `--phase`
+labels the response. In MCP use `view`, `anchors` and `phase`.
+
+Literal CMake and package scripts are declarations, never check results.
+Syntax facts are cached per file. Imports, incomplete parses, manifest data,
+name lookups and bindings are reconsidered conservatively. A unique spelling
+is not resolution. Mixed templates and unsupported languages stay searchable.
+The external Codebase-Memory comparator was unavailable. No plugin or LSP
+is started and there is no direct SCIP binary reader.
+
+## Test a decision across sessions
+
+An agent may suggest a lesson, but it stays **pending** until a human
+reviews it. Try the [example proposal](eval/registry-proposal.json) on the
+read-only registry fixture. Use a fresh state directory, then replace `ID`
+with the returned revision ID in each command.
+
+```sh
+state=$(mktemp -d)
+build/repomem propose --root tests/fixtures/registry --state-dir "$state" --input eval/registry-proposal.json
+build/repomem inspect --root tests/fixtures/registry --state-dir "$state" --id ID
+```
+
+Read the rationale, anchors and counterexample. If you agree, approve the
+lesson in your own terminal and simulate a rename without changing any files:
+
+```sh
+build/repomem review --root tests/fixtures/registry --state-dir "$state" --id ID --action approve
+build/repomem context --root tests/fixtures/registry --state-dir "$state" --task stale \
+  --budget-bytes 8192 --contrast on --proposed-changes '{"from":"entries/beta.txt","to":"entries/gamma.txt"}'
+```
+
+The hypothetical result identifies `gamma` as missing from the list and
+`beta` as stale. To withdraw the example decision:
+
+```sh
+build/repomem revoke --root tests/fixtures/registry --state-dir "$state" --id ID
+```
+
+`inspect` without an ID lists revisions; with an ID it includes the exact
+proposal and event history. `review --action reject` rejects a pending
+revision. Review, revocation, `rebuild` (retain decisions and reports) and
+`purge` (erase all state for this root) require an interactive terminal and
+typing `yes`. Only use trusted operator-provided files outside the indexed
+tree for `--input` (JSON up to 64 KiB). No receipt or MCP argument grants
+operator permissions.
+
+MCP `propose` takes seven fields: `lesson`, `rationale`, `scope`, `anchors`
+(an array of eligible relative paths), `example`, `counterexample` and
+`rejected_alternative`. All except anchors are nonblank strings. The CLI
+also accepts an optional `supersedes` revision ID: edits are new pending
+proposals; approval atomically replaces the named revision. A stale pending
+proposal cannot be approved. Decisions require a scope or relevant anchor
+match. Changes to defining sources withhold advice and mark it `needs_review`.
+Git scope conservatively includes both branch and HEAD commit: even a new
+commit on the same branch requires new review. Use `--memory off` for comparison.
+
+## Imports and opt-in experiments
+
+Use `status` to obtain `project` and `snapshot`, then `import --input FILE`
+with the same root and state. The operator, not BranchLore, vouches for the
+producer. Example check file (replace the two placeholders):
+
+```json
+{"project":"PROJECT","snapshot":"SNAPSHOT","check":"registry-validation",
+ "origin":"fixture-producer","environment":"local","build":"fixture-1",
+ "complete":true,"outcome":"failed","granularity":"per_test",
+ "evidence":[{"path":"check.txt","line":2}]}
+```
+
+Use `passed`, `failed` or `inconclusive`, and `aggregate`, `per_test` or
+`call_edge` (two ordered locations). Supply 1–128 current locations. Partial
+and inconclusive observations cannot attest a pass. Foreign or stale imports
+fail, and results stop matching after a snapshot change. `--traces on` returns
+locations and promotes non-aggregate spans, discounting those shared across
+checks. A failed check overlapping approved anchors is reported as a possible
+conflict, not as automatic revocation. Missing coverage proves nothing.
+
+For explicit external resolution instead supply
+`{"project":"PROJECT","snapshot":"SNAPSHOT","producer":"local-index","calls":[{"path":"app.js","line":1,"symbol":"tune","target":"lib.js","target_line":1}]}`.
+The latest binding set for that snapshot replaces earlier bindings. Locations
+must exist and match parsed calls and definitions to appear as `resolved`.
+
+The following flags are local CLI options or fixed at MCP launch, off by default:
+
+- `--contrast on`: the CLI [guarded proposal](eval/registry-proposal.json)
+  uses reviewer-labeled positive and negative sets (`synthetic` or `observed`).
+  This limited predicate compares immediate filename stems with a line-based
+  ledger. Only a nonempty difference activates guidance. Missing or filtered
+  input, drift or competing actions cause abstention. The checker is never
+  executed. `proposed_changes` simulates a single rename, never writes it.
+- `--delta on`: pass the previous `receipt` via `--prior-receipt` or MCP
+  `prior_receipt`. Keep the acknowledged full packet. Apply operations in
+  order by `field` and optional zero-based array `index`: retract removes,
+  add inserts, replace overwrites, citation merges location/handle fields.
+  Replace the receipt afterwards. A full packet resets the base. The last 64
+  projections expire after 15 minutes; missing, incompatible or foreign IDs
+  yield fresh responses. See [replay tests](tests/memory.py).
+
+## Inference and verification
+
+Run the tests from the project root after building either configuration:
+
+```sh
+ctest --test-dir build -C Release --no-tests=error --output-on-failure -V
+```
+
+The suites cover CLI and MCP behavior, persistence, decision review, structural
+analysis and evaluation. Node.js adds an independent protocol client.
+Tests use temporary copies of inert examples, not your indexed repository.
+Check verbose output for conditional skips.
+
+For **trusted, local** Qwen3-Embedding-0.6B Q8 single-file GGUF weights, add
+`--model /absolute/path/to/model.gguf` consistently to the commands above.
+Run `python3 tests/first_slice.py build/repomem --model /absolute/path/to/model.gguf -v`
+to include the real-model case (paraphrase ranking and stored L2 norms).
+Without usable weights, `mode=lexical_only` includes a reason and remediation.
+With weights, file BM25 and exhaustive normalized line-vector cosine ranks
+are fused with reciprocal rank (k=60). The model digest, query instruction,
+tokenization, dimensions, pooling and line policy identify compatible vectors.
+Exact source lines are rechecked before return. Literal filename mentions
+can add one hop of evidence; they do not prove behavior or a passing check.
+
+Verified on macOS arm64, Apple Clang 21, CMake 4.4.3, SQLite SDK 3.54.0,
+Boost 1.92.0, OpenSSL 4.1.0, Git 2.55.0 and Python 3.12.7. Full and
+parser/inference-disabled builds were tested. The real-model test was skipped.
+The `stale` query returned [check.txt:2](tests/fixtures/registry/check.txt#L2)
+in a 605-byte packet on both transports (159 more bytes for the measured
+MCP envelope, excluding newline). No weights, actual GPU inference, PC build,
+or retrieval gains were verified. The current filesystem adapter uses POSIX APIs.
+
+## Troubleshooting
+
+| Symptom | What to do |
+|---|---|
+| CMake cannot find `libgit2` or `llama` | Check the package prefix or use [native setup](#optional-native-dependencies). Only llama.cpp can be disabled for this pair. |
+| CMake reports missing FTS5 | Select a SQLite build compiled with FTS5, then configure in a fresh build directory. |
+| `lexical_only` | Inspect `reason` and `remediation`. Without weights this is expected. Keyword search still works. |
+| `state_inside_root` or `state_not_private` | Choose a separate directory owned by you with mode `0700`, or omit `--state-dir`. |
+| `budget_too_small` | Increase the byte limit or narrow the request. The server will not return a clipped JSON document. |
+| `stale_handle` or `snapshot_changed` | Let edits settle, repeat `context`, then use the new handle. |
+| No guidance appears | Inspect revision status, branch, HEAD, anchors and coverage. A pending or drifted decision is not current guidance. |
+| MCP appears idle | Start it from a stdio client and finish initialization. It does not print a startup banner or open a port. |
+
+For a reproducible problem, [open an issue](https://github.com/Springerstine/BranchLore/issues/new)
+with your platform, build options, a minimal synthetic example and the
+expected versus actual result. Do not paste private code, databases, access
+tokens or full agent transcripts.
+
+## Evaluation and release decision
+
+`python3 eval/compare.py --exe build/repomem` verifies the digest of the
+[frozen fixture manifest](eval/blind.json), stages only source inputs and
+reports initial indexing and query time separately. Add `--model /absolute/file.gguf`
+to include dense-only and fused runs. The six small original families include
+one answerless task. With 4,096 bytes per request, the local run measured:
+
+| Variant | Expected line locations found | Total response bytes |
+| --- | ---: | ---: |
+| Literal word search (minimal Python representation) | 7/7 | 573 |
+| File BM25 | 7/7 | 3,692 |
+| Default lexical | 7/7 | 3,692 |
+| Graph metadata only | 6/7 | 5,048 |
+| Graph with spans | 6/7 | 5,894 |
+| Lexical with graph | 7/7 | 7,272 |
+
+All six variants returned no evidence on the negative case. Graph-only
+locations are not inline source. The literal baseline has no provenance
+envelope. These are localization checks, **not** solver results. Keep graph
+expansion opt-in for ordinary searches. On four synthetic registry states
+(clean, body edit, rename, reconciled), ordinary approved advice appeared
+four times; contrast advice appeared only on rename (`missing: gamma`,
+`stale: beta`). A measured unchanged continuation took 133 compact JSON bytes
+versus 828 for a full approved packet; revocation produced a retraction.
+Keep both experiments off by default: no verified-fix or KV benefit is established.
+
+### Independent repair outcomes
+
+Before collecting results, choose a minimum number of independent task
+families for the study. For example, if the study specifies 30, run:
+
+```sh
+python3 eval/compare.py --attempts FILE.jsonl --min-families 30
+```
+
+Provide one JSON line per variant (including `baseline`) for each matched
+`family`, `task`, `seed` (integer or string), `session`, `solver` and positive
+integer `budget`. Include boolean `verified` from an independent evaluator
+and nonnegative integer `input_tokens`, `output_tokens`, `generation_tokens`,
+`calls`, `regressions`, `harmful`, `missed`, `elapsed_ms`, `review_ms`. Count
+failed attempts, retries, tools and schema costs; do not double-count generation.
+Only call an attempt verified if it passed the independent repair checks.
+
+`repair_gates` compares each candidate with the baseline. It requires at
+least **25% fewer tokens and 20% fewer calls per verified fix**, no lower
+resolution rate and no increase in regressions, harmful guidance or missed
+guidance per attempt. Costs are totals across all attempts divided by total
+verified fixes, not averages over successes. Positive reductions mean savings.
+
+- `not_met`: at least one observed result misses its target.
+- `inconclusive`: no observed miss, but the minimum family count is omitted
+  or unmet, or a 95% interval is unavailable or crosses a target. Zero fixes
+  or zero corresponding baseline cost makes a reduction undefined (`null`).
+- `supported`: the sample minimum and all targets hold, including the
+  conservative end of each paired 95% interval. The scorer resamples whole
+  families 1,000 times and requires all draws to be defined for each interval.
+
+The minimum must be at least two; that is a computational floor, not a
+recommended sample size. These are per-metric intervals, not a joint confidence
+guarantee. The scorer cannot verify the independence, completeness or prior
+registration of the supplied observations. No independent repair outcomes
+were supplied, so release thresholds remain open.
+
+`--prefix FILE.jsonl` instead scores host measurements grouped by `project`,
+`task`, `seed`, `model`, `tokenizer`, `format`, `span_set_digest`, `temperature`
+(`cold`/`warm`) and `order` (`canonical`, `relevance`, `stable_first`). Include
+`reused_tokens`, `prefill_ms`, `ttft_ms`, `total_tokens` and boolean `verified`.
+No host telemetry was available; ordinary MCP cannot measure prefix reuse.
+
+**Runner decision: do not build.** Imports cannot supply per-test attribution
+when an external producer only has aggregate coverage. Validate coverage.py
+contexts, V8, Go and LLVM attribution independently before considering a
+separate producer. Neither macOS nor PC isolation has been demonstrated.
+Any future runner needs separate approval of the exact command, a disposable
+checkout, no network or inherited secrets, resource limits and fail-closed
+isolation. There is no runner, build or execution channel in BranchLore.
+
+## Workspace skills
+
+The [workbench](.github/skills/branchlore/SKILL.md) is an optional set of
+instructions for developing BranchLore, not a dependency of `repomem`.
+In a compatible VS Code chat, open the repository and type `/branchlore`
+followed by a task, or select a specialist:
+
+| Task | Example |
+|---|---|
+| Search | `/bl-consult Find the stale-entry rule in the registry fixture.` |
+| Agent usability | `/bl-tool-fit Diagnose why the model ignores a working context tool.` |
+| Storage | `/bl-storage Check that a rename and a clean index agree.` |
+| Test-driven development | `/bl-tdd Reproduce this stale-handle bug before fixing it.` |
+| Release review | `/bl-release Separate fixture readiness from evidence of repair savings.` |
+| Skill maintenance | `/bl-skill-evolution Trace a regression to the workflow that caused it.` |
+
+The [TDD workflow](.github/skills/bl-tdd/SKILL.md) starts testable changes
+with a failing example and refactors with a passing baseline. The
+[skill improvement loop](.github/skills/bl-skill-evolution/SKILL.md)
+checks the original failure, a related case and a valid control. These are
+agent instructions, not automatic background processes. Check the catalog
+with `python3 -B .github/skills/bl-skills/scripts/check.py`.
+
+### Creating documentation
+
+Start with [bl-docs](.github/skills/bl-docs/SKILL.md) for walkthroughs and
+runbooks. Choose [UML](.github/skills/bl-uml/SKILL.md),
+[flows](.github/skills/bl-flow/SKILL.md),
+[state machines](.github/skills/bl-state-machine/SKILL.md),
+[data dictionaries](.github/skills/bl-data-docs/SKILL.md),
+[API references](.github/skills/bl-api-docs/SKILL.md),
+[decision records](.github/skills/bl-adr/SKILL.md) or
+[GitHub documentation](.github/skills/bl-github-docs/SKILL.md) for a specific
+deliverable. The diagram workflows include editable Mermaid examples.
+
+These original [VS Code project skills](https://code.visualstudio.com/docs/agents/reference/agent-skills-reference)
+draw on [Poteto's pstack](https://github.com/cursor/plugins/tree/main/pstack),
+[behavior-based verification](https://github.com/poteto/verification-skill-example),
+[blind evaluation](https://github.com/cursor/plugins/blob/main/pstack/skills/poteto-mode/playbooks/eval.md)
+and [measurement checks](https://github.com/cursor/plugins/blob/main/pstack/skills/benchmark-checklist/SKILL.md).
+
+## Contributing
+
+[@Springerstine](https://github.com/Springerstine) is the sole maintainer
+and the only person with write access to the upstream repository.
+
+1. [Fork BranchLore](https://github.com/Springerstine/BranchLore/fork) and
+   create a topic branch **in your fork**.
+2. Keep changes focused. Include a regression test for behavior changes
+   and update the corresponding usage example.
+3. Run the [relevant tests](#inference-and-verification). Keep build output,
+   model weights, local state and private evaluation material out of commits.
+4. Open a pull request from your fork against `Springerstine/BranchLore:main`.
+   Describe the problem, the change, the checks you ran and any skipped tests.
+   Only the maintainer can merge changes upstream.
+
+### License
+
+This repository is public and can be viewed and forked on GitHub. No
+open-source license has been selected for BranchLore. See
+[GitHub's licensing guidance](https://docs.github.com/en/repositories/managing-your-repositorys-settings-and-features/customizing-your-repository/licensing-a-repository)
+for what that means. External dependencies retain their own licenses.

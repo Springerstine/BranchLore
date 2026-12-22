@@ -1,0 +1,1 @@
+After a rename, compare entry stems with ledger.txt using check.txt. There are three entries.

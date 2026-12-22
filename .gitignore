@@ -1,0 +1,9 @@
+/build*/
+/.github/modernize/.runtime/
+.env
+.env.*
+*.jsonl
+*.gguf
+*.sqlite*
+__pycache__/
+.DS_Store

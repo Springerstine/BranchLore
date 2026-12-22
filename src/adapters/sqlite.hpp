@@ -1,0 +1,78 @@
+#pragma once
+#include "core/project.hpp"
+
+#include <sqlite3.h>
+#include <cstring>
+
+namespace lore {
+class Database {
+    std::unique_ptr<sqlite3, decltype(&sqlite3_close)> db{nullptr, sqlite3_close};
+public:
+    explicit Database(const fs::path& path) {
+        sqlite3* raw = nullptr;
+        int rc = sqlite3_open_v2(path.c_str(), &raw,
+            SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_NOFOLLOW, nullptr);
+        db.reset(raw);
+        if (rc != SQLITE_OK || sqlite3_busy_timeout(raw, 3000) != SQLITE_OK)
+            throw Error("storage_unavailable");
+        exec("PRAGMA trusted_schema=OFF; PRAGMA secure_delete=ON; BEGIN IMMEDIATE");
+        migrate();
+    }
+    void migrate();
+    sqlite3* get() const { return db.get(); }
+    void exec(const char* sql) {
+        if (sqlite3_exec(get(), sql, nullptr, nullptr, nullptr) != SQLITE_OK)
+            throw Error("storage_unavailable");
+    }
+};
+
+class Statement {
+    std::unique_ptr<sqlite3_stmt, decltype(&sqlite3_finalize)> stmt{nullptr, sqlite3_finalize};
+    void check(int rc) {
+        if (rc != SQLITE_OK) throw Error("storage_unavailable");
+    }
+public:
+    Statement(const Database& db, const char* sql) {
+        sqlite3_stmt* raw = nullptr;
+        check(sqlite3_prepare_v2(db.get(), sql, -1, &raw, nullptr));
+        stmt.reset(raw);
+    }
+    void bind(int n, const string& s) {
+        check(sqlite3_bind_text(stmt.get(), n, s.data(), static_cast<int>(s.size()), SQLITE_TRANSIENT));
+    }
+    void bind(int n, int i) { check(sqlite3_bind_int(stmt.get(), n, i)); }
+    void bind(int n, const std::vector<float>& v) {
+        check(sqlite3_bind_blob(stmt.get(), n, v.data(), static_cast<int>(v.size() * sizeof(float)),
+                                SQLITE_TRANSIENT));
+    }
+    bool row() {
+        int rc = sqlite3_step(stmt.get());
+        if (rc == SQLITE_ROW) return true;
+        if (rc != SQLITE_DONE) throw Error("storage_unavailable");
+        return false;
+    }
+    void write() {
+        if (row()) throw Error("storage_unavailable");
+        check(sqlite3_reset(stmt.get()));
+    }
+    string text(int i) {
+        auto ptr = sqlite3_column_text(stmt.get(), i);
+        if (!ptr) throw Error("storage_corrupt");
+        return {reinterpret_cast<const char*>(ptr), static_cast<size_t>(sqlite3_column_bytes(stmt.get(), i))};
+    }
+    int number(int i) { return sqlite3_column_int(stmt.get(), i); }
+    std::vector<float> vector(int i) {
+        int bytes = sqlite3_column_bytes(stmt.get(), i);
+        if (bytes % sizeof(float)) throw Error("storage_corrupt");
+        std::vector<float> result(bytes / sizeof(float));
+        if (bytes) std::memcpy(result.data(), sqlite3_column_blob(stmt.get(), i), bytes);
+        return result;
+    }
+};
+
+string scalar(Database&, const char* sql);
+json::object object_from(const string&, const char* error = "storage_corrupt");
+void update_files(Database&, const Inventory&, Embeddings&, bool replace);
+void record_facts(Database&, const Inventory&);
+json::array history(Database&, const Inventory&, const std::vector<const Span*>&);
+}
