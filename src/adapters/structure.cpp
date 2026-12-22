@@ -263,8 +263,55 @@ bool syntax(Graph& graph, const string& path, const string& text, string_view la
     graph.gaps.insert("extraction_limit");
     return false;
 #else
-    (void)path; (void)text; (void)lang;
     graph.gaps.insert("grammar_unavailable");
+    if (lang != "c" && lang != "cpp") return false;
+    // Literal C/C++ fallback: searchable leads only, never claimed resolution.
+    const Span* owner = nullptr;
+    string caller;
+    std::istringstream input(text);
+    string line;
+    int number = 0;
+    auto ident = [](string_view value) {
+        if (value.empty() || value.size() > 192) return false;
+        if (!std::isalpha(static_cast<unsigned char>(value.front())) && value.front() != '_') return false;
+        return std::ranges::all_of(value, identifier);
+    };
+    while (std::getline(input, line)) {
+        ++number;
+        auto* span = graph.line(path, number);
+        if (!span) continue;
+        string trimmed = line;
+        auto hash = trimmed.find("//");
+        if (hash != string::npos) trimmed.resize(hash);
+        auto paren = trimmed.find('(');
+        if (paren != string::npos) {
+            auto end = paren;
+            while (end > 0 && std::isspace(static_cast<unsigned char>(trimmed[end - 1]))) --end;
+            auto start = end;
+            while (start > 0 && identifier(trimmed[start - 1])) --start;
+            auto name = trimmed.substr(start, end - start);
+            bool definition = trimmed.find("void ") != string::npos || trimmed.find("int ") != string::npos ||
+                              trimmed.find("bool ") != string::npos || trimmed.find("auto ") != string::npos;
+            if (definition && ident(name) && trimmed.find(';') == string::npos) {
+                graph.add(span, "defines", name, "textual");
+                owner = span;
+                caller = name;
+            }
+        }
+        words(trimmed, [&](string_view word) {
+            auto pos = trimmed.find(string(word) + "(");
+            if (pos == string::npos || !ident(word)) return;
+            if (word == "if" || word == "for" || word == "while" || word == "switch" || word == "return" ||
+                word == "sizeof") return;
+            if (!caller.empty() && word == caller && trimmed.find("void ") != string::npos) return;
+            auto before = graph.facts.size();
+            graph.add(span, "possible_call", word, "textual");
+            if (before != graph.facts.size() && owner) {
+                graph.facts.back().caller = caller;
+                graph.facts.back().owner = owner;
+            }
+        });
+    }
     return false;
 #endif
 }
@@ -867,16 +914,47 @@ json::object architecture_report(const Inventory& inv, const Index& index, const
     Graph graph;
     collect(graph, inv, index, cache);
     link_calls(graph, bindings, index, inv);
-    auto subsystem = [](const string& path) {
+    auto prefix = [](const string& path) {
         auto slash = path.find('/');
         return slash == string::npos ? string(".") : path.substr(0, slash);
     };
+    std::map<string, string> parent;
+    for (const auto& [path, _] : inv.files) parent[path] = path;
+    auto find = [&](string path) {
+        while (parent[path] != path) path = parent[path] = parent[parent[path]];
+        return path;
+    };
+    auto unite = [&](string a, string b) {
+        a = find(std::move(a));
+        b = find(std::move(b));
+        if (a != b) parent[b] = a;
+    };
+    for (const auto& fact : graph.facts) {
+        if (!fact.source || !fact.target) continue;
+        if (fact.kind == "call" || fact.kind == "possible_call" || fact.kind == "imports")
+            unite(fact.source->path, fact.target->path);
+    }
     std::map<string, json::array> groups;
     std::map<string, std::set<string>> symbols;
-    for (const auto& [path, _] : inv.files) groups[subsystem(path)].emplace_back(path);
+    std::map<string, string> labels;
+    for (const auto& [path, _] : inv.files) {
+        auto root = find(path);
+        if (!labels.contains(root)) {
+            std::map<string, int> votes;
+            size_t members = 0;
+            for (const auto& [file, __] : inv.files)
+                if (find(file) == root) { ++votes[prefix(file)]; ++members; }
+            string best = prefix(path);
+            int count = 0;
+            for (const auto& [name, n] : votes)
+                if (n > count || (n == count && name < best)) { best = name; count = n; }
+            labels[root] = members > 1 && votes.size() > 1 ? "community:" + best : best;
+        }
+        groups[labels[root]].emplace_back(path);
+    }
     for (const auto& fact : graph.facts)
         if ((fact.kind == "defines" || fact.kind == "declares") && fact.source)
-            symbols[subsystem(fact.source->path)].insert(fact.symbol);
+            symbols[labels[find(fact.source->path)]].insert(fact.symbol);
     json::array subsystems;
     for (auto& [name, files] : groups) {
         json::array names;
@@ -897,6 +975,21 @@ json::object architecture_report(const Inventory& inv, const Index& index, const
                                                       {"target", other}, {"basis", "textual"}});
             }
         }
+        for (size_t pos = 0; pos < text.size();) {
+            auto slash = text.find('/', pos);
+            if (slash == string::npos) break;
+            auto start = slash;
+            while (start > 0 && (identifier(text[start - 1]) || text[start - 1] == '/' || text[start - 1] == '.' ||
+                                 text[start - 1] == '_' || text[start - 1] == '-')) --start;
+            auto end = slash + 1;
+            while (end < text.size() && (identifier(text[end]) || text[end] == '/' || text[end] == '.' ||
+                                         text[end] == '_' || text[end] == '-')) ++end;
+            auto mentioned = text.substr(start, end - start);
+            if (mentioned.find('.') != string::npos && !inv.files.contains(mentioned) && mentioned != path)
+                documentation.emplace_back(json::object{{"path", path}, {"target", mentioned},
+                                                        {"basis", "textual"}, {"status", "missing"}});
+            pos = end;
+        }
     }
     for (const auto& [name, files] : groups)
         constraints.emplace_back(json::object{{"kind", "subsystem_membership"}, {"subsystem", name},
@@ -904,7 +997,7 @@ json::object architecture_report(const Inventory& inv, const Index& index, const
     for (const auto& fact : graph.facts) {
         if (!fact.target || (fact.kind != "call" && fact.kind != "possible_call" && fact.kind != "imports"))
             continue;
-        auto from = subsystem(fact.source->path), to = subsystem(fact.target->path);
+        auto from = labels[find(fact.source->path)], to = labels[find(fact.target->path)];
         if (from == to) continue;
         json::object item{{"kind", "cross_subsystem"}, {"from", from}, {"to", to},
                           {"path", fact.source->path}, {"target", fact.target->path},
@@ -912,10 +1005,31 @@ json::object architecture_report(const Inventory& inv, const Index& index, const
         if (!fact.status.empty()) item["status"] = fact.status;
         constraints.emplace_back(std::move(item));
     }
+    json::array violations;
+    std::set<std::pair<string, string>> documented;
+    for (const auto& item : documentation) {
+        auto path = string(item.as_object().at("path").as_string());
+        auto target = string(item.as_object().at("target").as_string());
+        documented.emplace(path, target);
+        if (!inv.files.contains(target))
+            violations.emplace_back(json::object{{"kind", "missing_documented_target"},
+                                                 {"path", path}, {"target", target}});
+    }
+    for (const auto& item : constraints) {
+        if (string(item.as_object().at("kind").as_string()) != "cross_subsystem") continue;
+        auto path = string(item.as_object().at("path").as_string());
+        auto target = string(item.as_object().at("target").as_string());
+        bool mentioned = false;
+        for (const auto& [doc, other] : documented)
+            if (other == path || other == target) mentioned = true;
+        if (!mentioned)
+            violations.emplace_back(json::object{{"kind", "undocumented_cross_subsystem"},
+                                                 {"path", path}, {"target", target}});
+    }
     json::array gaps;
     for (const auto& gap : graph.gaps) gaps.emplace_back(gap);
     return {{"version", 1}, {"subsystems", std::move(subsystems)},
             {"documentation", std::move(documentation)}, {"constraints", std::move(constraints)},
-            {"drift", drift}, {"gaps", std::move(gaps)}};
+            {"violations", std::move(violations)}, {"drift", drift}, {"gaps", std::move(gaps)}};
 }
 }

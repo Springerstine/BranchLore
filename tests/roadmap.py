@@ -136,6 +136,20 @@ class Roadmap(unittest.TestCase):
         (self.root / "pipeline/read_store.cpp").write_text("void read_store() {\n  int value = 9;\n}\n")
         drifted = self.context("--architecture", "on", task="read_store")["architecture"]
         self.assertTrue(any(item.get("path") == "pipeline/read_store.cpp" for item in drifted["drift"]))
+        self.assertTrue(any(item.get("kind") == "file_changed" for item in drifted["drift"]))
+        (self.root / "pipeline/bridge.cpp").write_text("void bridge() {\n  read_store();\n}\n")
+        (self.root / "cluster").mkdir()
+        (self.root / "other").mkdir()
+        (self.root / "cluster/a.cpp").write_text("void cluster_a() {\n  cluster_b();\n}\n")
+        (self.root / "other/b.cpp").write_text("void cluster_b() {}\n")
+        clustered = self.context("--architecture", "on", task="cluster_a")["architecture"]
+        self.assertTrue(any({"cluster/a.cpp", "other/b.cpp"} <= set(item.get("files", []))
+                            for item in clustered["subsystems"]))
+        (self.root / "pipeline/read_store.cpp").unlink()
+        broken = self.context("--architecture", "on", task="read_store")["architecture"]
+        self.assertTrue(any(item.get("kind") == "missing_documented_target" and
+                            item.get("target") == "pipeline/read_store.cpp"
+                            for item in broken.get("violations", [])))
 
     def test_explore_report_and_review_dashboard(self):
         pending = self.submit("propose", self.note)
@@ -144,6 +158,7 @@ class Roadmap(unittest.TestCase):
                          ["context", "explain", "impact_slice"])
         self.assertTrue(explored["explore"].get("next"))
         self.assertTrue(explored["evidence"])
+        self.assertIn("explanation", explored["explore"])
         self.assertNotIn("architecture", self.context())
         graph = self.base / "graph.html"
         review = self.base / "review.html"
@@ -154,11 +169,14 @@ class Roadmap(unittest.TestCase):
         self.assertIn("pipeline/read_store.cpp", html)
         self.assertIn("<svg", html)
         self.assertIn("data-node", html)
+        self.assertIn("data-edge", html)
+        self.assertIn("<circle", html)
         self.assertIn("addEventListener", html)
         dashboard = review.read_text()
         self.assertIn(pending["id"], dashboard)
         self.assertIn("pending", dashboard)
         self.assertIn(self.note["lesson"], dashboard)
+        self.assertIn(self.note["rationale"], dashboard)
         self.assertIn("data-decision", dashboard)
         self.assertNotIn("approve(", dashboard)
         self.call("report", "--kind", "review", "--output", str(self.root / "inside.html"),

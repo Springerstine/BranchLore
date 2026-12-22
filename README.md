@@ -477,16 +477,17 @@ The following flags are local CLI options or fixed at MCP launch, off by default
   `stale_snapshot`, not reused as current evidence. Compact search rejects
   the flag. Compare ordinary and change-aware packets with
   `python3 -B eval/change_aware.py --exe build/repomem`.
-- `--architecture on`: attach discovered subsystems, documentation path
-  mentions, path-prefix constraints, and snapshot drift. These are inferred
-  or declared observations, not verified architectural rules.
-- `explore --task ...`: return a guided sequence of context, explain,
-  impact, change, architecture, and human-review steps. It does not approve
-  decisions.
+- `--architecture on`: attach call-connected subsystems, documentation path
+  mentions, documented-reference constraints, snapshot drift, and checked
+  violations such as a missing documented target. These remain observations,
+  not a proof that the architecture is correct. Without Tree-sitter, C/C++
+  files still get a literal text fallback for definitions and calls.
+- `explore --task ...`: return citations, a next step, and a symbol
+  explanation for the task. It does not approve decisions.
 - `report --kind graph|architecture|changes|review --output FILE`: write a
-  local HTML report outside the indexed root. Graph nodes and review rows
-  are clickable in the local file. The review dashboard lists revision IDs,
-  statuses, and lessons. Approval still requires an interactive terminal.
+  local HTML report outside the indexed root. The graph draws clickable
+  nodes and edges. The review dashboard lists revision IDs, statuses,
+  lessons, and rationales. Approval still requires an interactive terminal.
   Compact search rejects the new flags.
 
 ## Inference and verification

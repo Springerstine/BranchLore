@@ -115,7 +115,8 @@ json::object operate(Database& db, const Inventory& inv, string_view op, const o
             const auto& proposal = item.at("proposal").as_object();
             entries.emplace_back(object{{"id",rows.text(0)}, {"status",rows.text(1)},
                                         {"created",rows.number(2)}, {"lesson",proposal.at("lesson")},
-                                        {"scope",proposal.at("scope")}, {"anchors",proposal.at("anchors")}});
+                                        {"scope",proposal.at("scope")}, {"anchors",proposal.at("anchors")},
+                                        {"rationale",proposal.at("rationale")}});
         }
         return {{"decisions", entries}};
     }

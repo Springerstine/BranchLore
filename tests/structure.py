@@ -47,9 +47,11 @@ class Structure(unittest.TestCase):
         def route(a, b):
             return self.query(a, view="path", to=b)["structure"]
         data = route("start", "end")
-        if "grammar_unavailable" in data["gaps"]:
-            self.assertEqual(data["relationships"], [])
+        if "grammar_unavailable" in data["gaps"] and not data["relationships"]:
             self.assertEqual(data["result"], "unknown")
+            return
+        if "grammar_unavailable" in data["gaps"]:
+            self.assertFalse(any(r.get("basis") == "resolved" for r in data["relationships"]))
             return
         self.assertEqual(data["result"], "candidate")
         self.assertEqual([(r["caller"], r["symbol"], r["line"], r["status"])
@@ -90,6 +92,7 @@ class Structure(unittest.TestCase):
         self.assertEqual(packet["checks"], [])
         if "grammar_unavailable" in data["gaps"]:
             self.assertEqual(coverage["parsed"], 0)
+            self.assertFalse(any(r.get("basis") == "resolved" for r in data["relationships"]))
             return
         self.assertEqual(coverage["parsed"], 5)
         definitions = {r["symbol"] for r in data["relationships"] if r["kind"] == "defines"}

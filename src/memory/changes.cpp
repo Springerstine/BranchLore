@@ -42,10 +42,11 @@ array changed_files(Database& db, const Inventory& inv, const string& prior) {
         if (latest_prior.contains(path)) {
             auto before = latest_prior.at(path);
             if (!present || digest(now->second) != before) {
-                if (before == "absent" && present) files.emplace_back(object{{"path", path}, {"status", "added"}});
+                if (before == "absent" && present)
+                    files.emplace_back(object{{"path", path}, {"status", "added"}, {"kind", "file_added"}});
                 else if (!present || digest(now->second) == "absent")
-                    files.emplace_back(object{{"path", path}, {"status", "removed"}});
-                else files.emplace_back(object{{"path", path}, {"status", "changed"}});
+                    files.emplace_back(object{{"path", path}, {"status", "removed"}, {"kind", "file_removed"}});
+                else files.emplace_back(object{{"path", path}, {"status", "changed"}, {"kind", "file_changed"}});
             }
             continue;
         }
@@ -56,9 +57,9 @@ array changed_files(Database& db, const Inventory& inv, const string& prior) {
             created.bind(1, inv.lineage);
             created.bind(2, path);
             if (created.row() && created.text(0) == inv.snapshot && prior != inv.snapshot)
-                files.emplace_back(object{{"path", path}, {"status", "added"}});
+                files.emplace_back(object{{"path", path}, {"status", "added"}, {"kind", "file_added"}});
         } else if (!present && current.contains(path) && current.at(path) == "absent") {
-            files.emplace_back(object{{"path", path}, {"status", "removed"}});
+            files.emplace_back(object{{"path", path}, {"status", "removed"}, {"kind", "file_removed"}});
         }
     }
     return files;

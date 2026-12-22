@@ -1,5 +1,6 @@
 #include "memory/memory.hpp"
 
+#include <map>
 #include <sstream>
 
 namespace lore {
@@ -63,10 +64,14 @@ string render_report(const json::object& packet, const string& kind) {
             for (const auto& item : packet.at("decisions").as_array()) {
                 const auto& row = item.as_object();
                 string lesson = row.contains("lesson") ? string(row.at("lesson").as_string()) : "";
+                string rationale = row.contains("rationale") ? string(row.at("rationale").as_string()) : "";
                 html << "<tr data-decision=\"" << escape(string(row.at("id").as_string())) << "\" data-lesson=\""
-                     << escape(lesson) << "\"><td>" << escape(string(row.at("id").as_string())) << "</td><td>"
+                     << escape(lesson) << "\" data-rationale=\"" << escape(rationale) << "\"><td>"
+                     << escape(string(row.at("id").as_string())) << "</td><td>"
                      << escape(string(row.at("status").as_string())) << "</td><td>" << escape(lesson)
                      << "</td></tr>\n";
+                if (!rationale.empty())
+                    html << "<tr><td colspan=\"3\">" << escape(rationale) << "</td></tr>\n";
             }
         }
         html << "</table><p>Approve, reject, or revoke only in an interactive terminal.</p>\n";
@@ -84,33 +89,49 @@ string render_report(const json::object& packet, const string& kind) {
                      << "</li>\n";
             }
         }
-        html << "</ul>\n<div id=\"detail\">Select a node to inspect its path.</div>\n";
-        html << "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"640\" height=\"240\">\n";
-        int y = 20;
-        auto node = [&](const string& path, const string& label) {
-            html << "<text class=\"node\" data-node=\"" << escape(path) << "\" x=\"10\" y=\"" << y
-                 << "\" style=\"cursor:pointer\">" << escape(label) << "</text>\n";
-            y += 16;
+        html << "</ul>\n<div id=\"detail\">Select a node to inspect its path and neighbors.</div>\n";
+        html << "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"720\" height=\"360\">\n";
+        std::map<string, std::pair<int, int>> positions;
+        int index = 0;
+        auto place = [&](const string& path) {
+            if (positions.contains(path)) return;
+            positions[path] = {80 + (index % 4) * 160, 60 + (index / 4) * 80};
+            ++index;
         };
+        if (packet.contains("evidence"))
+            for (const auto& item : packet.at("evidence").as_array())
+                place(string(item.as_object().at("path").as_string()));
         if (packet.contains("structure") && packet.at("structure").as_object().contains("relationships")) {
             for (const auto& item : packet.at("structure").as_object().at("relationships").as_array()) {
                 const auto& rel = item.as_object();
-                string label = string(rel.at("path").as_string());
-                if (rel.contains("target")) label += " -> " + string(rel.at("target").as_string());
-                node(string(rel.at("path").as_string()), label);
-                if (y > 220) break;
+                place(string(rel.at("path").as_string()));
+                if (rel.contains("target")) place(string(rel.at("target").as_string()));
             }
-        } else if (packet.contains("evidence")) {
-            for (const auto& item : packet.at("evidence").as_array()) {
-                auto path = string(item.as_object().at("path").as_string());
-                node(path, path);
-                if (y > 220) break;
+            for (const auto& item : packet.at("structure").as_object().at("relationships").as_array()) {
+                const auto& rel = item.as_object();
+                if (!rel.contains("target")) continue;
+                auto from = positions[string(rel.at("path").as_string())];
+                auto to = positions[string(rel.at("target").as_string())];
+                html << "<line data-edge=\"" << escape(string(rel.at("path").as_string())) << "->"
+                     << escape(string(rel.at("target").as_string())) << "\" x1=\"" << from.first
+                     << "\" y1=\"" << from.second << "\" x2=\"" << to.first << "\" y2=\"" << to.second
+                     << "\" stroke=\"#444\"/>\n";
             }
+        }
+        for (const auto& [path, point] : positions) {
+            html << "<circle class=\"node\" data-node=\"" << escape(path) << "\" cx=\"" << point.first
+                 << "\" cy=\"" << point.second << "\" r=\"16\" fill=\"#dbeafe\" stroke=\"#1d4ed8\"/>\n";
+            html << "<text x=\"" << point.first + 20 << "\" y=\"" << point.second + 4 << "\">"
+                 << escape(path) << "</text>\n";
         }
         html << "</svg>\n";
         html << "<script>document.querySelectorAll('[data-node]').forEach(function(node){"
                 "node.addEventListener('click',function(){"
-                "document.getElementById('detail').textContent=node.getAttribute('data-node');"
+                "var id=node.getAttribute('data-node');"
+                "var edges=[...document.querySelectorAll('[data-edge]')].filter(function(edge){"
+                "return edge.getAttribute('data-edge').indexOf(id)!==-1;}).map(function(edge){"
+                "return edge.getAttribute('data-edge');});"
+                "document.getElementById('detail').textContent=id+(edges.length?' | '+edges.join(', '):'');"
                 "});});</script>\n";
         if (packet.contains("architecture"))
             html << "<h2>Architecture</h2><pre>" << escape(json::serialize(packet.at("architecture")))
