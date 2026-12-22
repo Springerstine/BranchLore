@@ -397,7 +397,6 @@ json::object answer(Database& db, const Project& project, const Request& req, co
             packet["architecture"] = json::object{{"gaps", json::array{"structure_unavailable"}}};
 #endif
         }
-        if (req.explore) packet["explore"] = explore_plan(req.task, packet);
         if (project.retrieval == "graph") spans.clear();
         if (project.delta) packet["receipt"] = string(32,'0');
     }
@@ -436,6 +435,14 @@ json::object answer(Database& db, const Project& project, const Request& req, co
             if (line.ends_with('\r')) line.pop_back();
             if (line != text) throw Error("storage_corrupt");
         }
+    }
+    if (req.explore) {
+        packet["explore"] = explore_plan(req.task, packet);
+#ifdef BRANCHLORE_STRUCTURE
+        std::vector<const Span*> explained;
+        packet.at("explore").as_object()["explanation"] = structure(
+            inv, index, "explain", req.task, {}, explained, load_bindings(db, inv, index.project), &db);
+#endif
     }
     if (project.delta && !req.task.empty()) return continuation(db,project,args,std::move(packet));
     return packet;

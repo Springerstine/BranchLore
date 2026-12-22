@@ -133,12 +133,8 @@ class Changes(unittest.TestCase):
         self.assertEqual(changed.get("read_store.cpp"), "changed")
         self.assertNotIn("decoy.cpp", changed)
         hops = {(item.get("symbol"), item.get("path"), item.get("hop")) for item in report["impact"]}
-        if "grammar_unavailable" in report["gaps"]:
-            self.assertEqual(report["impact"], [])
-            self.assertFalse(report["recommendation"]["confident"])
-        else:
-            self.assertIn(("read_store", "read_store.cpp", 0), hops)
-        if "grammar_unavailable" not in report["gaps"]:
+        self.assertIn(("read_store", "read_store.cpp", 0), hops)
+        if "grammar_unavailable" not in report["gaps"] or report["impact"]:
             self.assertTrue(any(item.get("path") == "leaf.cpp" and item.get("hop") == 1
                                 for item in report["impact"]))
             self.assertTrue(any(item.get("path") == "mid.cpp" and item.get("hop") == 2
