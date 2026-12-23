@@ -1213,7 +1213,7 @@ json::object run(const Project& project, string_view op, const json::object& arg
     auto t0 = clock::now();
     Database db(project.database);
     auto t_db = clock::now();
-    auto inv = scan(project.root);
+    auto inv = scan(project.root, &db.passed_checks());
     auto t_scan = clock::now();
     auto publish = [&](json::object packet) {
         auto t_answer = clock::now();

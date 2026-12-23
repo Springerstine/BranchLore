@@ -447,8 +447,6 @@ std::optional<string> read_entry(int directory, const string& name, size_t limit
     return read_file(file.fd, limit);
 }
 
-thread_local const PassedChecks* offered = nullptr;
-
 struct Walk {
     const GitScope& git;
     const Inventory* expected;
@@ -539,7 +537,7 @@ void walk(Descriptor& owner, const string& base, Walk& w, Inventory& inv) {
     }
 }
 
-Inventory inventory(const fs::path& root, const Inventory* expected) {
+Inventory inventory(const fs::path& root, const Inventory* expected, const PassedChecks* passed) {
     Inventory inv;
     GitScope git(root);
     inv.git_identity = git.identity;
@@ -552,7 +550,7 @@ Inventory inventory(const fs::path& root, const Inventory* expected) {
     const char* full = std::getenv("BRANCHLORE_FULL_CHECKS");
     if (!full || string_view(full) != "1") {
         if (expected) w.passed = &expected->hashes;
-        else if (offered && offered->current && offered->project == digest(root.string())) w.passed = &offered->hashes;
+        else if (passed && passed->current && passed->project == digest(root.string())) w.passed = &passed->hashes;
     }
     walk(directory, "", w, inv);
     if (std::getenv("BRANCHLORE_PROFILE"))
@@ -563,9 +561,6 @@ Inventory inventory(const fs::path& root, const Inventory* expected) {
     return inv;
 }
 }
-
-ChecksOffer::ChecksOffer(const PassedChecks& passed) : previous(offered) { offered = &passed; }
-ChecksOffer::~ChecksOffer() { offered = previous; }
 
 string content_rules() {
     // Boost supplies the UTF-8 decoder. Everything else that decides is in the hashed sources.
@@ -671,14 +666,14 @@ void seal_inventory(Inventory& inv) {
 }
 }
 
-Inventory scan(const fs::path& root) {
-    auto inv = inventory(root, nullptr);
+Inventory scan(const fs::path& root, const PassedChecks* passed) {
+    auto inv = inventory(root, nullptr, passed);
     seal_inventory(inv);
     return inv;
 }
 
 void verify_snapshot(const fs::path& root, const Inventory& expected) {
-    auto observed = inventory(root, &expected);
+    auto observed = inventory(root, &expected, nullptr);
     if (observed.git_identity != expected.git_identity || observed.partial_entries != expected.partial_entries ||
         observed.files.size() != expected.files.size() || observed.unavailable != expected.unavailable)
         throw Error("snapshot_changed");

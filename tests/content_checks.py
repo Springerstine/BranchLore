@@ -2,8 +2,8 @@
 skipped: repeating the secret and content checks on bytes that already passed them.
 
 Skips are read from the counters printed with BRANCHLORE_PROFILE, never from timing.
-BRANCHLORE_FULL_CHECKS=1 repeats every check. Set BRANCHLORE_PREVIOUS_EXE to a build of 61e69f9b
-to run the tests that share a database with it.
+BRANCHLORE_FULL_CHECKS=1 repeats every check. Set BRANCHLORE_PREVIOUS_EXE to a build of 61e69f9b or
+later, with other eligibility rules, to run the tests that share a database with it.
 """
 import ctypes
 import hashlib
@@ -541,11 +541,15 @@ class ContentChecks(unittest.TestCase):
         self.target.write_text(NEW)
         (self.root / "added.txt").write_text("added\n")
         self.assertIn("listed_names + present_names", self.previous("context", "--task", "present_names", "--compact"))
-        self.assertEqual(self.sql("SELECT * FROM stat_cache ORDER BY path"), stored)
         self.count += 1
+        checked = 2
+        if self.sql("SELECT * FROM stat_cache ORDER BY path") != stored:
+            # From baed628 on, builds store hashes, but only under the rules they were built with.
+            self.assertNotEqual(self.rules(), stored[0][-1])
+            checked = self.count
         out, seen = self.search()
         self.assertIn("listed_names + present_names", out)
-        self.missed(seen, 2)
+        self.missed(seen, checked)
         # Under other rules, nothing it indexed is trusted either.
         self.sql("UPDATE stat_cache SET content_sha256='other rules' WHERE path=''")
         self.target.write_text(OLD)
