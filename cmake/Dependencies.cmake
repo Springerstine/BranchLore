@@ -8,7 +8,9 @@ find_package(Boost 1.78 CONFIG REQUIRED COMPONENTS json)
 find_package(OpenSSL 3 REQUIRED COMPONENTS Crypto)
 find_package(Threads REQUIRED)
 include(CheckCXXSourceRuns)
-set(CMAKE_REQUIRED_LIBRARIES SQLite3::SQLite3)
+# try_compile cannot see the SQLite3::SQLite3 alias, so probe with the raw library path.
+set(CMAKE_REQUIRED_LIBRARIES ${SQLite3_LIBRARIES})
+set(CMAKE_REQUIRED_INCLUDES ${SQLite3_INCLUDE_DIRS})
 check_cxx_source_runs([=[
   #include <sqlite3.h>
   int main() {
@@ -18,6 +20,7 @@ check_cxx_source_runs([=[
   }
 ]=] HAVE_FTS5)
 unset(CMAKE_REQUIRED_LIBRARIES)
+unset(CMAKE_REQUIRED_INCLUDES)
 if(NOT HAVE_FTS5)
   message(FATAL_ERROR "Supply a local SQLite build with FTS5 enabled")
 endif()

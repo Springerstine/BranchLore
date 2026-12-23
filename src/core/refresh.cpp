@@ -10,7 +10,7 @@ void update_files(Database& db, const Inventory& inv, Embeddings& embeddings, bo
     if (replace) {
         db.exec("DELETE FROM docs; DELETE FROM spans; DELETE FROM syntax_outputs");
     } else {
-        Statement old(db, "SELECT path,body FROM docs");
+        Statement old(db, "SELECT path,body FROM docs ORDER BY path");
         while (old.row()) {
             auto path = old.text(0);
             auto current = inv.files.find(path);

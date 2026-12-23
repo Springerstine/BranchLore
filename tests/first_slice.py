@@ -279,6 +279,62 @@ class Slice(unittest.TestCase):
         self.assertEqual(self.query("load_token")["evidence"][0]["path"], "call.py")
         self.assertEqual(self.query("changeme")["evidence"][0]["path"], "place.py")
 
+    def test_alphanumeric_assigned_secrets_are_excluded(self):
+        hidden = {
+            "quoted.py": "pass" + "word" + " = " + '"' + "CorrectHorseBattery" + '"\n',
+            "json.json": '{"' + "pass" + 'word": "' + "FakePassword123" + '"}\n',
+            "plain.env.txt": "DB_" + "PASSWORD" + "=" + "FakePassword123" + "\n",
+            "yaml.yaml": "JWT_" + "SECRET" + ": " + "FakePassword123" + "\n",
+        }
+        visible = {
+            "vars.py": "pass" + "word" + " = dbPassword\n" + "secret = config.secret\n",
+            "env.py": "api_key = process.env.STRIPE_API_KEY\n",
+            "lookup.py": "token = os.getenv('STRIPE_API_KEY')\n",
+            "call.py": "token = load_token()\n",
+            "place.py": "pass" + "word" + " = 'your_api_key'\n",
+        }
+        for name, text in {**hidden, **visible}.items():
+            (self.root / name).write_text(text)
+        status = self.cli("status")
+        self.assertGreaterEqual(status["excluded"], len(hidden))
+        self.assertEqual(self.query("CorrectHorseBattery")["evidence"], [])
+        self.assertEqual(self.query("FakePassword123")["evidence"], [])
+        self.assertEqual(self.query("dbPassword")["evidence"][0]["path"], "vars.py")
+        self.assertEqual(self.query("config.secret")["evidence"][0]["path"], "vars.py")
+        self.assertEqual(self.query("process.env")["evidence"][0]["path"], "env.py")
+        self.assertEqual(self.query("os.getenv")["evidence"][0]["path"], "lookup.py")
+        self.assertEqual(self.query("load_token")["evidence"][0]["path"], "call.py")
+        self.assertEqual(self.query("your_api_key")["evidence"][0]["path"], "place.py")
+
+    def test_hybrid_multiline_doc_does_not_crowd_out_later_files(self):
+        readme = ["# Notes"] + [
+            "Where does the code search the repository index for retrieval budget packing line "
+            + str(i) for i in range(60)
+        ]
+        (self.root / "README.md").write_text("\n".join(readme) + "\n")
+        (self.root / "later.cpp").write_text(
+            "int search_repository_index() { return 1; } // retrieval budget packing\n")
+        packet = self.cli("context", "--task",
+                          "Where does the code search the repository index for retrieval budget packing",
+                          "--budget-bytes", "8192")
+        paths = [span["path"] for span in packet["evidence"]]
+        self.assertIn("later.cpp", paths)
+        self.assertIn("README.md", paths)
+        self.assertLess(paths.index("later.cpp"), 8)
+
+    def test_git_status_refresh_does_not_change_snapshot(self):
+        self.revisions()
+        before = self.cli("status")
+        subprocess.run(["git", "update-index", "--refresh"], cwd=self.root, check=False,
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        self.git("status", "--porcelain")
+        after = self.cli("status")
+        self.assertEqual(before["snapshot"], after["snapshot"])
+        (self.root / "check.txt").write_text("changed snapshot marker\n")
+        self.git("add", "check.txt")
+        staged = self.cli("status")
+        self.assertNotEqual(after["snapshot"], staged["snapshot"])
+
     def test_compact_around_fallback_keeps_match(self):
         lines = []
         for i in range(8):
@@ -288,8 +344,35 @@ class Slice(unittest.TestCase):
         (self.root / "crowded.txt").write_text("\n".join(lines) + "\n")
         packet = self.cli("context", "--compact", "--task", "aroundFallbackMarker",
                           "--around", "4", "--budget-bytes", "4096")
+        bare = self.cli("context", "--compact", "--task", "aroundFallbackMarker",
+                        "--around", "0", "--budget-bytes", "4096")
         self.assertTrue(packet["lines"])
         self.assertTrue(any("aroundFallbackMarker" in row[2] for row in packet["lines"]))
+        self.assertEqual(packet["lines"], bare["lines"])
+        self.assertTrue(all("pad-" not in row[2] for row in packet["lines"]))
+        self.assertEqual(packet.get("omitted", 0), bare.get("omitted", 0))
+
+    def test_mcp_model_cache_and_failed_load_retry(self):
+        target = self.base / "weights.gguf"
+        target.write_bytes(b"not a model")
+        self.sequence = 0
+        with subprocess.Popen(self.command("mcp", "--model", str(target)), stdin=subprocess.PIPE,
+                              stdout=subprocess.PIPE) as self.server:
+            self.send("initialize", {"protocolVersion": VERSION, "capabilities": {},
+                                     "clientInfo": {"name": "model-cache", "version": "1"}})
+            self.send("notifications/initialized", {}, False)
+            first = self.tool("context", task="stale")
+            self.assertEqual(first["reason"], "invalid_gguf")
+            target.write_bytes(struct.pack("<4sIQQ", b"GGUF", 3, 0, 0).ljust(32, b"\0"))
+            second = self.tool("context", task="stale")
+            expected = "incompatible_model" if self.cli("status")["llama_cpp"] else "llama_backend_not_built"
+            self.assertEqual(second["reason"], expected)
+            third = self.tool("context", task="stale")
+            self.assertEqual(third["reason"], expected)
+            self.assertEqual(third["snapshot"], second["snapshot"])
+            self.assertEqual(third["mode"], second["mode"])
+            self.server.stdin.close()
+            self.assertEqual(self.server.wait(timeout=5), 0)
 
     def test_failed_model_load_retries_through_symlink(self):
         target = self.base / "weights.gguf"
@@ -472,6 +555,10 @@ class Slice(unittest.TestCase):
         self.assertEqual(answer["vector_key"], indexed["vector_key"])
         self.assertEqual(answer["evidence"][0]["path"], case["path"])
         self.assertEqual(indexed["generation"], self.cli("status", "--model", MODEL)["generation"])
+        empty = self.query("absentTransmitter", "--model", MODEL)
+        self.assertEqual(empty["evidence"], [])
+        paraphrase = self.query(case["task"], "--model", MODEL, "--retrieval", "dense")
+        self.assertEqual(paraphrase["evidence"][0]["path"], case["path"])
         with sqlite3.connect(next(self.state.glob("*/index.sqlite"))) as db:
             vectors = [v for v, in db.execute("SELECT vec FROM spans")]
             self.assertEqual(len(vectors), indexed["spans"])

@@ -19,7 +19,8 @@ void record_facts(Database& db, const Inventory& inv) {
         }
         slots[{path, "locations"}] = digest(layout);
     }
-    Statement old(db, "SELECT path,relation,value,revision FROM facts WHERE lineage=? AND superseded_by IS NULL");
+    Statement old(db, "SELECT path,relation,value,revision FROM facts WHERE lineage=? AND superseded_by IS NULL "
+                      "ORDER BY path,relation,revision");
     old.bind(1, inv.lineage);
     std::map<Key, int> close;
     while (old.row()) {

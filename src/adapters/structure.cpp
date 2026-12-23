@@ -779,8 +779,18 @@ json::object structure(const Inventory& inv, const Index& index, string_view vie
                        target || f.basis == "resolved" ? 1 : declaration && source ? 2 : 3;
         ranked.push_back({priority, &f});
     }
-    std::stable_sort(ranked.begin(), ranked.end(), [](auto a, auto b) {
-        return a.priority < b.priority;
+    std::sort(ranked.begin(), ranked.end(), [](auto a, auto b) {
+        if (a.priority != b.priority) return a.priority < b.priority;
+        if (a.fact->source->path != b.fact->source->path) return a.fact->source->path < b.fact->source->path;
+        if (a.fact->source->line != b.fact->source->line) return a.fact->source->line < b.fact->source->line;
+        if (a.fact->kind != b.fact->kind) return a.fact->kind < b.fact->kind;
+        if (a.fact->symbol != b.fact->symbol) return a.fact->symbol < b.fact->symbol;
+        auto at = a.fact->target ? a.fact->target->path : string{};
+        auto bt = b.fact->target ? b.fact->target->path : string{};
+        if (at != bt) return at < bt;
+        auto al = a.fact->target ? a.fact->target->line : 0;
+        auto bl = b.fact->target ? b.fact->target->line : 0;
+        return al < bl;
     });
 
     Lines result;

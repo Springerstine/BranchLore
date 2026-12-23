@@ -155,6 +155,27 @@ class Structure(unittest.TestCase):
         history = self.query("activate", "button.rb", view="symbol_history")
         self.assertEqual(history["evidence"][0]["path"], "button.rb")
 
+    def test_graph_and_graph_spans_are_deterministic(self):
+        self.write("route.js", "function dispatch() {\n  return sendParcel();\n}\n")
+        self.write("send.js", "function sendParcel() { return 1; }\n")
+        self.write("readme.txt", "Packaging guide for sendParcel\n")
+        packets = {name: [] for name in ("graph", "graph_spans")}
+        for run in range(4):
+            for retrieval in packets:
+                state = self.base / f"{retrieval}-{run}"
+                command = [EXE, "context", "--root", self.root, "--state-dir", state,
+                           "--retrieval", retrieval, "--memory", "off", "--task", "sendParcel",
+                           "--budget-bytes", "8192", "--json"]
+                result = subprocess.run(command, capture_output=True, timeout=15)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                packet = json.loads(result.stdout)
+                for span in packet["evidence"]:
+                    span.pop("handle", None)
+                packets[retrieval].append(packet)
+        for retrieval, runs in packets.items():
+            for packet in runs[1:]:
+                self.assertEqual(packet, runs[0], retrieval)
+
 
 if __name__ == "__main__":
     unittest.main()

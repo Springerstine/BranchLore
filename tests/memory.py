@@ -147,6 +147,23 @@ class Memory(unittest.TestCase):
         self.assertEqual(stale, status["withheld_decisions"] > 0)
         self.assertEqual(reported["status"], inspected["status"])
         self.assertEqual(inspected["stored_status"], "approved")
+        # An existing guard ledger is re-read, so a content edit is not yet drift.
+        self.assertEqual(inspected["status"], "approved")
+        self.assertNotIn("withheld_reason", inspected)
+        pending = self.submit("propose", self.note)
+        (self.root / "ledger.txt").unlink()
+        missing = self.call("inspect", "--id", revision)
+        self.assertEqual(missing["status"], "needs_review")
+        self.assertEqual(missing["stored_status"], "approved")
+        self.assertIn("anchor", missing["withheld_reason"])
+        self.assertGreaterEqual(self.call("status")["withheld_decisions"], 1)
+        listed = {item["id"]: item for item in self.call("inspect")["decisions"]}
+        self.assertEqual(listed[pending["id"]]["status"], "pending")
+        self.assertNotIn("withheld_reason", listed[pending["id"]])
+        self.human("revoke", "--id", revision)
+        revoked = self.call("inspect", "--id", revision)
+        self.assertEqual(revoked["status"], "revoked")
+        self.assertNotIn("withheld_reason", revoked)
 
     def test_lineage_warning_only_for_relevant_task(self):
         revision = self.approve()
