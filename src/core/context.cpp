@@ -312,6 +312,16 @@ json::object compact_answer(const Inventory& inv, const Request& req, const Embe
         previous = path;
         return json::array{s.path, first + 1, text};
     }, grouped);
+    // Expanded windows can crowd later matches out of a 4 KiB compact budget.
+    // If any match was omitted, retry with the matching lines alone so the citation survives.
+    if (req.around && packet.contains("omitted") && packet.at("omitted").to_number<int64_t>() > 0) {
+        Request bare = req;
+        bare.around = 0;
+        auto fallback = compact_answer(inv, bare, model, grouped, spans);
+        if (fallback.at(grouped ? "rows" : "lines").as_array().size() >
+            packet.at(grouped ? "rows" : "lines").as_array().size())
+            return fallback;
+    }
     return packet;
 }
 
