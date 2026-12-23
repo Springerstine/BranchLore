@@ -14,6 +14,17 @@ json::object object_from(const string& text, const char* error) {
     return std::move(parsed.as_object());
 }
 
+namespace {
+// Created by schema 5 and never written by the builds that introduced it. Only path and
+// content_sha256 are used. The other columns stay null, so older builds can share the database.
+constexpr auto passed_table = R"SQL(
+            CREATE TABLE stat_cache(
+                path TEXT PRIMARY KEY, dev INTEGER, ino INTEGER, size INTEGER,
+                mtime_sec INTEGER, mtime_nsec INTEGER, ctime_sec INTEGER, ctime_nsec INTEGER,
+                content_sha256 TEXT);
+)SQL";
+}
+
 void Database::migrate() {
     auto version = scalar(*this, "PRAGMA user_version");
     if (version == "0") {
@@ -58,11 +69,8 @@ void Database::migrate() {
         version = "4";
     }
     if (version == "4") {
+        exec(passed_table);
         exec(R"SQL(
-            CREATE TABLE stat_cache(
-                path TEXT PRIMARY KEY, dev INTEGER, ino INTEGER, size INTEGER,
-                mtime_sec INTEGER, mtime_nsec INTEGER, ctime_sec INTEGER, ctime_nsec INTEGER,
-                content_sha256 TEXT);
             ALTER TABLE meta ADD COLUMN indexed_at_sec INTEGER DEFAULT 0;
             ALTER TABLE meta ADD COLUMN indexed_at_nsec INTEGER DEFAULT 0;
             ALTER TABLE meta ADD COLUMN index_dev INTEGER DEFAULT 0;
@@ -81,75 +89,55 @@ void Database::migrate() {
     }
 }
 
-StatCache load_stat_cache(Database& db) {
-    StatCache cache;
-    Statement meta(db, "SELECT indexed_at_sec,indexed_at_nsec,index_dev,index_ino,index_size,"
-                       "index_mtime_sec,index_mtime_nsec,index_ctime_sec,index_ctime_nsec,"
-                       "staged_digest,git_identity FROM meta");
-    if (!meta.row()) throw Error("storage_corrupt");
-    cache.indexed_at_sec = meta.number64(0);
-    cache.indexed_at_nsec = meta.number64(1);
-    cache.index.dev = static_cast<uint64_t>(meta.number64(2));
-    cache.index.ino = static_cast<uint64_t>(meta.number64(3));
-    cache.index.size = static_cast<uint64_t>(meta.number64(4));
-    cache.index.mtime_sec = meta.number64(5);
-    cache.index.mtime_nsec = meta.number64(6);
-    cache.index.ctime_sec = meta.number64(7);
-    cache.index.ctime_nsec = meta.number64(8);
-    cache.staged_digest = meta.text(9);
-    cache.git_identity = meta.text(10);
-    cache.have_index = cache.index.ino != 0 || cache.index.size != 0;
-    Statement rows(db, "SELECT path,dev,ino,size,mtime_sec,mtime_nsec,ctime_sec,ctime_nsec,content_sha256 FROM stat_cache");
-    while (rows.row()) {
-        FileStat st;
-        st.dev = static_cast<uint64_t>(rows.number64(1));
-        st.ino = static_cast<uint64_t>(rows.number64(2));
-        st.size = static_cast<uint64_t>(rows.number64(3));
-        st.mtime_sec = rows.number64(4);
-        st.mtime_nsec = rows.number64(5);
-        st.ctime_sec = rows.number64(6);
-        st.ctime_nsec = rows.number64(7);
-        st.sha256 = rows.text(8);
-        cache.files.emplace(rows.text(0), std::move(st));
-    }
-    return cache;
+void Database::load_passed() {
+    // These rows only save work. If they cannot be read or the rules differ, every check runs.
+    try {
+        string rules;
+        Statement rows(*this, "SELECT path,COALESCE(content_sha256,'') FROM stat_cache");
+        while (rows.row()) {
+            // No file has an empty path, so that row names the rules the others passed.
+            auto path = rows.text(0);
+            if (path.empty()) rules = rows.text(1);
+            else passed.hashes.emplace(std::move(path), rows.text(1));
+        }
+        passed.current = rules == content_rules();
+    } catch (const Error&) {}
+    if (!passed.current) passed.hashes.clear();
 }
 
-void save_stat_cache(Database& db, const Inventory& inv) {
-    db.exec("DELETE FROM stat_cache");
-    Statement put(db, "INSERT INTO stat_cache VALUES(?,?,?,?,?,?,?,?,?)");
-    for (const auto& [path, st] : inv.stats) {
-        if (!inv.files.contains(path)) continue;
+void Database::forget_passed() {
+    // Replacing the table also repairs one that is missing or damaged.
+    exec("DROP TABLE IF EXISTS stat_cache");
+    exec(passed_table);
+    passed.hashes.clear();
+    passed.current = false;
+}
+
+void Database::store_passed(const Inventory& inv) {
+    if (!passed.current) forget_passed();
+    Statement put(*this, "INSERT OR REPLACE INTO stat_cache(path,content_sha256) VALUES(?,?)");
+    auto save = [&](const string& path, const string& hash) {
         put.bind(1, path);
-        put.bind64(2, static_cast<int64_t>(st.dev));
-        put.bind64(3, static_cast<int64_t>(st.ino));
-        put.bind64(4, static_cast<int64_t>(st.size));
-        put.bind64(5, st.mtime_sec);
-        put.bind64(6, st.mtime_nsec);
-        put.bind64(7, st.ctime_sec);
-        put.bind64(8, st.ctime_nsec);
-        put.bind(9, st.sha256.empty() ? digest(inv.files.at(path)) : st.sha256);
+        put.bind(2, hash);
         put.write();
+    };
+    if (!passed.current) save("", content_rules());
+    for (const auto& [path, hash] : inv.hashes) {
+        auto known = passed.hashes.find(path);
+        if (known == passed.hashes.end() || known->second != hash) save(path, hash);
     }
-    Statement meta(db, "UPDATE meta SET indexed_at_sec=?,indexed_at_nsec=?,index_dev=?,index_ino=?,index_size=?,"
-                       "index_mtime_sec=?,index_mtime_nsec=?,index_ctime_sec=?,index_ctime_nsec=?,"
-                       "staged_digest=?,git_identity=?");
-    meta.bind64(1, inv.scanned_at_sec);
-    meta.bind64(2, inv.scanned_at_nsec);
-    meta.bind64(3, static_cast<int64_t>(inv.index_stat.dev));
-    meta.bind64(4, static_cast<int64_t>(inv.index_stat.ino));
-    meta.bind64(5, static_cast<int64_t>(inv.index_stat.size));
-    meta.bind64(6, inv.index_stat.mtime_sec);
-    meta.bind64(7, inv.index_stat.mtime_nsec);
-    meta.bind64(8, inv.index_stat.ctime_sec);
-    meta.bind64(9, inv.index_stat.ctime_nsec);
-    meta.bind(10, inv.staged_digest);
-    meta.bind(11, inv.git_identity);
-    meta.write();
+    Statement drop(*this, "DELETE FROM stat_cache WHERE path=?");
+    for (const auto& [path, _] : passed.hashes) {
+        if (inv.hashes.contains(path)) continue;
+        drop.bind(1, path);
+        drop.write();
+    }
 }
 
 Index refresh(Database& db, const Inventory& inv, Embeddings& embeddings, const string& match,
               const string& prefix, bool defer_spans) {
+    // In the caller's transaction, so a failed verification discards these too.
+    db.store_passed(inv);
     Index result;
     string snapshot, model;
     {

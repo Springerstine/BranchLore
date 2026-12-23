@@ -1,7 +1,9 @@
 #include "core/project.hpp"
 #include "adapters/git.hpp"
+#include "content_rules.hpp"
 
 #include <boost/locale/utf.hpp>
+#include <boost/version.hpp>
 #include <openssl/evp.h>
 #include <dirent.h>
 #include <fcntl.h>
@@ -10,8 +12,8 @@
 #include <algorithm>
 #include <array>
 #include <cerrno>
+#include <cstdio>
 #include <cstdlib>
-#include <ctime>
 #include <fstream>
 #include <set>
 
@@ -445,20 +447,17 @@ std::optional<string> read_entry(int directory, const string& name, size_t limit
     return read_file(file.fd, limit);
 }
 
-FileStat stat_of(const struct stat& st) {
-    FileStat out;
-    out.dev = static_cast<uint64_t>(st.st_dev);
-    out.ino = static_cast<uint64_t>(st.st_ino);
-    out.size = static_cast<uint64_t>(st.st_size < 0 ? 0 : st.st_size);
-    out.mtime_sec = st.st_mtim.tv_sec;
-    out.mtime_nsec = st.st_mtim.tv_nsec;
-    out.ctime_sec = st.st_ctim.tv_sec;
-    out.ctime_nsec = st.st_ctim.tv_nsec;
-    return out;
-}
+thread_local const PassedChecks* offered = nullptr;
 
-void walk(Descriptor& owner, const string& base, const GitScope& git,
-          Inventory& inv, const Inventory* expected, const StatCache* cache) {
+struct Walk {
+    const GitScope& git;
+    const Inventory* expected;
+    // Null when every check must run.
+    const std::map<string, string>* passed;
+    size_t hashed = 0, skipped = 0, checked = 0;
+};
+
+void walk(Descriptor& owner, const string& base, Walk& w, Inventory& inv) {
     const int directory = owner.fd;
     std::unique_ptr<DIR, decltype(&closedir)> entries(fdopendir(directory), closedir);
     if (!entries) throw Error("blocked_path");
@@ -478,7 +477,7 @@ void walk(Descriptor& owner, const string& base, const GitScope& git,
         struct stat st{};
         if (fstatat(directory, name.c_str(), &st, AT_SYMLINK_NOFOLLOW)) throw Error("snapshot_changed");
         bool dir = S_ISDIR(st.st_mode);
-        if (blocked(lower(name)) || (!dir && !S_ISREG(st.st_mode)) || git.ignored(path)) {
+        if (blocked(lower(name)) || (!dir && !S_ISREG(st.st_mode)) || w.git.ignored(path)) {
             inv.unavailable.push_back(path);
             ++inv.excluded;
             continue;
@@ -495,7 +494,7 @@ void walk(Descriptor& owner, const string& base, const GitScope& git,
                 ++inv.excluded;
             } else {
                 if (errno != ENOENT) throw Error("blocked_path");
-                walk(child, path + "/", git, inv, expected, cache);
+                walk(child, path + "/", w, inv);
             }
             continue;
         }
@@ -509,50 +508,68 @@ void walk(Descriptor& owner, const string& base, const GitScope& git,
             ++inv.partial;
             continue;
         }
-        auto observed = stat_of(st);
         auto text = read_entry(directory, name, limit);
         if (!text) throw Error("snapshot_changed");
-        observed.sha256 = digest(*text);
-        // Reuse eligibility only after a fresh, byte-for-byte comparison.
-        if (expected) {
-            auto prior = expected->files.find(path);
-            if (prior != expected->files.end()) {
-                if (*text != prior->second) throw Error("snapshot_changed");
-                inv.files.try_emplace(path);
-                continue;
-            }
+        auto sha256 = digest(*text);
+        ++w.hashed;
+        if (w.expected) {
+            auto prior = w.expected->files.find(path);
+            if (prior != w.expected->files.end() && *text != prior->second) throw Error("snapshot_changed");
         }
-        if (text->find('\0') != string::npos || !utf8(*text) || sensitive(without_bom(*text), path)) {
+        // Only the checks of these same bytes may be skipped, and only for content that passed them.
+        // The path is part of the match because some checks depend on the file name.
+        bool passed = false;
+        if (w.passed) {
+            auto known = w.passed->find(path);
+            passed = known != w.passed->end() && known->second == sha256;
+        }
+        ++(passed ? w.skipped : w.checked);
+        if (!passed && (text->find('\0') != string::npos || !utf8(*text) || sensitive(without_bom(*text), path))) {
             inv.unavailable.push_back(path);
             ++inv.excluded;
             continue;
         }
-        if (expected) throw Error("snapshot_changed");
-        inv.stats[path] = observed;
+        if (w.expected) {
+            if (!w.expected->files.contains(path)) throw Error("snapshot_changed");
+            inv.files.try_emplace(path);
+            continue;
+        }
+        inv.hashes.emplace(path, std::move(sha256));
         inv.files.emplace(path, std::move(*text));
     }
 }
 
-Inventory inventory(const fs::path& root, const Inventory* expected, const StatCache* cache) {
+Inventory inventory(const fs::path& root, const Inventory* expected) {
     Inventory inv;
-    timespec now{};
-    clock_gettime(CLOCK_REALTIME, &now);
-    inv.scanned_at_sec = now.tv_sec;
-    inv.scanned_at_nsec = now.tv_nsec;
-    GitScope git(root, expected ? nullptr : cache);
+    GitScope git(root);
     inv.git_identity = git.identity;
-    inv.staged_digest = git.staged_digest;
-    inv.index_stat = git.index_stat;
-    inv.have_index_stat = git.have_index;
     inv.git = !git.identity.empty();
     inv.lineage = inv.git ? git.lineage : "files";
     Descriptor directory(open(root.c_str(), O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC | O_RDONLY));
     if (directory.fd < 0) throw Error("blocked_path");
-    walk(directory, "", git, inv, expected, cache);
+    Walk w{git, expected, nullptr};
+    // Setting this only adds work, so it needs no protection.
+    const char* full = std::getenv("BRANCHLORE_FULL_CHECKS");
+    if (!full || string_view(full) != "1") {
+        if (expected) w.passed = &expected->hashes;
+        else if (offered && offered->current && offered->project == digest(root.string())) w.passed = &offered->hashes;
+    }
+    walk(directory, "", w, inv);
+    if (std::getenv("BRANCHLORE_PROFILE"))
+        std::fprintf(stderr, "profile_checks phase=%s hashed=%zu skipped=%zu checked=%zu\n",
+                     expected ? "verify" : "scan", w.hashed, w.skipped, w.checked);
     inv.partial_entries = inv.partial;
     std::sort(inv.unavailable.begin(), inv.unavailable.end());
     return inv;
 }
+}
+
+ChecksOffer::ChecksOffer(const PassedChecks& passed) : previous(offered) { offered = &passed; }
+ChecksOffer::~ChecksOffer() { offered = previous; }
+
+string content_rules() {
+    // Boost supplies the UTF-8 decoder. Everything else that decides is in the hashed sources.
+    return string(BRANCHLORE_CONTENT_RULES) + ":boost-" + std::to_string(BOOST_VERSION);
 }
 
 string digest(string_view data) {
@@ -626,18 +643,9 @@ std::optional<string> read_local(const fs::path& root, const fs::path& relative,
     return read_file(current.fd, limit);
 }
 
-void fill_deferred(const fs::path& root, Inventory& inv) {
-    for (const auto& path : inv.deferred) {
-        auto text = read_local(root, path, 4 * 1024 * 1024);
-        if (!text) throw Error("snapshot_changed");
-        inv.files[path] = std::move(*text);
-    }
-    inv.deferred.clear();
-}
-
+namespace {
 void note_partial_lines(Inventory& inv) {
     for (const auto& [path, text] : inv.files) {
-        if (text.empty() && std::ranges::find(inv.deferred, path) != inv.deferred.end()) continue;
         for (size_t start = 0; start < text.size();) {
             auto end = text.find('\n', start);
             if ((end == string::npos ? text.size() : end) - start > max_line) {
@@ -654,23 +662,23 @@ void seal_inventory(Inventory& inv) {
     note_partial_lines(inv);
     Hash hash;
     hash.update("inventory-v1:" + inv.git_identity + ":" + std::to_string(inv.partial) + ":");
-    for (const auto& [path, text] : inv.files) {
+    for (const auto& [path, _] : inv.files) {
         hash.update(digest(path));
-        auto cached = inv.stats.find(path);
-        hash.update(cached != inv.stats.end() && !cached->second.sha256.empty() ? cached->second.sha256 : digest(text));
+        hash.update(inv.hashes.at(path));
     }
     for (const auto& path : inv.unavailable) hash.update("excluded:" + digest(path));
     inv.snapshot = hash.finish();
 }
+}
 
-Inventory scan(const fs::path& root, const StatCache* cache) {
-    auto inv = inventory(root, nullptr, cache);
+Inventory scan(const fs::path& root) {
+    auto inv = inventory(root, nullptr);
     seal_inventory(inv);
     return inv;
 }
 
 void verify_snapshot(const fs::path& root, const Inventory& expected) {
-    auto observed = inventory(root, &expected, nullptr);
+    auto observed = inventory(root, &expected);
     if (observed.git_identity != expected.git_identity || observed.partial_entries != expected.partial_entries ||
         observed.files.size() != expected.files.size() || observed.unavailable != expected.unavailable)
         throw Error("snapshot_changed");

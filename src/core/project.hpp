@@ -28,19 +28,23 @@ struct Project {
     bool compact = false, grouped = false;
 };
 
-struct FileStat {
-    uint64_t dev = 0, ino = 0, size = 0;
-    int64_t mtime_sec = 0, mtime_nsec = 0, ctime_sec = 0, ctime_nsec = 0;
-    string sha256;
+// SHA-256 by path of content that passed the secret and content checks under the current rules.
+struct PassedChecks {
+    string project;
+    std::map<string, string> hashes;
+    // False when nothing stored can be used, so the next store starts over.
+    bool current = false;
 };
 
-struct StatCache {
-    int64_t indexed_at_sec = 0, indexed_at_nsec = 0;
-    std::map<string, FileStat> files;
-    bool have_index = false;
-    FileStat index;
-    string git_identity;
-    string staged_digest;
+// Scans are given only a root. While an offer lives, scans of its project on the same thread may
+// use these hashes, so the open Database owns one and nothing outlives its transaction.
+class ChecksOffer {
+    const PassedChecks* previous;
+public:
+    explicit ChecksOffer(const PassedChecks&);
+    ~ChecksOffer();
+    ChecksOffer(const ChecksOffer&) = delete;
+    ChecksOffer& operator=(const ChecksOffer&) = delete;
 };
 
 struct Inventory {
@@ -50,12 +54,8 @@ struct Inventory {
     size_t excluded = 0, partial = 0, partial_entries = 0;
     std::map<string, string> files;
     std::vector<string> unavailable;
-    std::map<string, FileStat> stats;
-    std::vector<string> deferred;
-    int64_t scanned_at_sec = 0, scanned_at_nsec = 0;
-    FileStat index_stat;
-    bool have_index_stat = false;
-    string staged_digest;
+    // SHA-256 of every eligible file, from the same bytes as `files`.
+    std::map<string, string> hashes;
 };
 
 constexpr size_t max_line = 4096;
@@ -75,11 +75,10 @@ bool utf8(string_view text);
 string digest(string_view data);
 string digest_file(const fs::path& path);
 string lower(string text);
-Inventory scan(const fs::path& root, const StatCache* cache = nullptr);
+// Identifies the source that decides which content is eligible.
+string content_rules();
+Inventory scan(const fs::path& root);
 void verify_snapshot(const fs::path& root, const Inventory& expected);
-void fill_deferred(const fs::path& root, Inventory& inv);
-void note_partial_lines(Inventory& inv);
-void seal_inventory(Inventory& inv);
 std::optional<string> read_local(const fs::path& root, const fs::path& relative, size_t limit);
 
 class Embeddings {

@@ -388,6 +388,15 @@ one-hop links. Before committing, BranchLore walks the project again and
 compares eligible files byte for byte with the first scan. File size and
 timestamps alone never establish freshness.
 
+Both walks read and hash every eligible file. The secret and content checks are
+skipped only for bytes that already passed them: the SHA-256 of what was just
+read must equal the hash stored for that path by a build with the same
+eligibility rules. Names, ignore rules, links, file types and sizes are checked
+on every walk, and excluded files are checked again each time.
+`BRANCHLORE_FULL_CHECKS=1` repeats every check. The hashes are kept in the
+database, so they are as trustworthy as the index beside them; `rebuild` keeps
+them and `purge` erases them.
+
 `coverage.complete` describes **eligible** input, not the entire checkout.
 When entries are excluded, normal `context` and `expand` include `coverage.excluded`
 and a warning in `unknowns`. Each skipped directory counts once; names and

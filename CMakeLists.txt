@@ -20,6 +20,19 @@ add_executable(repomem
   src/adapters/sqlite.cpp
   src/adapters/embeddings.cpp)
 include(cmake/Structure.cmake)
+# A stored pass is honoured only by the exact source that decides which content is eligible.
+set(_rule_sources "${PROJECT_SOURCE_DIR}/src/core/snapshot.cpp" "${PROJECT_SOURCE_DIR}/src/core/project.hpp")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${_rule_sources})
+set(_rules "")
+foreach(_source IN LISTS _rule_sources)
+  file(SHA256 "${_source}" _digest)
+  string(APPEND _rules "${_digest}")
+endforeach()
+string(SHA256 _rules "${_rules}")
+# A header, not a definition, so a rule edit recompiles one file instead of the whole target.
+file(CONFIGURE OUTPUT "${PROJECT_BINARY_DIR}/generated/content_rules.hpp"
+  CONTENT "#define BRANCHLORE_CONTENT_RULES \"${_rules}\"\n")
+target_include_directories(repomem PRIVATE "${PROJECT_BINARY_DIR}/generated")
 target_compile_features(repomem PRIVATE cxx_std_20)
 target_include_directories(repomem PRIVATE src)
 target_link_libraries(repomem PRIVATE SQLite3::SQLite3 Boost::json OpenSSL::Crypto
@@ -92,6 +105,8 @@ if(BUILD_TESTING)
   find_package(Python3 3.9 REQUIRED COMPONENTS Interpreter)
   add_test(NAME first_slice COMMAND Python3::Interpreter
     "${CMAKE_CURRENT_SOURCE_DIR}/tests/first_slice.py" $<TARGET_FILE:repomem> -v)
+  add_test(NAME content_checks COMMAND Python3::Interpreter
+    "${CMAKE_CURRENT_SOURCE_DIR}/tests/content_checks.py" $<TARGET_FILE:repomem> -v)
   add_test(NAME memory COMMAND Python3::Interpreter
     "${CMAKE_CURRENT_SOURCE_DIR}/tests/memory.py" $<TARGET_FILE:repomem> -v)
   add_test(NAME structure COMMAND Python3::Interpreter
@@ -104,7 +119,7 @@ if(BUILD_TESTING)
     --allow-missing-parser)
   add_test(NAME roadmap COMMAND Python3::Interpreter
     "${CMAKE_CURRENT_SOURCE_DIR}/tests/roadmap.py" $<TARGET_FILE:repomem> -v)
-  set_tests_properties(first_slice memory structure evaluation changes change_aware roadmap PROPERTIES TIMEOUT 60)
+  set_tests_properties(first_slice content_checks memory structure evaluation changes change_aware roadmap PROPERTIES TIMEOUT 60)
   find_program(NODE_EXECUTABLE node)
   if(NODE_EXECUTABLE)
     add_test(NAME node_client COMMAND "${NODE_EXECUTABLE}"
