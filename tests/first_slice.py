@@ -166,7 +166,7 @@ class Slice(unittest.TestCase):
             path.parent.mkdir(exist_ok=True)
             path.write_text("forbiddenMarker")
         (self.root / "opaque").write_bytes(b"forbiddenMarker\0")
-        (self.root / "unrelated.txt").write_text("-----BEGIN PRIVATE KEY-----\nforbiddenMarker")
+        (self.root / "unrelated.txt").write_text("-----" + "BEGIN " + "PRIVATE " + "KEY-----\nforbiddenMarker")
         sentinel = self.base / "sentinel"
         sentinel.write_text("forbiddenMarker")
         (self.root / "link").symlink_to(sentinel)
@@ -193,7 +193,7 @@ class Slice(unittest.TestCase):
     def test_secret_filter_indexes_marker_source_and_hides_credentials(self):
         marker = "PRIVATE" + " KEY-----"
         (self.root / "scanner.cpp").write_text('auto blocked = text.find("' + marker + '");\n')
-        pem = "-----BEGIN " + "PRIVATE KEY-----\n" + ("A" * 32) + "\n-----END " + "PRIVATE KEY-----\n"
+        pem = "-----" + "BEGIN " + "PRIVATE " + "KEY-----\n" + ("A" * 32) + "\n-----" + "END " + "PRIVATE " + "KEY-----\n"
         (self.root / "real.pem.txt").write_text(pem)
         aws = "AKIA" + "IOSFODNN7EXAMPLE"
         gh = "ghp_" + ("A" * 36)
@@ -220,6 +220,86 @@ class Slice(unittest.TestCase):
         self.assertEqual(self.query("FakePassword123")["evidence"], [])
         status = self.cli("status")
         self.assertGreaterEqual(status["excluded"], 7)
+
+    def test_private_key_markers_fail_closed(self):
+        begin = "-----" + "BEGIN "
+        key = "PRIVATE " + "KEY-----"
+        body = begin + "RSA " + key + "\\n" + ("B" * 24)
+        cases = {
+            "json_key.txt": '{"' + "sec" + 'ret": "' + begin + "OPENSSH " + key + '"}',
+            "quoted.env.txt": 'KEY="' + begin + key + '\\n' + ("C" * 16) + '"\n',
+            "bom.txt": "\ufeff" + begin + key + "\n",
+            "cr_only.txt": "header\r" + begin + "EC " + key + "\rtrailer",
+            "comment.txt": "# " + begin + key + "\n",
+            "diff.txt": "+" + begin + key + "\n",
+            "pgp.txt": "-----" + "BEGIN " + "PGP PRIVATE " + "KEY BLOCK-----\n",
+            "quoted_marker.txt": "see " + begin + key + " in the docs\n",
+        }
+        for name, text in cases.items():
+            (self.root / name).write_text(text)
+        (self.root / "safe_refs.py").write_text(
+            "password = os.environ['DB_PASSWORD']\n"
+            "token = lookup()\n"
+            "secret = '<placeholder>'\n"
+            "api_key = '${API_KEY}'\n"
+        )
+        status = self.cli("status")
+        self.assertGreaterEqual(status["excluded"], len(cases))
+        self.assertEqual(self.query("forbiddenMarker")["evidence"], [])
+        self.assertEqual(self.query("safe_refs")["evidence"][0]["path"], "safe_refs.py")
+        self.assertEqual(self.query("lookup")["evidence"][0]["path"], "safe_refs.py")
+
+    def test_credential_formats_and_false_positives(self):
+        hidden = {
+            "json_password.json": '{"' + "pass" + 'word": "' + "FakePassword123!" + '"}\n',
+            "compound.env": "DB_" + "PASSWORD" + "=" + "FakePassword123!" + "\n",
+            "yaml_secret.yaml": "JWT_" + "SECRET" + ": " + "FakePassword123!" + "\n",
+            "stripe.txt": "STRIPE_" + "API_KEY" + "=" + "FakePassword123!" + "\n",
+            "asia.txt": "ASIA" + "IOSFODNN7EXAMPLE\n",
+            "mongo.txt": "mongodb" + "+srv://user:" + "FakePass12345" + "@cluster/db\n",
+            "rediss.txt": "REDISS" + "://user:" + "FakePass12345" + "@localhost/0\n",
+            "amqps.txt": "amqps" + "://user:" + "FakePass12345" + "@localhost/vhost\n",
+            "https.txt": "HTTPS" + "://user:" + "FakePass12345" + "@example.invalid/path\n",
+        }
+        visible = {
+            "refs.py": "password = password\n" + "secret = config.secret\n",
+            "lookup.py": "api_key = os.getenv('STRIPE_API_KEY')\n",
+            "call.py": "token = load_token()\n",
+            "place.py": "password = '<changeme>'\n",
+        }
+        for name, text in {**hidden, **visible}.items():
+            (self.root / name).write_text(text)
+        status = self.cli("status")
+        self.assertGreaterEqual(status["excluded"], len(hidden))
+        self.assertEqual(self.query("FakePassword123")["evidence"], [])
+        self.assertEqual(self.query("FakePass12345")["evidence"], [])
+        self.assertEqual(self.query("ASIA" + "IOSFODNN7EXAMPLE")["evidence"], [])
+        self.assertEqual(self.query("config.secret")["evidence"][0]["path"], "refs.py")
+        self.assertEqual(self.query("os.getenv")["evidence"][0]["path"], "lookup.py")
+        self.assertEqual(self.query("load_token")["evidence"][0]["path"], "call.py")
+        self.assertEqual(self.query("changeme")["evidence"][0]["path"], "place.py")
+
+    def test_compact_around_fallback_keeps_match(self):
+        lines = []
+        for i in range(8):
+            lines.append("pad-" + ("x" * 180))
+            lines.append("aroundFallbackMarker")
+            lines.append("pad-" + ("y" * 180))
+        (self.root / "crowded.txt").write_text("\n".join(lines) + "\n")
+        packet = self.cli("context", "--compact", "--task", "aroundFallbackMarker",
+                          "--around", "4", "--budget-bytes", "4096")
+        self.assertTrue(packet["lines"])
+        self.assertTrue(any("aroundFallbackMarker" in row[2] for row in packet["lines"]))
+
+    def test_failed_model_load_retries_through_symlink(self):
+        target = self.base / "weights.gguf"
+        link = self.base / "cached.gguf"
+        target.write_bytes(b"not a model")
+        link.symlink_to(target)
+        self.assertEqual(self.query("stale", "--model", str(link))["reason"], "invalid_gguf")
+        target.write_bytes(struct.pack("<4sIQQ", b"GGUF", 3, 0, 0).ljust(32, b"\0"))
+        expected = "incompatible_model" if self.cli("status")["llama_cpp"] else "llama_backend_not_built"
+        self.assertEqual(self.query("stale", "--model", str(link))["reason"], expected)
 
     def test_exclusions_are_visible_without_disclosing_paths(self):
         (self.root / ".hidden-file").write_text("privateMarker")

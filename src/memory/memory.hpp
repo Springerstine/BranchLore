@@ -16,6 +16,18 @@ json::array snapshot_changes(Database&, const Inventory&);
 json::object explore_plan(const string& task);
 json::object explore_plan(const string& task, const json::object& packet);
 string render_report(const json::object& packet, const string& kind);
+struct Staleness {
+    bool lineage_changed = false;
+    bool anchors_changed = false;
+    bool stale() const { return lineage_changed || anchors_changed; }
+    const char* reason() const {
+        if (lineage_changed) return "branch or HEAD commit changed";
+        if (anchors_changed) return "rule or source anchor changed";
+        return "";
+    }
+};
+Staleness decision_staleness(const Inventory&, const string& lineage, const json::object& hashes,
+                             const json::object& proposal);
 void validate_guard(const json::object&, const Inventory&);
 bool contrast(Database&, const json::object&, const Inventory&, const json::object&, json::object&, json::object&);
 json::object continuation(Database&, const Project&, const json::object& args, json::object packet);

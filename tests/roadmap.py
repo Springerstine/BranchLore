@@ -164,6 +164,11 @@ class Roadmap(unittest.TestCase):
                             "--architecture", "on")
         self.assertIn("architecture", compact)
         self.assertLessEqual(len(json.dumps(compact).encode()), 8192)
+        raw = subprocess.check_output(self.cmd("context", "--task", "read_store", "--budget-bytes", "2048",
+                                               "--architecture", "on", "--json"))
+        floor = json.loads(raw)
+        self.assertIn("architecture", floor)
+        self.assertLessEqual(len(raw.rstrip(b"\n")), 2048)
         graph = self.base / "graph.html"
         review = self.base / "review.html"
         self.call("report", "--kind", "graph", "--output", str(graph), "--task", "read_store",

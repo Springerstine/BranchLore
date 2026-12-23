@@ -3,6 +3,7 @@
 #include <cmath>
 #include <fstream>
 #include <mutex>
+#include <sys/stat.h>
 #ifdef BRANCHLORE_LLAMA
 #include <gguf.h>
 #include <llama.h>
@@ -21,6 +22,22 @@ struct Backend {
     }
     ~Backend() { llama_backend_free(); }
 };
+
+Backend& backend() {
+    static Backend instance;
+    return instance;
+}
+
+struct Batch {
+    llama_batch batch;
+    explicit Batch(int tokens) : batch(llama_batch_init(tokens, 0, 1)) {
+        if (!batch.token || !batch.pos || !batch.n_seq_id || !batch.seq_id || !batch.logits)
+            throw ModelError("model_batch_failed");
+    }
+    ~Batch() { llama_batch_free(batch); }
+    Batch(const Batch&) = delete;
+    Batch& operator=(const Batch&) = delete;
+};
 }
 
 struct Embeddings::Model {
@@ -32,28 +49,72 @@ struct Embeddings::Model {
 struct Embeddings::Model {};
 #endif
 
+struct ModelIdentity {
+    dev_t device = 0;
+    ino_t inode = 0;
+    off_t size = 0;
+    timespec mtime{};
+    timespec ctime{};
+    bool valid = false;
+};
+
+bool same_identity(const ModelIdentity& a, const ModelIdentity& b) {
+    return a.valid && b.valid && a.device == b.device && a.inode == b.inode && a.size == b.size &&
+           a.mtime.tv_sec == b.mtime.tv_sec && a.mtime.tv_nsec == b.mtime.tv_nsec &&
+           a.ctime.tv_sec == b.ctime.tv_sec && a.ctime.tv_nsec == b.ctime.tv_nsec;
+}
+
+ModelIdentity identity_of(const fs::path& path) {
+    ModelIdentity id;
+    std::error_code ec;
+    auto resolved = fs::canonical(path, ec);
+    if (ec) return id;
+    struct stat st{};
+    if (stat(resolved.c_str(), &st) || !S_ISREG(st.st_mode)) return id;
+    id.device = st.st_dev;
+    id.inode = st.st_ino;
+    id.size = st.st_size;
+    id.mtime = st.st_mtim;
+    id.ctime = st.st_ctim;
+    id.valid = true;
+    return id;
+}
+
 Embeddings::~Embeddings() = default;
 Embeddings::Embeddings(Embeddings&&) noexcept = default;
 Embeddings& Embeddings::operator=(Embeddings&&) noexcept = default;
 
 Embeddings& Embeddings::shared(const fs::path& path) {
+#ifdef BRANCHLORE_LLAMA
+    backend();
+#endif
     static std::mutex mutex;
     static std::unique_ptr<Embeddings> cached;
     static fs::path cached_path;
-    static std::uintmax_t cached_size = 0;
-    static fs::file_time_type cached_mtime{};
+    static ModelIdentity cached_id;
     static Embeddings unconfigured{fs::path{}};
+    thread_local std::unique_ptr<Embeddings> failed;
     std::lock_guard lock(mutex);
     if (path.empty()) return unconfigured;
-    std::error_code ec;
-    auto size = fs::is_regular_file(path, ec) ? fs::file_size(path, ec) : 0;
-    auto mtime = ec ? fs::file_time_type{} : fs::last_write_time(path, ec);
-    if (!cached || cached_path != path || cached_size != size || cached_mtime != mtime || ec) {
-        cached = std::make_unique<Embeddings>(path);
-        cached_path = path;
-        cached_size = size;
-        cached_mtime = mtime;
+    auto id = identity_of(path);
+    if (cached && cached_path == path && same_identity(cached_id, id)) return *cached;
+    auto loaded = std::make_unique<Embeddings>(path);
+    auto after = identity_of(path);
+    if (!id.valid || !same_identity(id, after) || loaded->key.empty()) {
+        if (id.valid && !same_identity(id, after)) {
+            loaded->model.reset();
+            loaded->key.clear();
+            loaded->reason = "model_changed";
+        }
+        cached.reset();
+        cached_path.clear();
+        cached_id = {};
+        failed = std::move(loaded);
+        return *failed;
     }
+    cached = std::move(loaded);
+    cached_path = path;
+    cached_id = after;
     return *cached;
 }
 
@@ -96,7 +157,7 @@ Embeddings::Embeddings(const fs::path& path) {
         return;
     }
     info.reset();
-    static Backend backend;
+    backend();
     auto candidate = std::make_unique<Model>();
     auto params = llama_model_default_params();
     params.n_gpu_layers = BRANCHLORE_GPU_LAYERS;
@@ -178,7 +239,8 @@ std::vector<std::vector<float>> Embeddings::encode_many(const std::vector<string
             ++index;
         }
         llama_memory_clear(llama_get_memory(ctx), true);
-        llama_batch batch = llama_batch_init(tokens_used, 0, 1);
+        Batch owned(tokens_used);
+        auto& batch = owned.batch;
         int cursor = 0;
         for (size_t seq = 0; seq < tokenized.size(); ++seq) {
             for (size_t i = 0; i < tokenized[seq].size(); ++i) {
@@ -191,14 +253,10 @@ std::vector<std::vector<float>> Embeddings::encode_many(const std::vector<string
             }
         }
         batch.n_tokens = cursor;
-        if (llama_decode(ctx, batch) != 0) {
-            llama_batch_free(batch);
-            throw ModelError("model_decode_failed");
-        }
+        if (llama_decode(ctx, batch) != 0) throw ModelError("model_decode_failed");
         for (size_t seq = 0; seq < tokenized.size(); ++seq)
             out.push_back(normalize(llama_get_embeddings_seq(ctx, static_cast<llama_seq_id>(seq)),
                                     model->dimensions));
-        llama_batch_free(batch);
     }
     return out;
 #else

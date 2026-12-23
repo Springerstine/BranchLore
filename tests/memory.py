@@ -121,9 +121,55 @@ class Memory(unittest.TestCase):
         self.assertFalse(packet["decisions"])
         self.assertTrue(any("commit" in item or "HEAD" in item or "branch" in item
                             for item in packet["unknowns"]))
-        self.assertEqual(self.call("inspect", "--id", pending["id"])["status"], "needs_review")
+        inspected = self.call("inspect", "--id", pending["id"])
+        self.assertEqual(inspected["status"], "needs_review")
+        self.assertEqual(inspected["stored_status"], "approved")
+        self.assertIn("commit", inspected["withheld_reason"])
         self.assertGreaterEqual(self.call("status")["withheld_decisions"], 1)
         self.call("review", "--id", pending["id"], "--action", "approve", error="invalid_transition")
+        git("reset", "--hard", "HEAD~1")
+        restored = self.call("inspect", "--id", pending["id"])
+        self.assertEqual(restored["status"], "approved")
+        self.assertEqual(restored["stored_status"], "approved")
+        self.assertNotIn("withheld_reason", restored)
+        self.assertTrue(self.context()["decisions"])
+        self.assertEqual(self.context()["decisions"][0]["id"], pending["id"])
+
+    def test_guard_ledger_change_agrees_across_surfaces(self):
+        rule = self.guarded()
+        revision = self.approve(rule)
+        (self.root / "ledger.txt").write_text("alpha\ngamma\n")
+        inspected = self.call("inspect", "--id", revision)
+        status = self.call("status")
+        changed = self.context("--changes", "on")
+        reported = next(item for item in changed["changes"]["decisions"] if item["id"] == revision)
+        stale = inspected["status"] == "needs_review"
+        self.assertEqual(stale, status["withheld_decisions"] > 0)
+        self.assertEqual(reported["status"], inspected["status"])
+        self.assertEqual(inspected["stored_status"], "approved")
+
+    def test_lineage_warning_only_for_relevant_task(self):
+        revision = self.approve()
+        env_git = ["git", "-c", "user.name=Fixture", "-c", "user.email=test@example.invalid",
+                   "-c", "core.hooksPath=/dev/null"]
+        env = {"PATH": os.environ["PATH"], "HOME": str(self.base),
+               "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull}
+        subprocess.check_output(env_git + ["init", "-q", "-b", "main"], cwd=self.root, env=env)
+        subprocess.check_output(env_git + ["add", "."], cwd=self.root, env=env)
+        subprocess.check_output(env_git + ["commit", "-qm", "base"], cwd=self.root, env=env)
+        pending = self.submit("propose", dict(self.note, lesson="Stay current"))
+        self.human("review", "--id", pending["id"], "--action", "approve")
+        (self.root / "unrelated.txt").write_text("unrelated\n")
+        subprocess.check_output(env_git + ["add", "unrelated.txt"], cwd=self.root, env=env)
+        subprocess.check_output(env_git + ["commit", "-qm", "next"], cwd=self.root, env=env)
+        unrelated = self.context(task="unrelated")
+        self.assertFalse(unrelated["decisions"])
+        self.assertFalse(any("HEAD" in item or "branch" in item for item in unrelated["unknowns"]))
+        relevant = self.context(task="registry")
+        self.assertTrue(any("HEAD" in item or "branch" in item for item in relevant["unknowns"]))
+        self.assertGreaterEqual(self.call("status")["withheld_decisions"], 1)
+        self.assertEqual(self.call("inspect", "--id", pending["id"])["status"], "needs_review")
+        self.assertTrue(revision)
 
     def test_supersession(self):
         original = self.approve()

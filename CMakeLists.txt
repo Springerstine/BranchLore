@@ -31,23 +31,61 @@ endif()
 if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
   target_compile_options(repomem PRIVATE -Wall -Wextra -Wpedantic)
 endif()
-# Make the Linux/macOS binary runnable without a manual LD_LIBRARY_PATH.
-set(_repomem_rpath "")
+# Build-tree binaries may use absolute library directories. Installed binaries
+# may use only $ORIGIN-relative entries. Empty or relative build entries are rejected.
+set(_repomem_build_rpath "")
 foreach(_prefix IN LISTS CMAKE_PREFIX_PATH)
   if(EXISTS "${_prefix}/lib")
-    list(APPEND _repomem_rpath "${_prefix}/lib")
+    list(APPEND _repomem_build_rpath "${_prefix}/lib")
   endif()
 endforeach()
 if(DEFINED TREE_SITTER_LIBRARY_DIRS)
-  list(APPEND _repomem_rpath ${TREE_SITTER_LIBRARY_DIRS})
+  list(APPEND _repomem_build_rpath ${TREE_SITTER_LIBRARY_DIRS})
 endif()
-if(_repomem_rpath)
-  list(REMOVE_DUPLICATES _repomem_rpath)
+set(_repomem_checked "")
+foreach(_entry IN LISTS _repomem_build_rpath)
+  if(_entry STREQUAL "")
+    continue()
+  endif()
+  if(NOT IS_ABSOLUTE "${_entry}")
+    message(FATAL_ERROR "BUILD_RPATH entry must be a non-empty absolute path: '${_entry}'")
+  endif()
+  list(APPEND _repomem_checked "${_entry}")
+endforeach()
+# CMake list expansion can leave a trailing separator; reject that empty entry.
+string(REPLACE ";" ":" _repomem_build_rpath_text "${_repomem_checked}")
+if(_repomem_build_rpath_text MATCHES "(^|:)$" OR _repomem_build_rpath_text MATCHES "::")
+  message(FATAL_ERROR "BUILD_RPATH contains an empty entry: '${_repomem_build_rpath_text}'")
+endif()
+if(APPLE)
+  set(_repomem_install_rpath "@loader_path:@loader_path/../lib")
+else()
+  # Keep the dollar escaped so CMake does not treat ORIGIN as a variable.
+  set(_repomem_install_rpath "\$ORIGIN:\$ORIGIN/../lib")
+endif()
+if(_repomem_install_rpath STREQUAL "" OR _repomem_install_rpath MATCHES "(^|:)$" OR _repomem_install_rpath MATCHES "::")
+  message(FATAL_ERROR "INSTALL_RPATH contains an empty entry")
+endif()
+if(_repomem_checked)
+  list(REMOVE_DUPLICATES _repomem_checked)
+  string(REPLACE ";" ":" _repomem_build_rpath_text "${_repomem_checked}")
+  # CMake appends a trailing colon to BUILD_RPATH, which is an empty entry.
+  # Link the build-tree path explicitly and keep install RPATH on the target.
   set_target_properties(repomem PROPERTIES
-    BUILD_RPATH "${_repomem_rpath}"
-    INSTALL_RPATH "${_repomem_rpath}"
-    BUILD_RPATH_USE_ORIGIN TRUE)
+    SKIP_BUILD_RPATH TRUE
+    INSTALL_RPATH ""
+    BUILD_WITH_INSTALL_RPATH FALSE
+    INSTALL_RPATH_USE_LINK_PATH FALSE
+    BUILD_RPATH_USE_ORIGIN FALSE)
+  target_link_options(repomem PRIVATE "-Wl,-rpath,${_repomem_build_rpath_text}")
 endif()
+include(GNUInstallDirs)
+install(TARGETS repomem RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+install(CODE "
+  file(RPATH_SET
+    FILE \"\$ENV{DESTDIR}\${CMAKE_INSTALL_PREFIX}/${CMAKE_INSTALL_BINDIR}/repomem\"
+    NEW_RPATH \"${_repomem_install_rpath}\")
+")
 
 include(CTest)
 if(BUILD_TESTING)

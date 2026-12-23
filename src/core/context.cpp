@@ -360,18 +360,11 @@ json::object answer(Database& db, const Project& project, const Request& req, co
             Statement rows(db, "SELECT status,lineage,fingerprints,proposal FROM decisions "
                                "WHERE status IN ('approved','needs_review')");
             while (rows.row()) {
-                bool stale = rows.text(0) == "needs_review" || rows.text(1) != inv.lineage;
                 auto hashes = object_from(rows.text(2));
                 auto proposal = object_from(rows.text(3));
-                for (const auto& entry : hashes) {
-                    auto file = inv.files.find(string(entry.key()));
-                    if (proposal.contains("guard") &&
-                        string(entry.key()) == field(proposal.at("guard").as_object(), "ledger") &&
-                        file != inv.files.end()) continue;
-                    if (file == inv.files.end() || digest(file->second) != string(entry.value().as_string()))
-                        stale = true;
-                }
-                if (stale) ++withheld;
+                if (rows.text(0) == "needs_review" ||
+                    decision_staleness(inv, rows.text(1), hashes, proposal).stale())
+                    ++withheld;
             }
         }
         packet["withheld_decisions"] = withheld;
