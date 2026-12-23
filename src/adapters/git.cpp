@@ -2,6 +2,8 @@
 
 #include <git2/index.h>
 #include <git2/sys/repository.h>
+#include <sys/stat.h>
+#include <cerrno>
 #include <memory>
 #include <set>
 #include <sstream>
@@ -47,15 +49,27 @@ string git_identity(const fs::path& root, string& lineage, string& revision) {
     // Hash staged paths, modes and blob ids. Raw index bytes also store stat
     // cache fields, so `git status` can rewrite the file without any tracked
     // content change and previously made a long index run fail snapshot_changed.
-    string staged = "index-v2:";
+    string staged = "index-v3:";
     auto index_path = root / ".git/index";
-    git_index* raw = nullptr;
-    if (git_index_open(&raw, index_path.c_str()) == 0) {
+    struct stat st{};
+    if (lstat(index_path.c_str(), &st)) {
+        if (errno != ENOENT) throw Error("invalid_git_index");
+    } else {
+        // Reject redirected, shared, non-regular or oversized indexes before
+        // libgit2 follows the path. Dangling symlinks must fail closed too.
+        if (!S_ISREG(st.st_mode) || st.st_nlink != 1 || st.st_size < 0 ||
+            static_cast<unsigned long long>(st.st_size) > (64ull << 20))
+            throw Error("invalid_git_index");
+        git_index* raw = nullptr;
+        if (git_index_open(&raw, index_path.c_str()) != 0) throw Error("invalid_git_index");
         std::unique_ptr<git_index, decltype(&git_index_free)> index(raw, git_index_free);
         for (size_t i = 0, n = git_index_entrycount(index.get()); i < n; ++i) {
             const auto* entry = git_index_get_byindex(index.get(), i);
             if (!entry || !entry->path) throw Error("invalid_git_index");
-            staged += entry->path;
+            string path = entry->path;
+            staged += std::to_string(path.size());
+            staged += ':';
+            staged += path;
             staged += ':';
             staged += std::to_string(GIT_INDEX_ENTRY_STAGE(entry));
             staged += ':';
@@ -64,8 +78,6 @@ string git_identity(const fs::path& root, string& lineage, string& revision) {
             staged += git_oid_tostr_s(&entry->id);
             staged += ';';
         }
-    } else if (fs::exists(index_path)) {
-        throw Error("invalid_git_index");
     }
     return digest(lineage + ":" + digest(staged));
 }

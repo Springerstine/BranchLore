@@ -347,8 +347,10 @@ describes the last publication, not elapsed work on this request. The index
 and durable tables share one versioned SQLite database: do not delete it to
 rebuild. Only a `.git` directory directly under the root counts. HEAD, loose
 or packed refs are read directly. Snapshot identity hashes staged index
-entries (path, stage, mode and blob id) rather than raw index bytes, so a
-`git status` stat-cache refresh does not look like a content change. libgit2
+entries (length-prefixed path, stage, mode and blob id) rather than raw
+index bytes, so a `git status` stat-cache refresh does not look like a
+content change. `.git/index` must be a regular file with one link and at
+most 64 MiB; a symlink, hardlink or oversized index is refused. libgit2
 evaluates ignore rules without opening project config. Linked worktrees are
 rejected, not followed.
 Hidden, ignored, vendor, generated, binary, linked and common secret-bearing
@@ -360,9 +362,11 @@ key, a JWT, a URL with an embedded password (`http`, `https`, `mongodb+srv`,
 `rediss`, `amqps` and the earlier database schemes, including uppercase), or
 a password, secret, token or API-key assignment of at least eight characters.
 JSON keys, compound names such as `DB_PASSWORD`, and unquoted `.env` or YAML
-values are included. Alphanumeric assigned secrets stay excluded even when
-they contain only letters or digits. Variable references, environment
-lookups, member access, function calls and placeholders stay indexed. A user file that quotes a full private-key
+values are included. Quoted assigned values are treated as secrets unless
+they are known placeholders or a strict `${VAR}` / `$VAR` template. Unquoted
+variable references, environment lookups, member access, function calls and
+placeholders stay indexed when they are real references rather than literals
+with punctuation or digit runs. A user file that quotes a full private-key
 marker is excluded, including when the marker sits in JSON, a comment, a diff
 line, or a CR-only file. BranchLore's own sources split those marker literals
 so they stay indexed. This is still not a general secret detector: split,
@@ -549,7 +553,12 @@ to include the real-model case (paraphrase ranking and stored L2 norms).
 Without usable weights, `mode=lexical_only` includes a reason and remediation.
 With weights, file BM25 and exhaustive normalized line-vector cosine ranks
 are fused with reciprocal rank (k=60). Document vectors include the relative
-path and the source line. The model digest, query instruction, tokenization,
+path and the source line. Dense and hybrid ranking drop dense-only files
+whose best line cosine is below the calibrated 0.42 floor, so an
+unanswerable query can return empty evidence. Lexical hits always survive
+that floor. Hybrid packing uses two passes: first one strong line from each
+ranked file, then remaining matches from those files as the byte budget
+allows. The model digest, query instruction, tokenization,
 dimensions, pooling and path-line policy identify compatible vectors. The
 MCP server loads and hashes a model once per process and reloads only when
 the resolved file's device, inode, size, mtime or ctime changes. A symlinked

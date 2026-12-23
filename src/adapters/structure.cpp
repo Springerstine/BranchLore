@@ -764,7 +764,22 @@ json::object structure(const Inventory& inv, const Index& index, string_view vie
         mentions(graph, index, seeds, symbols);
     }
 
-    struct Ranked { int priority; const Fact* fact; };
+    std::map<string, int> file_rank;
+    for (size_t i = 0; i < index.lexical.size(); ++i)
+        file_rank.emplace(index.lexical[i], static_cast<int>(i));
+    auto rank_of = [&](const string& path) {
+        auto it = file_rank.find(path);
+        return it == file_rank.end() ? static_cast<int>(index.lexical.size()) : it->second;
+    };
+    auto relevance = [&](const Fact& f) {
+        int rank = rank_of(f.source->path);
+        if (f.target) rank = std::min(rank, rank_of(f.target->path));
+        if (seeds.contains(f.source->path) || (f.target && seeds.contains(f.target->path)))
+            rank = std::min(rank, -1);
+        return rank;
+    };
+
+    struct Ranked { int priority; int relevance; const Fact* fact; };
     std::vector<Ranked> ranked;
     for (const auto& f : graph.facts) {
         bool source = seeds.contains(f.source->path);
@@ -777,10 +792,11 @@ json::object structure(const Inventory& inv, const Index& index, string_view vie
         if (!overview && !source && !target && !named && !symbols.contains(f.symbol)) continue;
         int priority = f.basis == "textual" ? 5 : named && declaration ? 0 :
                        target || f.basis == "resolved" ? 1 : declaration && source ? 2 : 3;
-        ranked.push_back({priority, &f});
+        ranked.push_back({priority, relevance(f), &f});
     }
     std::sort(ranked.begin(), ranked.end(), [](auto a, auto b) {
         if (a.priority != b.priority) return a.priority < b.priority;
+        if (a.relevance != b.relevance) return a.relevance < b.relevance;
         if (a.fact->source->path != b.fact->source->path) return a.fact->source->path < b.fact->source->path;
         if (a.fact->source->line != b.fact->source->line) return a.fact->source->line < b.fact->source->line;
         if (a.fact->kind != b.fact->kind) return a.fact->kind < b.fact->kind;
@@ -790,7 +806,9 @@ json::object structure(const Inventory& inv, const Index& index, string_view vie
         if (at != bt) return at < bt;
         auto al = a.fact->target ? a.fact->target->line : 0;
         auto bl = b.fact->target ? b.fact->target->line : 0;
-        return al < bl;
+        if (al != bl) return al < bl;
+        if (a.fact->basis != b.fact->basis) return a.fact->basis < b.fact->basis;
+        return a.fact->status < b.fact->status;
     });
 
     Lines result;
