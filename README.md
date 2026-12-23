@@ -203,9 +203,10 @@ fit, reduce the radius or use a larger CLI budget.
 This profile does not return snapshot IDs, handles, reviewed guidance,
 check reports or structural views. Use normal `context` for those, or for
 anchors, retrieval options and experiments. Source filtering is unchanged.
-Line ranking prefers query-matching symbols and definitions over file
-headers. `--budget-bytes` is a hard ceiling on the serialized packet plus
-the trailing newline written by the CLI and MCP server.
+Line ranking prefers query-matching symbols and definitions over comments,
+imports and file headers. `--budget-bytes` is a hard ceiling on the
+serialized packet plus the trailing newline written by the CLI and MCP
+server.
 
 ### Grouped results and focused reads
 
@@ -379,11 +380,15 @@ so they stay indexed. This is still not a general secret detector: split,
 encoded, custom, or short credentials can be missed.
 Files over 4 MiB and lines over 4,096 bytes reduce reported coverage.
 
-Compact lexical search loads indexed lines only for candidate files and
-one-hop links. Before committing, BranchLore walks the project again and
-compares eligible files byte for byte with the first scan. Unchanged bytes
-need no second hash or content classification. File size and timestamps
-alone never establish freshness.
+Compact lexical search loads indexed lines only for the leading candidate
+files and one-hop links. Other matched files contribute one cited line.
+Before committing, BranchLore walks the project again. A file whose device,
+inode, size, mtime and ctime still match the first scan, and whose mtime is
+strictly older than that scan, is treated as unchanged. Any mismatch, or an
+mtime that is not strictly older than the scan, re-reads the file and
+compares the bytes. The same rule applies to `.git/index`, which is still
+opened with `O_NOFOLLOW` and checked as a regular single-link file no larger
+than 64 MiB.
 
 `coverage.complete` describes **eligible** input, not the entire checkout.
 When entries are excluded, normal `context` and `expand` include `coverage.excluded`
@@ -562,9 +567,8 @@ are fused with reciprocal rank (k=60). Document vectors include the relative
 path and the source line. Dense and hybrid ranking drop dense-only files
 whose best line cosine is below the calibrated 0.42 floor, so an
 unanswerable query can return empty evidence. Lexical hits always survive
-that floor. Hybrid packing uses two passes: first one strong line from each
-ranked file, then remaining matches from those files as the byte budget
-allows. The model digest, query instruction, tokenization,
+that floor. Hybrid packing cites one matching line from each ranked file, then spends
+leftover budget on additional matching lines from the highest-ranked files. The model digest, query instruction, tokenization,
 dimensions, pooling and path-line policy identify compatible vectors. The
 MCP server loads and hashes a model once per process and reloads only when
 the resolved file's device, inode, size, mtime or ctime changes. A symlinked

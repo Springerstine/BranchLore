@@ -256,6 +256,11 @@ int line_score_tokens(string_view line, const std::vector<string>& tokens, const
     string trimmed(line);
     while (!trimmed.empty() && (trimmed.front() == ' ' || trimmed.front() == '\t')) trimmed.erase(trimmed.begin());
     if (defines_term(trimmed, tokens, terms) && hits) score += 48;
+    if (trimmed.starts_with("//") || trimmed.starts_with("#") || trimmed.starts_with("/*") ||
+        trimmed.starts_with("*") || trimmed.starts_with("\"\"\"") || trimmed.starts_with("'''"))
+        score -= 36;
+    if (trimmed.starts_with("#include") || trimmed.starts_with("import ") || trimmed.starts_with("from "))
+        score -= 12;
     return score;
 }
 
@@ -323,7 +328,42 @@ std::vector<const Span*> select(Index& index, const Request& req, const Inventor
         for (auto it = inv.files.lower_bound(req.prefix);
              it != inv.files.end() && it->first.starts_with(req.prefix); ++it)
             if (named(it->first)) files.try_emplace(it->first);
-        for (auto& [path, file] : files) load(path, file);
+        size_t loaded = 0;
+        for (const auto& path : index.lexical) {
+            if (!files.contains(path)) continue;
+            if (loaded++ >= 8 && !named(path)) continue;
+            load(path, files[path]);
+        }
+        for (auto& [path, file] : files) {
+            if (!file.lines.empty() || !inv.files.contains(path)) continue;
+            // Keep a citation for lower-ranked files without loading every span.
+            std::istringstream input(inv.files.at(path));
+            string line;
+            int number = 0, chosen = 0;
+            string chosen_text;
+            while (std::getline(input, line)) {
+                ++number;
+                if (line.ends_with('\r')) line.pop_back();
+                auto folded = lower(line);
+                if (!std::ranges::any_of(ranked_terms, [&](const string& term) {
+                        return folded.find(term) != string::npos;
+                    }))
+                    continue;
+                if (!chosen || (line.size() <= 96 && chosen_text.size() > 96) ||
+                    (line.size() <= 96 && chosen_text.size() <= 96 && line.size() < chosen_text.size())) {
+                    chosen = number;
+                    chosen_text = line;
+                }
+                if (chosen_text.size() <= 96 && line.size() > 96) break;
+            }
+            if (!chosen) continue;
+            Statement one(*deferred, "SELECT body,line,handle FROM spans WHERE path=? AND line=?");
+            one.bind(1, path);
+            one.bind(2, chosen);
+            if (!one.row()) continue;
+            auto& span = index.spans.emplace_back(Span{path, one.text(0), one.text(2), one.number(1), {}});
+            file.lines.push_back(&span);
+        }
     }
     std::vector<string> order;
     for (const auto& [path, file] : files) if (!file.lines.empty()) order.push_back(path);
@@ -362,7 +402,13 @@ std::vector<const Span*> select(Index& index, const Request& req, const Inventor
     std::vector<const Span*> extra;
     std::map<string, int> df;
     int corpus_lines = 0;
+    auto detailed_file = [&](const string& path) {
+        auto rank_it = std::ranges::find(index.lexical, path);
+        return rank_it == index.lexical.end() ||
+               static_cast<size_t>(rank_it - index.lexical.begin()) < 8;
+    };
     for (const auto& [path, file] : files) {
+        if (!detailed_file(path)) continue;
         corpus_lines += static_cast<int>(file.lines.size());
         for (const auto* span : file.lines) {
             auto line = lower(span->text);
@@ -401,6 +447,7 @@ std::vector<const Span*> select(Index& index, const Request& req, const Inventor
             continue;
         }
         std::vector<const Span*> matches;
+        bool detailed = detailed_file(path);
         for (const auto* span : file.lines) {
             if (span == file.best) {
                 matches.push_back(span);
@@ -412,17 +459,19 @@ std::vector<const Span*> select(Index& index, const Request& req, const Inventor
                 maybe = std::ranges::any_of(ranked_terms, [&](const string& t) {
                     return line.find(t) != string::npos;
                 });
-            if (maybe && score_of(span) > 0) matches.push_back(span);
+            if (!maybe) continue;
+            if (!detailed || score_of(span) > 0) matches.push_back(span);
         }
         if (matches.empty()) matches.push_back(file.lines.front());
-        std::ranges::sort(matches, better);
+        if (detailed) std::ranges::sort(matches, better);
         if (retrieval == "hybrid") {
             // Keep one strong line per file first so a long matching document cannot
             // fill the byte budget before later files are cited. Remaining matches
             // follow, which preserves identifier precision when the budget allows.
-            auto* best = best_match(file, matches);
+            auto* best = detailed ? best_match(file, matches) : matches.front();
             const Span* defined = nullptr;
             for (const auto* span : matches) {
+                if (!detailed) break;
                 auto trimmed = lower(span->text);
                 while (!trimmed.empty() && (trimmed.front() == ' ' || trimmed.front() == '\t'))
                     trimmed.erase(trimmed.begin());
@@ -439,15 +488,59 @@ std::vector<const Span*> select(Index& index, const Request& req, const Inventor
                 if (!defined || better(span, defined)) defined = span;
             }
             if (defined) best = defined;
+            // A long best line crowds later files out of a 4 KiB packet. For the
+            // breadth citation, keep a shorter matching line when the best line is long.
+            if (best->text.size() > 96) {
+                const Span* shorter = nullptr;
+                for (const auto* span : matches) {
+                    if (span->text.size() > 96) continue;
+                    if (!shorter || span->text.size() < shorter->text.size() ||
+                        (span->text.size() == shorter->text.size() && span->line < shorter->line))
+                        shorter = span;
+                }
+                if (shorter) best = shorter;
+            }
             selected.push_back(best);
-            for (auto* span : matches)
-                if (span != best) extra.push_back(span);
+            if (detailed) {
+                for (auto* span : matches)
+                    if (span != best) extra.push_back(span);
+            }
             continue;
         }
         selected.insert(selected.end(), matches.begin(), matches.end());
     }
     std::ranges::stable_sort(extra, better);
-    selected.insert(selected.end(), extra.begin(), extra.end());
+    if (retrieval == "hybrid") {
+        // Breadth first for the leading files, then deeper citations on the
+        // highest-ranked files, then the remaining file citations.
+        constexpr size_t depth_files = 3;
+        std::vector<const Span*> ordered;
+        std::set<const Span*> placed;
+        auto take_best = [&](size_t begin, size_t end) {
+            for (size_t i = begin; i < end && i < order.size(); ++i) {
+                for (auto* span : selected) {
+                    if (span->path == order[i] && placed.insert(span).second) {
+                        ordered.push_back(span);
+                        break;
+                    }
+                }
+            }
+        };
+        take_best(0, order.size());
+        for (size_t i = 0; i < depth_files && i < order.size(); ++i) {
+            size_t added = 0;
+            for (auto* span : extra) {
+                if (span->path != order[i] || !placed.insert(span).second) continue;
+                ordered.push_back(span);
+                if (++added == 6) break;
+            }
+        }
+        for (auto* span : extra)
+            if (placed.insert(span).second) ordered.push_back(span);
+        selected.swap(ordered);
+    } else {
+        selected.insert(selected.end(), extra.begin(), extra.end());
+    }
     if (retrieval != "hybrid") return selected;
     // Follow only literal, project-relative filename mentions, one hop.
     constexpr int linked_lines = 8;
@@ -479,47 +572,70 @@ std::vector<const Span*> select(Index& index, const Request& req, const Inventor
 void pack(json::object& packet, json::array& evidence, json::value& omitted,
           const std::vector<const Span*>& spans, size_t limit, auto make_item, bool grouped = false) {
     // CLI and MCP append a trailing newline, so the serialized packet must leave one byte.
-    auto wire = [&]() { return json::serialize(packet).size() + 1; };
-    size_t fitted = 0, remaining = spans.size(), accepted = spans.size();
+    size_t bytes = json::serialize(packet).size() + 1;
+    auto digits = [](size_t n) {
+        size_t d = 1;
+        while (n >= 10) { n /= 10; ++d; }
+        return d;
+    };
+    size_t fitted = 0, remaining = spans.size(), skipped = 0;
+    json::value rejected;
     omitted = remaining;
     for (auto* s : spans) {
         auto item = make_item(*s);
+        size_t before = remaining;
         --remaining;
-        if (!item.empty()) evidence.emplace_back(std::move(item));
+        size_t add = 0;
+        if (!item.empty()) {
+            add = json::serialize(item).size() + (evidence.empty() ? 0 : 1);
+            evidence.emplace_back(std::move(item));
+        }
         omitted = remaining;
-        if (wire() <= limit) {
+        if (digits(remaining) < digits(before)) --bytes;
+        if (bytes + add <= limit || json::serialize(packet).size() + 1 <= limit) {
+            bytes = json::serialize(packet).size() + 1;
             fitted = evidence.size();
-            accepted = remaining;
             continue;
         }
-        if (grouped && !remaining) {
-            json::object trial = packet;
-            trial.erase("omitted");
-            if (json::serialize(trial).size() + 1 <= limit) {
-                fitted = evidence.size();
-                accepted = 0;
-                break;
-            }
+        if (evidence.size() > fitted) {
+            rejected = evidence.back();
+            evidence.resize(fitted);
         }
-        evidence.resize(fitted);
-        omitted = accepted;
-        break;
+        ++skipped;
+        omitted = skipped;
+        bytes = json::serialize(packet).size() + 1;
     }
     evidence.resize(fitted);
-    omitted = accepted;
-    // A complete grouped result can fit even when the same rows plus an omission count cannot.
-    if (grouped && !accepted) {
-        packet.erase("omitted");
-        if (wire() > limit) {
-            packet["omitted"] = 0;
-            size_t dropped = 0;
-            while (wire() > limit && !evidence.empty()) {
-                evidence.resize(evidence.size() - 1);
-                packet["omitted"] = ++dropped;
-            }
+    omitted = skipped;
+    if (grouped && !rejected.is_null()) {
+        evidence.push_back(rejected);
+        json::object trial = packet;
+        trial.erase("omitted");
+        if (json::serialize(trial).size() + 1 <= limit && skipped == 1) {
+            fitted = evidence.size();
+            skipped = 0;
+        } else {
+            evidence.resize(fitted);
         }
     }
-    if ((!spans.empty() && evidence.empty()) || wire() > limit)
+    if (grouped && skipped == 0) packet.erase("omitted");
+    if (json::serialize(packet).size() + 1 > limit) {
+        auto bump = [&](size_t dropped) {
+            if (!packet.contains("omitted")) packet["omitted"] = static_cast<int64_t>(dropped);
+            else if (packet.at("omitted").is_object()) packet.at("omitted").as_object()["spans"] = dropped;
+            else packet["omitted"] = static_cast<int64_t>(dropped);
+        };
+        size_t dropped = skipped;
+        if (packet.contains("omitted") && packet.at("omitted").is_object())
+            dropped = packet.at("omitted").as_object().at("spans").to_number<int64_t>();
+        else if (packet.contains("omitted") && packet.at("omitted").is_number())
+            dropped = packet.at("omitted").to_number<int64_t>();
+        while (json::serialize(packet).size() + 1 > limit && !evidence.empty()) {
+            evidence.resize(evidence.size() - 1);
+            bump(++dropped);
+        }
+    }
+    if ((!spans.empty() && evidence.empty()) || json::serialize(packet).size() + 1 > limit)
         throw Error("budget_too_small");
 }
 
@@ -591,7 +707,7 @@ json::object answer(Database& db, const Project& project, const Request& req, co
     auto query = req.task.empty() ? std::vector<float>{} : model.encode(req.task, true);
     // Compact queries already deferred span loads. Keep the same rule so contrast,
     // change reports and other non-compact views still see the full span table.
-    const bool defer_spans = project.compact && query.empty();
+    const bool defer_spans = project.compact && query.empty() && req.handles.empty();
     auto index = refresh(db, inv, model, req.match, req.prefix, defer_spans);
     json::object packet{
         {"schema_version", 1}, {"snapshot", inv.snapshot},
@@ -744,11 +860,27 @@ json::object run(const Project& project, string_view op, const json::object& arg
     auto t0 = clock::now();
     Database db(project.database);
     auto t_db = clock::now();
-    auto inv = scan(project.root);
+    auto cache = load_stat_cache(db);
+    auto inv = scan(project.root, cache.indexed_at_sec ? &cache : nullptr);
+    for (const auto& path : inv.deferred) {
+        Statement body(db, "SELECT body FROM docs WHERE path=?");
+        body.bind(1, path);
+            if (body.row() && digest(body.text(0)) == inv.stats.at(path).sha256) inv.files[path] = body.text(0);
+            else if (body.row() && inv.stats.at(path).sha256.empty()) inv.files[path] = body.text(0);
+        else {
+            auto text = read_local(project.root, path, 4 * 1024 * 1024);
+            if (!text) throw Error("snapshot_changed");
+            inv.files[path] = std::move(*text);
+            inv.stats[path].sha256 = digest(inv.files[path]);
+        }
+    }
+    inv.deferred.clear();
+    if (inv.snapshot.empty()) seal_inventory(inv);
     auto t_scan = clock::now();
     auto publish = [&](json::object packet) {
         auto t_answer = clock::now();
         verify_snapshot(project.root, inv);
+        save_stat_cache(db, inv);
         db.exec("COMMIT");
         if (profile) {
             auto ms = [](clock::time_point a, clock::time_point b) {

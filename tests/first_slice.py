@@ -890,6 +890,31 @@ class Slice(unittest.TestCase):
         self.assertTrue(any(span["path"] == "fresh-untracked.txt" for span in untracked["evidence"]))
         self.assertNotEqual(staged["snapshot"], self.cli("status")["snapshot"])
 
+    def test_stat_cache_detects_racy_and_same_size_edits(self):
+        self.revisions()
+        self.cli("index")
+        path = self.root / "check.txt"
+        original = path.read_bytes()
+        stamp = path.stat()
+        path.write_bytes(original.replace(b"stale", b"stale"))
+        path.write_text("stale = listed_names + present_names\n")
+        os.utime(path, ns=(stamp.st_mtime_ns, stamp.st_mtime_ns))
+        changed = self.query("present_names")
+        self.assertTrue(any("present_names" in span["text"] and " + " in span["text"]
+                            for span in changed["evidence"]))
+        path.write_bytes(original)
+        self.cli("index")
+        before = self.cli("status")
+        path.write_text("short\n")
+        path.write_bytes(original.replace(b"stale", b"other"))
+        self.assertEqual(path.stat().st_size, len(original))
+        after = self.cli("status")
+        self.assertNotEqual(before["snapshot"], after["snapshot"])
+        (self.root / "gone.txt").write_text("gone marker\n")
+        self.cli("index")
+        (self.root / "gone.txt").unlink()
+        self.assertEqual(self.query("gone")["evidence"], [])
+
 
 if __name__ == "__main__":
     unittest.main()

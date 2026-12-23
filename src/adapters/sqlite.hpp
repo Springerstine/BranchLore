@@ -43,6 +43,7 @@ public:
         check(sqlite3_bind_text(stmt.get(), n, s.data(), static_cast<int>(s.size()), SQLITE_TRANSIENT));
     }
     void bind(int n, int i) { check(sqlite3_bind_int(stmt.get(), n, i)); }
+    void bind64(int n, int64_t i) { check(sqlite3_bind_int64(stmt.get(), n, i)); }
     void bind(int n, const std::vector<float>& v) {
         check(sqlite3_bind_blob(stmt.get(), n, v.data(), static_cast<int>(v.size() * sizeof(float)),
                                 SQLITE_TRANSIENT));
@@ -64,6 +65,7 @@ public:
         return {reinterpret_cast<const char*>(ptr), static_cast<size_t>(sqlite3_column_bytes(stmt.get(), i))};
     }
     int number(int i) { return sqlite3_column_int(stmt.get(), i); }
+    int64_t number64(int i) { return sqlite3_column_int64(stmt.get(), i); }
     std::vector<float> vector(int i) {
         int bytes = sqlite3_column_bytes(stmt.get(), i);
         if (bytes % sizeof(float)) throw Error("storage_corrupt");
@@ -74,6 +76,8 @@ public:
 };
 
 string scalar(Database&, const char* sql);
+StatCache load_stat_cache(Database&);
+void save_stat_cache(Database&, const Inventory&);
 json::object object_from(const string&, const char* error = "storage_corrupt");
 void update_files(Database&, const Inventory&, Embeddings&, bool replace);
 void record_facts(Database&, const Inventory&);
