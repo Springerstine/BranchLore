@@ -861,6 +861,30 @@ class Slice(unittest.TestCase):
                     self.assertEqual(packet["evidence"][0]["start"], 4)
                     self.assertIn("target_symbol", packet["evidence"][0]["text"])
 
+    def test_matching_code_outranks_a_docstring(self):
+        (self.root / "sample.py").write_text(
+            "def helper():\n"
+            "    \"\"\"Explain the retry budget and the retry budget again.\"\"\"\n"
+            "    if retry_budget < 1:\n"
+            "        return retry_budget\n")
+        raw = subprocess.check_output(self.command(
+            "context", "--task", "Where is the retry budget checked?",
+            "--compact", "--grouped", "--budget-bytes", "4096", "--json"))
+        self.assertLessEqual(len(raw), 4096)
+        packet = json.loads(raw)
+        cited = []
+        path = None
+        for row in packet["rows"]:
+            if len(row) == 3:
+                path, line, text = row
+            else:
+                line, text = row
+            if path == "sample.py":
+                cited.append(text)
+        self.assertTrue(cited)
+        self.assertNotIn("Explain the retry budget", cited[0])
+        self.assertTrue("retry_budget < 1" in cited[0] or cited[0].startswith("def helper"))
+
     def test_strict_budget_includes_newline_across_formats(self):
         (self.root / "many.txt").write_text("budgetMarker line\n" * 40)
         for flags in ([], ["--compact"], ["--compact", "--grouped"]):

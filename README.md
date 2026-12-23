@@ -203,8 +203,10 @@ fit, reduce the radius or use a larger CLI budget.
 This profile does not return snapshot IDs, handles, reviewed guidance,
 check reports or structural views. Use normal `context` for those, or for
 anchors, retrieval options and experiments. Source filtering is unchanged.
-Line ranking prefers query-matching symbols and definitions over comments,
-imports and file headers. `--budget-bytes` is a hard ceiling on the
+Line ranking prefers a query-matching definition or code line over a
+docstring, comment, import, or file header. A definition also matches when
+its body contains the query terms, and a definition name matches a longer
+query word that starts with that name. `--budget-bytes` is a hard ceiling on the
 serialized packet plus the trailing newline written by the CLI and MCP
 server.
 
