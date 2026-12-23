@@ -237,6 +237,25 @@ string_view trimmed_view(string_view text) {
     return text;
 }
 
+bool declaration_line(string_view trimmed) {
+    if (trimmed.find('(') != string_view::npos || trimmed.find("::") != string_view::npos) return false;
+    auto colon = trimmed.find(':');
+    if (colon == string_view::npos || colon == 0) return false;
+    auto left = trimmed.substr(0, colon);
+    while (!left.empty() && (left.back() == ' ' || left.back() == '\t')) left.remove_suffix(1);
+    if (left.empty() || left.find_first_of(" \t") != string_view::npos) return false;
+    for (char c : left) if (!ident_char(c)) return false;
+    auto right = trimmed.substr(colon + 1);
+    while (!right.empty() && (right.front() == ' ' || right.front() == '\t')) right.remove_prefix(1);
+    if (right.empty() || !(std::isalpha(static_cast<unsigned char>(right.front())) || right.front() == '_'))
+        return false;
+    return true;
+}
+
+bool name_prefixes_term(string_view name, string_view term) {
+    return name.size() >= 4 && term.size() > name.size() && term.starts_with(name);
+}
+
 bool prose_line(string_view trimmed) {
     return trimmed.starts_with("//") || trimmed.starts_with("#") || trimmed.starts_with("/*") ||
            trimmed.starts_with("*") || trimmed.starts_with("\"\"\"") || trimmed.starts_with("'''") ||
@@ -538,13 +557,24 @@ std::vector<const Span*> select(Index& index, const Request& req, const Inventor
                     maybe = std::ranges::any_of(ranked_terms, [&](const string& t) {
                         return line.find(t) != string::npos;
                     });
+                if (!maybe && (trimmed.starts_with("def ") || trimmed.starts_with("class ") ||
+                               trimmed.starts_with("function ") || trimmed.starts_with("fn "))) {
+                    auto name = defined_name(trimmed);
+                    maybe = std::ranges::any_of(ranked_terms, [&](const string& term) {
+                        return name_prefixes_term(name, term);
+                    });
+                }
                 if (!maybe) continue;
                 LineHit hit;
                 hit.folded = std::move(line);
                 hit.tokens = token_spans(hit.folded);
                 hit.term_hit.assign(ranked_terms.size(), 0);
+                auto name = defined_name(trimmed_view(hit.folded));
+                bool definition_line = looks_like_definition(trimmed_view(hit.folded));
                 for (size_t t = 0; t < ranked_terms.size(); ++t) {
-                    if (!term_on_line(hit.folded, hit.tokens, ranked_terms[t])) continue;
+                    if (!term_on_line(hit.folded, hit.tokens, ranked_terms[t]) &&
+                        !(definition_line && name_prefixes_term(name, ranked_terms[t])))
+                        continue;
                     hit.term_hit[t] = 1;
                     ++partial_df[slot][ranked_terms[t]];
                 }
@@ -582,6 +612,7 @@ std::vector<const Span*> select(Index& index, const Request& req, const Inventor
         }
         score += matched * matched * 12;
         bool exact_token = false;
+        bool identifier_hit = false;
         bool only_quoted = matched > 0;
         std::vector<char> outside(hit.tokens.size(), 1);
         if (hit.folded.find('"') != string::npos || hit.folded.find('\'') != string::npos) {
@@ -607,20 +638,23 @@ std::vector<const Span*> select(Index& index, const Request& req, const Inventor
                     (token.starts_with(ranked_terms[i]) || token.ends_with(ranked_terms[i]))))
                     continue;
                 if (token == ranked_terms[i]) token_exact = true;
+                else if (token.size() > ranked_terms[i].size()) identifier_hit = true;
                 outside_quote = outside[t] != 0;
             }
             if (token_exact) exact_token = true;
             if (outside_quote) only_quoted = false;
         }
         if (exact_token) score += 16;
+        if (identifier_hit) score += 24;
         if (only_quoted) score -= 24;
         string_view trimmed = hit.folded;
         while (!trimmed.empty() && (trimmed.front() == ' ' || trimmed.front() == '\t')) trimmed.remove_prefix(1);
         auto name = defined_name(trimmed);
         bool name_matches = false;
         for (const auto& term : ranked_terms) {
-            if (name == term) name_matches = true;
+            if (name == term || name_prefixes_term(name, term)) name_matches = true;
         }
+        if (declaration_line(trimmed)) score -= 36;
         hit.definition = looks_like_definition(trimmed) && name_matches && matched;
         if (hit.definition) score += 48;
         if (prose_line(trimmed))
@@ -641,9 +675,10 @@ std::vector<const Span*> select(Index& index, const Request& req, const Inventor
     std::unordered_map<const Span*, char> weak_line;
     auto weak_of = [&](const Span* span) {
         auto found = weak_line.find(span);
-        if (found != weak_line.end()) return found->second != 0;
+        if (found != weak_line.end() && (found->second & 4)) return (found->second & 1) != 0;
         bool weak = prose.contains(span) || import_line(span);
-        weak_line.emplace(span, weak ? 1 : 0);
+        char bits = found == weak_line.end() ? 0 : found->second;
+        weak_line[span] = static_cast<char>((bits & ~1) | (weak ? 1 : 0) | 4);
         return weak;
     };
     auto better = [&](const Span* a, const Span* b) {
@@ -651,6 +686,24 @@ std::vector<const Span*> select(Index& index, const Request& req, const Inventor
         bool prose_a = weak_of(a), prose_b = weak_of(b);
         if (prose_a != prose_b && x > 0 && y > 0) return !prose_a;
         if (x != y) return x > y;
+        auto definition = [&](const Span* span) {
+            auto found = weak_line.find(span);
+            if (found != weak_line.end() && (found->second & 8)) return (found->second & 2) != 0;
+            bool def = looks_like_definition(trimmed_view(span->text));
+            char bits = found == weak_line.end() ? 0 : found->second;
+            weak_line[span] = static_cast<char>((bits & ~2) | (def ? 2 : 0) | 8);
+            return def;
+        };
+        bool def_a = definition(a), def_b = definition(b);
+        if (def_a != def_b) return def_a;
+        auto control = [](const Span* span) {
+            auto text = trimmed_view(span->text);
+            return text.starts_with("if ") || text.starts_with("if(") || text.starts_with("for ") ||
+                   text.starts_with("for(") || text.starts_with("while ") || text.starts_with("while(") ||
+                   text.starts_with("switch ") || text.starts_with("switch(");
+        };
+        if (control(a) != control(b)) return control(a);
+        if (a->text.size() != b->text.size()) return a->text.size() < b->text.size();
         if (a->path != b->path) return a->path < b->path;
         return a->line < b->line;
     };

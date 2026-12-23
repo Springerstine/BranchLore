@@ -407,6 +407,51 @@ class Slice(unittest.TestCase):
         self.assertGreaterEqual(sum(1 for text in texts if "budgetPacking token" in text), 3)
         self.assertTrue(any("extra-one" in text or "extra-two" in text for text in texts))
 
+    def test_definition_outranks_a_longer_related_field(self):
+        (self.root / "sample.py").write_text(
+            "validation_mode = 4\n"
+            "def valid():\n"
+            "    return validation_mode\n")
+        raw = subprocess.check_output(self.command(
+            "context", "--task", "Where is the validation budget stored?",
+            "--compact", "--grouped", "--budget-bytes", "4096", "--json"))
+        self.assertLessEqual(len(raw), 4096)
+        packet = json.loads(raw)
+        cited = []
+        path = None
+        for row in packet["rows"]:
+            if len(row) == 3:
+                path, line, text = row
+            else:
+                line, text = row
+            if path == "sample.py":
+                cited.append(text)
+        self.assertTrue(cited)
+        self.assertIn("def valid", cited[0])
+
+    def test_statement_outranks_a_matching_field_declaration(self):
+        (self.root / "sample.py").write_text(
+            "writable_flag: bool\n"
+            "def ready(writable_flag):\n"
+            "    if writable_flag:\n"
+            "        return writable_flag\n")
+        raw = subprocess.check_output(self.command(
+            "context", "--task", "Where is the writable flag checked?",
+            "--compact", "--grouped", "--budget-bytes", "4096", "--json"))
+        packet = json.loads(raw)
+        cited = []
+        path = None
+        for row in packet["rows"]:
+            if len(row) == 3:
+                path, line, text = row
+            else:
+                line, text = row
+            if path == "sample.py":
+                cited.append(text)
+        self.assertTrue(cited)
+        self.assertNotIn("writable_flag: bool", cited[0])
+        self.assertIn("writable_flag", cited[0])
+
     def test_caller_definition_stays_with_a_matching_body_line(self):
         (self.root / "secret.cpp").write_text(
             "bool scan_keys(const char* text) {\n"

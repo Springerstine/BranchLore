@@ -566,8 +566,14 @@ path and the source line. Dense and hybrid ranking drop dense-only files
 whose best line cosine is below the calibrated 0.42 floor, so an
 unanswerable query can return empty evidence. Lexical hits always survive
 that floor. Hybrid packing cites the highest-scoring matching line from each ranked
-file, and may cite a definition or caller of that match with the same file,
-before it cites other second lines. Later matching files are still cited
+file. A definition whose name equals a query term, or is a prefix of a
+longer query term, can outrank a field or parameter that only shares that
+longer word. A longer identifier that contains a query term ranks above a
+bare occurrence of a more common word. A typed field or parameter ranks
+below a statement that uses the same term. When scores tie, a definition
+or control statement ranks first, then the shorter line. Packing may cite
+a definition or caller of that match with the same file, before it cites
+other second lines. Later matching files are still cited
 before those other second lines. A matching file is not dropped just because
 earlier files also have extra matching lines. The model digest, query instruction, tokenization,
 dimensions, pooling and path-line policy identify compatible vectors. The
