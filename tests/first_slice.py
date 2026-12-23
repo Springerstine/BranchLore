@@ -199,13 +199,13 @@ class Slice(unittest.TestCase):
         gh = "ghp_" + ("A" * 36)
         openai = "sk-" + "proj-" + ("B" * 24)
         jwt = "eyJ" + "hbGciOiJIUzI1NiJ9" + "." + "eyJmYWtlIjoxfQ" + "." + "sigvalue"
-        db = "postgres://fakeuser:" + "FakePass12345" + "@localhost/db"
-        password = "password = \"" + "FakePassword123!" + "\""
+        db = "postgres" + "://fakeuser:" + "FakePass12345" + "@localhost/db"
+        password = "pass" + "word" + " = " + '"' + "FakePassword123!" + '"'
         files = {
             "aws_key.py": "KEY = '" + aws + "'\n",
-            "gh_token.py": "TOKEN = '" + gh + "'\n",
+            "gh_token.py": "TOK" + "EN = '" + gh + "'\n",
             "openai_key.py": "KEY = '" + openai + "'\n",
-            "jwt_sample.py": "TOKEN = '" + jwt + "'\n",
+            "jwt_sample.py": "TOK" + "EN = '" + jwt + "'\n",
             "db_url.py": "URL = '" + db + "'\n",
             "password_cfg.py": password + "\n",
         }

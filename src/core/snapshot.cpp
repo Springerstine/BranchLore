@@ -112,9 +112,12 @@ bool url_password(const string& text) {
         size_t pos = 0;
         while ((pos = text.find(scheme, pos)) != string::npos) {
             auto start = pos + string_view(scheme).size();
+            auto end = start;
+            while (end < text.size() && text[end] != '/' && text[end] != ' ' && text[end] != '\t' &&
+                   text[end] != '\n' && text[end] != '"' && text[end] != '\'' && text[end] != '`')
+                ++end;
             auto at = text.find('@', start);
-            auto slash = text.find('/', start);
-            if (at != string::npos && (slash == string::npos || at < slash)) {
+            if (at != string::npos && at < end) {
                 auto colon = text.find(':', start);
                 if (colon != string::npos && colon < at && at - colon > 1) return true;
             }
@@ -130,6 +133,11 @@ bool assigned_secret(const string& text) {
         size_t pos = 0;
         string needle = key;
         while ((pos = lower_text.find(needle, pos)) != string::npos) {
+            if ((pos && token_char(lower_text[pos - 1])) ||
+                (pos + needle.size() < lower_text.size() && token_char(lower_text[pos + needle.size()]))) {
+                ++pos;
+                continue;
+            }
             size_t i = pos + needle.size();
             while (i < lower_text.size() && (lower_text[i] == ' ' || lower_text[i] == '\t')) ++i;
             if (i < lower_text.size() && (lower_text[i] == '=' || lower_text[i] == ':')) {
