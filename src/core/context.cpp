@@ -13,6 +13,7 @@
 #include <numeric>
 #include <set>
 #include <sstream>
+#include <thread>
 #include <unordered_set>
 
 namespace lore {
@@ -372,25 +373,83 @@ std::vector<const Span*> select(Index& index, const Request& req, const Inventor
     std::vector<const Span*> extra;
     std::map<string, int> df;
     int corpus_lines = 0;
-    for (const auto& [path, file] : files) {
-        corpus_lines += static_cast<int>(file.lines.size());
-        for (const auto* span : file.lines) {
-            string line = span->text;
-            fold_ascii(line);
-            bool maybe = std::ranges::any_of(ranked_terms, [&](const string& t) {
-                return line.find(t) != string::npos;
-            });
-            if (!maybe) continue;
-            auto tokens = tokens_of(line);
-            for (const auto& term : ranked_terms)
-                if (term_on_line(line, tokens, term)) ++df[term];
+    struct LineHit {
+        string folded;
+        std::vector<string> tokens;
+        std::vector<char> term_hit;
+    };
+    std::map<const Span*, LineHit> hits;
+    std::vector<const Rank*> ranked_files;
+    for (const auto& [path, file] : files) ranked_files.push_back(&file);
+    unsigned workers = std::min(4u, std::max(1u, std::thread::hardware_concurrency()));
+    if (ranked_files.size() < 8) workers = 1;
+    std::vector<std::map<const Span*, LineHit>> partial_hits(workers);
+    std::vector<std::map<string, int>> partial_df(workers);
+    std::vector<int> partial_lines(workers);
+    auto scan_files = [&](unsigned slot) {
+        for (size_t i = slot; i < ranked_files.size(); i += workers) {
+            const auto& file = *ranked_files[i];
+            partial_lines[slot] += static_cast<int>(file.lines.size());
+            for (const auto* span : file.lines) {
+                string line = span->text;
+                fold_ascii(line);
+                bool maybe = !exact.empty() && line.find(exact) != string::npos;
+                if (!maybe)
+                    maybe = std::ranges::any_of(ranked_terms, [&](const string& t) {
+                        return line.find(t) != string::npos;
+                    });
+                if (!maybe) continue;
+                LineHit hit;
+                hit.folded = std::move(line);
+                hit.tokens = tokens_of(hit.folded);
+                hit.term_hit.assign(ranked_terms.size(), 0);
+                for (size_t t = 0; t < ranked_terms.size(); ++t) {
+                    if (!term_on_line(hit.folded, hit.tokens, ranked_terms[t])) continue;
+                    hit.term_hit[t] = 1;
+                    ++partial_df[slot][ranked_terms[t]];
+                }
+                partial_hits[slot].emplace(span, std::move(hit));
+            }
         }
+    };
+    if (workers == 1) scan_files(0);
+    else {
+        std::vector<std::thread> threads;
+        for (unsigned slot = 1; slot < workers; ++slot) threads.emplace_back(scan_files, slot);
+        scan_files(0);
+        for (auto& thread : threads) thread.join();
+    }
+    for (unsigned slot = 0; slot < workers; ++slot) {
+        corpus_lines += partial_lines[slot];
+        for (auto& [term, count] : partial_df[slot]) df[term] += count;
+        for (auto& [span, hit] : partial_hits[slot]) hits.emplace(span, std::move(hit));
     }
     std::map<const Span*, int> cached_scores;
+    for (auto& [span, hit] : hits) {
+        int score = 0, matched = 0;
+        if (!exact.empty() && hit.folded.find(exact) != string::npos) score += 80;
+        for (size_t i = 0; i < ranked_terms.size(); ++i) {
+            if (!hit.term_hit[i]) continue;
+            ++matched;
+            auto found = df.find(ranked_terms[i]);
+            int freq = found == df.end() ? 1 : std::max(1, found->second);
+            int weight = static_cast<int>(10.0 * std::log(2.0 + static_cast<double>(std::max(corpus_lines, 1)) / freq));
+            score += std::max(weight, 1);
+        }
+        score += matched * matched * 12;
+        string trimmed = hit.folded;
+        while (!trimmed.empty() && (trimmed.front() == ' ' || trimmed.front() == '\t')) trimmed.erase(trimmed.begin());
+        if (defines_term(trimmed, hit.tokens, ranked_terms) && matched) score += 48;
+        if (trimmed.starts_with("//") || trimmed.starts_with("#") || trimmed.starts_with("/*") ||
+            trimmed.starts_with("*") || trimmed.starts_with("\"\"\"") || trimmed.starts_with("'''"))
+            score -= 36;
+        if (trimmed.starts_with("#include") || trimmed.starts_with("import ") || trimmed.starts_with("from "))
+            score -= 12;
+        cached_scores.emplace(span, score);
+    }
     auto score_of = [&](const Span* span) {
-        auto [it, inserted] = cached_scores.try_emplace(span, 0);
-        if (inserted) it->second = line_score(*span, exact, ranked_terms, &df, corpus_lines);
-        return it->second;
+        auto it = cached_scores.find(span);
+        return it == cached_scores.end() ? 0 : it->second;
     };
     auto better = [&](const Span* a, const Span* b) {
         auto x = score_of(a), y = score_of(b);
@@ -469,6 +528,15 @@ std::vector<const Span*> select(Index& index, const Request& req, const Inventor
                 }
             }
         };
+        std::map<string, int> best_scores;
+        for (auto* span : selected) best_scores[span->path] = score_of(span);
+        std::ranges::stable_sort(order, [&](const string& a, const string& b) {
+            if (named(a) != named(b)) return named(a);
+            auto x = best_scores[a], y = best_scores[b];
+            if (x != y) return x > y;
+            auto fx = files.at(a).score, fy = files.at(b).score;
+            return fx == fy ? a < b : fx > fy;
+        });
         take_best(0, order.size());
         for (size_t i = 0; i < depth_files && i < order.size(); ++i) {
             size_t added = 0;
