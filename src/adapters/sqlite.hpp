@@ -76,8 +76,9 @@ public:
 };
 
 string scalar(Database&, const char* sql);
+struct StatWrites { size_t stored = 0, dropped = 0; };
 StatCache load_stat_cache(Database&);
-void save_stat_cache(Database&, const Inventory&);
+StatWrites save_stat_cache(Database&, const Inventory&, const StatCache&);
 json::object object_from(const string&, const char* error = "storage_corrupt");
 void update_files(Database&, const Inventory&, Embeddings&, bool replace);
 void record_facts(Database&, const Inventory&);

@@ -28,20 +28,32 @@ struct Project {
     bool compact = false, grouped = false;
 };
 
+struct Instant {
+    int64_t sec = 0, nsec = 0;
+    auto operator<=>(const Instant&) const = default;
+};
+
 struct FileStat {
     uint64_t dev = 0, ino = 0, size = 0;
-    int64_t mtime_sec = 0, mtime_nsec = 0, ctime_sec = 0, ctime_nsec = 0;
+    Instant mtime, ctime;
+    bool operator==(const FileStat&) const = default;
+};
+
+// What a full read of an eligible file established, and when that read began.
+struct Reading {
+    FileStat stat;
+    Instant indexed;
     string sha256;
 };
 
 struct StatCache {
-    int64_t indexed_at_sec = 0, indexed_at_nsec = 0;
-    std::map<string, FileStat> files;
-    bool have_index = false;
-    FileStat index;
-    string git_identity;
-    string staged_digest;
+    struct Row { Reading reading; string text; };
+    std::map<string, Row> files;
+    // Set when nothing stored may be reused, so the next save replaces every row.
+    bool replace = false;
 };
+
+struct ReadCounts { size_t hits = 0, reads = 0, racy = 0; };
 
 struct Inventory {
     string snapshot;
@@ -50,12 +62,9 @@ struct Inventory {
     size_t excluded = 0, partial = 0, partial_entries = 0;
     std::map<string, string> files;
     std::vector<string> unavailable;
-    std::map<string, FileStat> stats;
-    std::vector<string> deferred;
-    int64_t scanned_at_sec = 0, scanned_at_nsec = 0;
-    FileStat index_stat;
-    bool have_index_stat = false;
-    string staged_digest;
+    // Recorded only while the stat cache is on, and only if the file held still while it was read.
+    std::map<string, Reading> readings;
+    ReadCounts counts;
 };
 
 constexpr size_t max_line = 4096;
@@ -75,11 +84,13 @@ bool utf8(string_view text);
 string digest(string_view data);
 string digest_file(const fs::path& path);
 string lower(string text);
-Inventory scan(const fs::path& root, const StatCache* cache = nullptr);
-void verify_snapshot(const fs::path& root, const Inventory& expected);
-void fill_deferred(const fs::path& root, Inventory& inv);
-void note_partial_lines(Inventory& inv);
-void seal_inventory(Inventory& inv);
+// A null cache reads and checks every byte. Otherwise text is moved out of rows that are reused.
+Inventory scan(const fs::path& root, StatCache* cache);
+ReadCounts verify_snapshot(const fs::path& root, const Inventory& expected);
+// True when a later same-size rewrite could not have left these timestamps unchanged.
+bool settled(const Reading&);
+// Changes whenever the source that decides eligibility or its limits changes.
+string stat_policy();
 std::optional<string> read_local(const fs::path& root, const fs::path& relative, size_t limit);
 
 class Embeddings {

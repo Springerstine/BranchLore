@@ -1213,11 +1213,21 @@ json::object run(const Project& project, string_view op, const json::object& arg
     auto t0 = clock::now();
     Database db(project.database);
     auto t_db = clock::now();
-    auto inv = scan(project.root);
+    // Turning the cache off only adds reads, so it needs no protection.
+    const char* setting = std::getenv("BRANCHLORE_STAT_CACHE");
+    std::optional<StatCache> cache;
+    if (!setting || string_view(setting) != "off") {
+        // Rebuild must not trust the state it is replacing.
+        if (op == "rebuild") cache.emplace().replace = true;
+        else cache = load_stat_cache(db);
+    }
+    auto inv = scan(project.root, cache ? &*cache : nullptr);
     auto t_scan = clock::now();
     auto publish = [&](json::object packet) {
         auto t_answer = clock::now();
-        verify_snapshot(project.root, inv);
+        auto verified = verify_snapshot(project.root, inv);
+        StatWrites writes;
+        if (cache && op != "purge") writes = save_stat_cache(db, inv, *cache);
         db.exec("COMMIT");
         if (profile) {
             auto ms = [](clock::time_point a, clock::time_point b) {
@@ -1227,6 +1237,11 @@ json::object run(const Project& project, string_view op, const json::object& arg
             std::fprintf(stderr,
                          "profile sqlite_ms=%.3f scan_ms=%.3f answer_ms=%.3f verify_ms=%.3f total_ms=%.3f\n",
                          ms(t0, t_db), ms(t_db, t_scan), ms(t_scan, t_answer), ms(t_answer, t_end), ms(t0, t_end));
+            std::fprintf(stderr,
+                         "profile_cache enabled=%d scan_hits=%zu scan_reads=%zu scan_racy=%zu verify_hits=%zu "
+                         "verify_reads=%zu verify_racy=%zu rows_written=%zu rows_dropped=%zu\n",
+                         cache ? 1 : 0, inv.counts.hits, inv.counts.reads, inv.counts.racy, verified.hits,
+                         verified.reads, verified.racy, writes.stored, writes.dropped);
         }
         return packet;
     };

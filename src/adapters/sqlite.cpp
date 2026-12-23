@@ -14,6 +14,16 @@ json::object object_from(const string& text, const char* error) {
     return std::move(parsed.as_object());
 }
 
+namespace {
+void create_stat_cache(Database& db) {
+    db.exec("DROP TABLE IF EXISTS stat_cache;"
+            "CREATE TABLE stat_cache("
+            "path TEXT PRIMARY KEY, dev INTEGER, ino INTEGER, size INTEGER,"
+            "mtime_sec INTEGER, mtime_nsec INTEGER, ctime_sec INTEGER, ctime_nsec INTEGER,"
+            "indexed_sec INTEGER, indexed_nsec INTEGER, content_sha256 TEXT)");
+}
+}
+
 void Database::migrate() {
     auto version = scalar(*this, "PRAGMA user_version");
     if (version == "0") {
@@ -76,76 +86,87 @@ void Database::migrate() {
             ALTER TABLE meta ADD COLUMN git_identity TEXT DEFAULT '';
             PRAGMA user_version=5;
         )SQL");
-    } else if (version != "5") {
+        version = "5";
+    }
+    if (version == "5") {
+        // Version 5 created the table but nothing filled it. Its meta columns stay unused.
+        create_stat_cache(*this);
+        exec("ALTER TABLE meta ADD COLUMN stat_policy TEXT DEFAULT ''; PRAGMA user_version=6");
+    } else if (version != "6") {
         throw Error("unsupported_schema");
     }
 }
 
 StatCache load_stat_cache(Database& db) {
     StatCache cache;
-    Statement meta(db, "SELECT indexed_at_sec,indexed_at_nsec,index_dev,index_ino,index_size,"
-                       "index_mtime_sec,index_mtime_nsec,index_ctime_sec,index_ctime_nsec,"
-                       "staged_digest,git_identity FROM meta");
-    if (!meta.row()) throw Error("storage_corrupt");
-    cache.indexed_at_sec = meta.number64(0);
-    cache.indexed_at_nsec = meta.number64(1);
-    cache.index.dev = static_cast<uint64_t>(meta.number64(2));
-    cache.index.ino = static_cast<uint64_t>(meta.number64(3));
-    cache.index.size = static_cast<uint64_t>(meta.number64(4));
-    cache.index.mtime_sec = meta.number64(5);
-    cache.index.mtime_nsec = meta.number64(6);
-    cache.index.ctime_sec = meta.number64(7);
-    cache.index.ctime_nsec = meta.number64(8);
-    cache.staged_digest = meta.text(9);
-    cache.git_identity = meta.text(10);
-    cache.have_index = cache.index.ino != 0 || cache.index.size != 0;
-    Statement rows(db, "SELECT path,dev,ino,size,mtime_sec,mtime_nsec,ctime_sec,ctime_nsec,content_sha256 FROM stat_cache");
-    while (rows.row()) {
-        FileStat st;
-        st.dev = static_cast<uint64_t>(rows.number64(1));
-        st.ino = static_cast<uint64_t>(rows.number64(2));
-        st.size = static_cast<uint64_t>(rows.number64(3));
-        st.mtime_sec = rows.number64(4);
-        st.mtime_nsec = rows.number64(5);
-        st.ctime_sec = rows.number64(6);
-        st.ctime_nsec = rows.number64(7);
-        st.sha256 = rows.text(8);
-        cache.files.emplace(rows.text(0), std::move(st));
+    // The cache only saves work. Rows that cannot be read are dropped and every file is read again.
+    try {
+        if (scalar(db, "SELECT COALESCE(stat_policy,'') FROM meta") != stat_policy()) {
+            cache.replace = true;
+            return cache;
+        }
+        Statement rows(db, "SELECT path,dev,ino,size,mtime_sec,mtime_nsec,ctime_sec,ctime_nsec,"
+                           "indexed_sec,indexed_nsec,COALESCE(content_sha256,'') FROM stat_cache");
+        while (rows.row()) {
+            Reading reading;
+            reading.stat.dev = static_cast<uint64_t>(rows.number64(1));
+            reading.stat.ino = static_cast<uint64_t>(rows.number64(2));
+            reading.stat.size = static_cast<uint64_t>(rows.number64(3));
+            reading.stat.mtime = {rows.number64(4), rows.number64(5)};
+            reading.stat.ctime = {rows.number64(6), rows.number64(7)};
+            reading.indexed = {rows.number64(8), rows.number64(9)};
+            reading.sha256 = rows.text(10);
+            cache.files[rows.text(0)].reading = std::move(reading);
+        }
+        Statement docs(db, "SELECT path,body FROM docs");
+        while (docs.row())
+            if (auto row = cache.files.find(docs.text(0)); row != cache.files.end())
+                row->second.text = docs.text(1);
+    } catch (const Error&) {
+        create_stat_cache(db);
+        cache.files.clear();
+        cache.replace = true;
     }
     return cache;
 }
 
-void save_stat_cache(Database& db, const Inventory& inv) {
-    db.exec("DELETE FROM stat_cache");
-    Statement put(db, "INSERT INTO stat_cache VALUES(?,?,?,?,?,?,?,?,?)");
-    for (const auto& [path, st] : inv.stats) {
-        if (!inv.files.contains(path)) continue;
-        put.bind(1, path);
-        put.bind64(2, static_cast<int64_t>(st.dev));
-        put.bind64(3, static_cast<int64_t>(st.ino));
-        put.bind64(4, static_cast<int64_t>(st.size));
-        put.bind64(5, st.mtime_sec);
-        put.bind64(6, st.mtime_nsec);
-        put.bind64(7, st.ctime_sec);
-        put.bind64(8, st.ctime_nsec);
-        put.bind(9, st.sha256.empty() ? digest(inv.files.at(path)) : st.sha256);
-        put.write();
+StatWrites save_stat_cache(Database& db, const Inventory& inv, const StatCache& cache) {
+    StatWrites writes;
+    if (cache.replace) {
+        db.exec("DELETE FROM stat_cache");
+        Statement policy(db, "UPDATE meta SET stat_policy=?");
+        policy.bind(1, stat_policy());
+        policy.write();
     }
-    Statement meta(db, "UPDATE meta SET indexed_at_sec=?,indexed_at_nsec=?,index_dev=?,index_ino=?,index_size=?,"
-                       "index_mtime_sec=?,index_mtime_nsec=?,index_ctime_sec=?,index_ctime_nsec=?,"
-                       "staged_digest=?,git_identity=?");
-    meta.bind64(1, inv.scanned_at_sec);
-    meta.bind64(2, inv.scanned_at_nsec);
-    meta.bind64(3, static_cast<int64_t>(inv.index_stat.dev));
-    meta.bind64(4, static_cast<int64_t>(inv.index_stat.ino));
-    meta.bind64(5, static_cast<int64_t>(inv.index_stat.size));
-    meta.bind64(6, inv.index_stat.mtime_sec);
-    meta.bind64(7, inv.index_stat.mtime_nsec);
-    meta.bind64(8, inv.index_stat.ctime_sec);
-    meta.bind64(9, inv.index_stat.ctime_nsec);
-    meta.bind(10, inv.staged_digest);
-    meta.bind(11, inv.git_identity);
-    meta.write();
+    // A file that is still racy gets no row, so it costs a read but never a repeated write.
+    Statement put(db, "INSERT OR REPLACE INTO stat_cache VALUES(?,?,?,?,?,?,?,?,?,?,?)");
+    for (const auto& [path, reading] : inv.readings) {
+        auto row = cache.files.find(path);
+        if (row != cache.files.end() && row->second.reading.indexed == reading.indexed) continue;
+        if (!settled(reading)) continue;
+        put.bind(1, path);
+        put.bind64(2, static_cast<int64_t>(reading.stat.dev));
+        put.bind64(3, static_cast<int64_t>(reading.stat.ino));
+        put.bind64(4, static_cast<int64_t>(reading.stat.size));
+        put.bind64(5, reading.stat.mtime.sec);
+        put.bind64(6, reading.stat.mtime.nsec);
+        put.bind64(7, reading.stat.ctime.sec);
+        put.bind64(8, reading.stat.ctime.nsec);
+        put.bind64(9, reading.indexed.sec);
+        put.bind64(10, reading.indexed.nsec);
+        put.bind(11, reading.sha256);
+        put.write();
+        ++writes.stored;
+    }
+    Statement drop(db, "DELETE FROM stat_cache WHERE path=?");
+    for (const auto& [path, _] : cache.files) {
+        auto reading = inv.readings.find(path);
+        if (reading != inv.readings.end() && settled(reading->second)) continue;
+        drop.bind(1, path);
+        drop.write();
+        ++writes.dropped;
+    }
+    return writes;
 }
 
 Index refresh(Database& db, const Inventory& inv, Embeddings& embeddings, const string& match,

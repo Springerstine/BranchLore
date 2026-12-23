@@ -385,8 +385,32 @@ Files over 4 MiB and lines over 4,096 bytes reduce reported coverage.
 
 Compact lexical search loads indexed lines only for candidate files and
 one-hop links. Before committing, BranchLore walks the project again and
-compares eligible files byte for byte with the first scan. File size and
-timestamps alone never establish freshness.
+compares it with the first scan.
+
+Both walks use a stat cache, as Git does. A file is not read again when its
+device, inode, size, mtime and ctime all equal those of an earlier full read,
+and both times are at least one second older than the start of that read.
+The scan then takes its text from the index after checking it against the
+recorded SHA-256. In every other case the file is read in full: any
+difference, a time inside that second or in the future, a clock now behind the
+recorded one, or a filesystem that keeps only whole-second ctimes. Names, ignore
+rules, links, file types, sizes, HEAD and `.git/index` are checked on every
+walk. Excluded files are read and checked every time.
+
+Rows are written with the query that read the file, inside the write
+transaction every operation already holds, and only once the file is outside
+the window. A later query over an unchanged tree writes nothing. Rows from a
+build with different eligibility rules or limits are dropped. `rebuild` ignores
+the cache, and `BRANCHLORE_STAT_CACHE=off` reads and compares every byte.
+
+The cache trusts the kernel to update ctime. It can miss a change made through
+a shared memory mapping before the kernel records a new time (on Linux tmpfs it
+never does), a write to the underlying block device, a change on a network or FUSE filesystem that reports
+stale or invented times, or an edit made with the system clock set to repeat
+an earlier ctime. Turn it off where those matter.
+
+The database schema is version 6. An older BranchLore refuses to open it with
+`unsupported_schema`.
 
 `coverage.complete` describes **eligible** input, not the entire checkout.
 When entries are excluded, normal `context` and `expand` include `coverage.excluded`

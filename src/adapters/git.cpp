@@ -81,8 +81,7 @@ void write_private(const string& path, const string& data) {
     }
 }
 
-string git_identity(const fs::path& root, string& lineage, string& revision, const StatCache*,
-                    FileStat* index_stat, bool* have_index, string* staged_digest) {
+string git_identity(const fs::path& root, string& lineage, string& revision) {
     auto type = fs::symlink_status(root / ".git").type();
     if (type == fs::file_type::not_found) return {};
     if (type != fs::file_type::directory) throw Error("unsupported_git_layout");
@@ -129,16 +128,6 @@ string git_identity(const fs::path& root, string& lineage, string& revision, con
         if (fstat(index_fd.fd, &st) || !S_ISREG(st.st_mode) || st.st_nlink != 1 || st.st_size < 0 ||
             static_cast<unsigned long long>(st.st_size) > (64ull << 20))
             throw Error("invalid_git_index");
-        if (index_stat) {
-            index_stat->dev = static_cast<uint64_t>(st.st_dev);
-            index_stat->ino = static_cast<uint64_t>(st.st_ino);
-            index_stat->size = static_cast<uint64_t>(st.st_size);
-            index_stat->mtime_sec = st.st_mtim.tv_sec;
-            index_stat->mtime_nsec = st.st_mtim.tv_nsec;
-            index_stat->ctime_sec = st.st_ctim.tv_sec;
-            index_stat->ctime_nsec = st.st_ctim.tv_nsec;
-        }
-        if (have_index) *have_index = true;
         auto bytes = read_verified(index_fd.fd, static_cast<size_t>(st.st_size));
         TempIndex copy;
         write_private(copy.path, bytes);
@@ -161,15 +150,13 @@ string git_identity(const fs::path& root, string& lineage, string& revision, con
             staged += ';';
         }
     }
-    auto staged_hash = digest(staged);
-    if (staged_digest) *staged_digest = staged_hash;
-    return digest(lineage + ":" + staged_hash);
+    return digest(lineage + ":" + digest(staged));
 }
 }
 
-GitScope::GitScope(const fs::path& root, const StatCache* cache) {
+GitScope::GitScope(const fs::path& root) {
     static Library library;
-    identity = git_identity(root, lineage, head, cache, &index_stat, &have_index, &staged_digest);
+    identity = git_identity(root, lineage, head);
     // Borrow Git's ignore matcher, not its discovery, target config or worktree redirects.
     git_repository* raw = nullptr;
     if (git_repository_new(&raw) < 0) throw Error("git_unavailable");

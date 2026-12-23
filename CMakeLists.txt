@@ -20,6 +20,19 @@ add_executable(repomem
   src/adapters/sqlite.cpp
   src/adapters/embeddings.cpp)
 include(cmake/Structure.cmake)
+# Stored scan results are reused only by the exact source that decides eligibility and limits.
+set(_policy_sources "${PROJECT_SOURCE_DIR}/src/core/snapshot.cpp" "${PROJECT_SOURCE_DIR}/src/core/project.hpp")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${_policy_sources})
+set(_policy "")
+foreach(_source IN LISTS _policy_sources)
+  file(SHA256 "${_source}" _digest)
+  string(APPEND _policy "${_digest}")
+endforeach()
+string(SHA256 _policy "${_policy}")
+# A header, not a definition, so a policy edit recompiles one file instead of the whole target.
+file(CONFIGURE OUTPUT "${PROJECT_BINARY_DIR}/generated/stat_policy.hpp"
+  CONTENT "#define BRANCHLORE_STAT_POLICY \"${_policy}\"\n")
+target_include_directories(repomem PRIVATE "${PROJECT_BINARY_DIR}/generated")
 target_compile_features(repomem PRIVATE cxx_std_20)
 target_include_directories(repomem PRIVATE src)
 target_link_libraries(repomem PRIVATE SQLite3::SQLite3 Boost::json OpenSSL::Crypto
@@ -92,6 +105,8 @@ if(BUILD_TESTING)
   find_package(Python3 3.9 REQUIRED COMPONENTS Interpreter)
   add_test(NAME first_slice COMMAND Python3::Interpreter
     "${CMAKE_CURRENT_SOURCE_DIR}/tests/first_slice.py" $<TARGET_FILE:repomem> -v)
+  add_test(NAME stat_cache COMMAND Python3::Interpreter
+    "${CMAKE_CURRENT_SOURCE_DIR}/tests/stat_cache.py" $<TARGET_FILE:repomem> -v)
   add_test(NAME memory COMMAND Python3::Interpreter
     "${CMAKE_CURRENT_SOURCE_DIR}/tests/memory.py" $<TARGET_FILE:repomem> -v)
   add_test(NAME structure COMMAND Python3::Interpreter
@@ -104,6 +119,7 @@ if(BUILD_TESTING)
     --allow-missing-parser)
   add_test(NAME roadmap COMMAND Python3::Interpreter
     "${CMAKE_CURRENT_SOURCE_DIR}/tests/roadmap.py" $<TARGET_FILE:repomem> -v)
+  set_tests_properties(stat_cache PROPERTIES TIMEOUT 180)
   set_tests_properties(first_slice memory structure evaluation changes change_aware roadmap PROPERTIES TIMEOUT 60)
   find_program(NODE_EXECUTABLE node)
   if(NODE_EXECUTABLE)
