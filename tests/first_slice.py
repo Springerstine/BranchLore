@@ -407,6 +407,34 @@ class Slice(unittest.TestCase):
         self.assertGreaterEqual(sum(1 for text in texts if "budgetPacking token" in text), 3)
         self.assertTrue(any("extra-one" in text or "extra-two" in text for text in texts))
 
+    def test_grouped_budget_cites_later_files_before_second_lines(self):
+        pad = "x" * 60
+        for index in range(30):
+            (self.root / f"early-{index:02}.txt").write_text(
+                f"sharedBudget token first {pad}\nsharedBudget token second {pad}\n")
+        (self.root / "zz-later.txt").write_text(
+            "sharedBudget token later matching source line\n")
+        raw = subprocess.check_output(self.command(
+            "context", "--task", "sharedBudget token", "--compact", "--grouped",
+            "--budget-bytes", "4096", "--json"))
+        self.assertLessEqual(len(raw), 4096)
+        packet = json.loads(raw)
+        paths = []
+        seen_second = False
+        path = None
+        counts = {}
+        for row in packet["rows"]:
+            if len(row) == 3:
+                path = row[0]
+            counts[path] = counts.get(path, 0) + 1
+            if counts[path] > 1:
+                seen_second = True
+            if path not in paths:
+                paths.append(path)
+            if path == "zz-later.txt":
+                self.assertFalse(seen_second)
+        self.assertIn("zz-later.txt", paths)
+
     def test_hybrid_tight_budget_keeps_one_line_per_file(self):
         (self.root / "first.txt").write_text(
             "tightBudget token first\n" + "tightBudget token extra\n" * 12)

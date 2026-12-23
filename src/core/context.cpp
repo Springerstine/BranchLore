@@ -14,6 +14,7 @@
 #include <set>
 #include <sstream>
 #include <thread>
+#include <unordered_map>
 #include <unordered_set>
 
 namespace lore {
@@ -244,20 +245,30 @@ bool prose_line(string_view trimmed) {
 }
 
 string_view defined_name(string_view trimmed) {
-    auto tokens = token_spans(trimmed);
-    if (tokens.empty()) return {};
-    auto first = piece_of(trimmed, tokens.front());
-    if ((first == "def" || first == "class" || first == "function" || first == "fn") && tokens.size() > 1)
-        return piece_of(trimmed, tokens[1]);
+    Piece first{};
+    Piece second{};
+    Piece before_paren{};
+    size_t count = 0;
     auto open = trimmed.find('(');
-    if (open == string_view::npos) return {};
-    string_view name;
-    for (auto span : tokens) {
-        auto token = piece_of(trimmed, span);
-        if (span.begin >= open) break;
-        name = token;
+    for (size_t i = 0; i < trimmed.size();) {
+        while (i < trimmed.size() && !ident_char(trimmed[i])) ++i;
+        size_t j = i;
+        while (j < trimmed.size() && ident_char(trimmed[j])) ++j;
+        if (j == i) break;
+        Piece piece{static_cast<uint16_t>(i), static_cast<uint16_t>(j)};
+        if (count == 0) first = piece;
+        else if (count == 1) second = piece;
+        if (open != string_view::npos && piece.begin < open) before_paren = piece;
+        ++count;
+        i = j;
+        if (open != string_view::npos && i >= open && count > 1) break;
     }
-    return name;
+    if (!count) return {};
+    auto head = piece_of(trimmed, first);
+    if ((head == "def" || head == "class" || head == "function" || head == "fn") && count > 1)
+        return piece_of(trimmed, second);
+    if (open == string_view::npos) return {};
+    return before_paren.begin == before_paren.end ? string_view{} : piece_of(trimmed, before_paren);
 }
 
 bool looks_like_definition(string_view trimmed) {
@@ -460,22 +471,60 @@ std::vector<const Span*> select(Index& index, const Request& req, const Inventor
         std::vector<char> term_hit;
         bool definition = false;
     };
-    std::map<const Span*, LineHit> hits;
+    std::unordered_map<const Span*, LineHit> hits;
     std::vector<const Rank*> ranked_files;
     for (const auto& [path, file] : files) ranked_files.push_back(&file);
     unsigned workers = std::min(4u, std::max(1u, std::thread::hardware_concurrency()));
     if (ranked_files.size() < 8) workers = 1;
-    std::vector<std::map<const Span*, LineHit>> partial_hits(workers);
+    std::vector<std::unordered_map<const Span*, LineHit>> partial_hits(workers);
     std::vector<std::map<string, int>> partial_df(workers);
     std::vector<int> partial_lines(workers);
+    std::vector<std::unordered_set<const Span*>> partial_prose(workers);
+    std::vector<std::unordered_map<const Span*, const Span*>> partial_enclosing(workers);
     auto scan_files = [&](unsigned slot) {
         string line;
         for (size_t i = slot; i < ranked_files.size(); i += workers) {
             const auto& file = *ranked_files[i];
             partial_lines[slot] += static_cast<int>(file.lines.size());
+            bool in_doc = false;
+            string delim;
+            std::vector<const Span*> open_defs;
             for (const auto* span : file.lines) {
                 line.assign(span->text);
-                fold_ascii(line);
+                if (line.find_first_of("ABCDEFGHIJKLMNOPQRSTUVWXYZ") != string::npos) fold_ascii(line);
+                auto trimmed = trimmed_view(line);
+                if (in_doc || prose_line(trimmed)) partial_prose[slot].insert(span);
+                while (!open_defs.empty() && span->text.find_first_not_of(" \t") != string::npos &&
+                       indent_of(span->text) <= indent_of(open_defs.back()->text))
+                    open_defs.pop_back();
+                if (!open_defs.empty()) partial_enclosing[slot][span] = open_defs.back();
+                bool maybe_def = trimmed.starts_with("def ") || trimmed.starts_with("class ") ||
+                                 trimmed.starts_with("function ") || trimmed.starts_with("fn ");
+                if (!maybe_def && trimmed.find('(') != string_view::npos) {
+                    auto open = trimmed.find('(');
+                    maybe_def = (trimmed.find('{') != string_view::npos || trimmed.ends_with(':') ||
+                                 trimmed.ends_with(',') || trimmed.ends_with(')')) &&
+                                !(trimmed.find('=') != string_view::npos && trimmed.find('=') < open);
+                }
+                if (!partial_prose[slot].contains(span) && maybe_def && looks_like_definition(trimmed))
+                    open_defs.push_back(span);
+                for (string_view mark : {string_view("\"\"\""), string_view("'''")}) {
+                    if (trimmed.find(mark) == string_view::npos) continue;
+                    size_t pos = 0;
+                    int count = 0;
+                    while ((pos = trimmed.find(mark, pos)) != string_view::npos) {
+                        ++count;
+                        pos += mark.size();
+                    }
+                    if (!count) continue;
+                    if (!in_doc) {
+                        in_doc = count % 2 == 1;
+                        delim = string(mark);
+                    } else if (delim == mark && count % 2 == 1) {
+                        in_doc = false;
+                        delim.clear();
+                    }
+                }
                 bool maybe = !exact.empty() && line.find(exact) != string::npos;
                 if (!maybe)
                     maybe = std::ranges::any_of(ranked_terms, [&](const string& t) {
@@ -502,12 +551,16 @@ std::vector<const Span*> select(Index& index, const Request& req, const Inventor
         scan_files(0);
         for (auto& thread : threads) thread.join();
     }
+    std::unordered_set<const Span*> prose;
+    std::unordered_map<const Span*, const Span*> enclosing;
     for (unsigned slot = 0; slot < workers; ++slot) {
         corpus_lines += partial_lines[slot];
         for (auto& [term, count] : partial_df[slot]) df[term] += count;
         for (auto& [span, hit] : partial_hits[slot]) hits.emplace(span, std::move(hit));
+        prose.insert(partial_prose[slot].begin(), partial_prose[slot].end());
+        enclosing.insert(partial_enclosing[slot].begin(), partial_enclosing[slot].end());
     }
-    std::map<const Span*, int> cached_scores;
+    std::unordered_map<const Span*, int> cached_scores;
     for (auto& [span, hit] : hits) {
         int score = 0, matched = 0;
         if (!exact.empty() && hit.folded.find(exact) != string::npos) score += 80;
@@ -522,26 +575,31 @@ std::vector<const Span*> select(Index& index, const Request& req, const Inventor
         score += matched * matched * 12;
         bool exact_token = false;
         bool only_quoted = matched > 0;
+        std::vector<char> outside(hit.tokens.size(), 1);
+        if (hit.folded.find('"') != string::npos || hit.folded.find('\'') != string::npos) {
+            for (size_t t = 0; t < hit.tokens.size(); ++t) {
+                auto quote = hit.folded.rfind('"', hit.tokens[t].begin);
+                auto quote2 = hit.folded.rfind('\'', hit.tokens[t].begin);
+                auto open = std::max(quote == string::npos ? 0 : quote, quote2 == string::npos ? 0 : quote2);
+                if (open == 0 && quote == string::npos && quote2 == string::npos) outside[t] = 1;
+                else {
+                    char q = hit.folded[open];
+                    auto close = hit.folded.find(q, open + 1);
+                    outside[t] = (close == string::npos || close > hit.tokens[t].begin) ? 0 : 1;
+                }
+            }
+        }
         for (size_t i = 0; i < ranked_terms.size(); ++i) {
             if (!hit.term_hit[i]) continue;
             bool token_exact = false;
             bool outside_quote = false;
-            for (auto span_tok : hit.tokens) {
-                auto token = piece_of(hit.folded, span_tok);
+            for (size_t t = 0; t < hit.tokens.size(); ++t) {
+                auto token = piece_of(hit.folded, hit.tokens[t]);
                 if (token != ranked_terms[i] && !(token.size() > ranked_terms[i].size() &&
                     (token.starts_with(ranked_terms[i]) || token.ends_with(ranked_terms[i]))))
                     continue;
                 if (token == ranked_terms[i]) token_exact = true;
-                auto quote = hit.folded.rfind('"', span_tok.begin);
-                auto quote2 = hit.folded.rfind('\'', span_tok.begin);
-                auto open = std::max(quote == string::npos ? 0 : quote, quote2 == string::npos ? 0 : quote2);
-                if (open == 0 && quote == string::npos && quote2 == string::npos) outside_quote = true;
-                else {
-                    char q = hit.folded[open];
-                    auto close = hit.folded.find(q, open + 1);
-                    if (close == string::npos || close > span_tok.begin) outside_quote = false;
-                    else outside_quote = true;
-                }
+                outside_quote = outside[t] != 0;
             }
             if (token_exact) exact_token = true;
             if (outside_quote) only_quoted = false;
@@ -550,7 +608,6 @@ std::vector<const Span*> select(Index& index, const Request& req, const Inventor
         if (only_quoted) score -= 24;
         string_view trimmed = hit.folded;
         while (!trimmed.empty() && (trimmed.front() == ' ' || trimmed.front() == '\t')) trimmed.remove_prefix(1);
-        auto trim_tokens = token_spans(trimmed);
         auto name = defined_name(trimmed);
         bool name_matches = false;
         for (const auto& term : ranked_terms) {
@@ -568,53 +625,23 @@ std::vector<const Span*> select(Index& index, const Request& req, const Inventor
         auto it = cached_scores.find(span);
         return it == cached_scores.end() ? 0 : it->second;
     };
-    std::set<const Span*> prose;
-    std::map<const Span*, const Span*> enclosing;
-    for (const auto& [path, file] : files) {
-        bool in_doc = false;
-        string delim;
-        std::vector<const Span*> open_defs;
-        string folded;
-        for (const auto* span : file.lines) {
-            folded.assign(span->text);
-            if (folded.find_first_of("ABCDEFGHIJKLMNOPQRSTUVWXYZ") != string::npos) fold_ascii(folded);
-            auto trimmed = trimmed_view(folded);
-            if (in_doc || prose_line(trimmed)) prose.insert(span);
-            while (!open_defs.empty() && span->text.find_first_not_of(" \t") != string::npos &&
-                   indent_of(span->text) <= indent_of(open_defs.back()->text))
-                open_defs.pop_back();
-            if (!open_defs.empty()) enclosing[span] = open_defs.back();
-            if (!prose.contains(span) && (trimmed.find('(') != string_view::npos || trimmed.starts_with("def ") ||
-                                          trimmed.starts_with("class ")) &&
-                looks_like_definition(trimmed))
-                open_defs.push_back(span);
-            for (string_view mark : {string_view("\"\"\""), string_view("'''")}) {
-                size_t pos = 0;
-                int count = 0;
-                while ((pos = trimmed.find(mark, pos)) != string_view::npos) {
-                    ++count;
-                    pos += mark.size();
-                }
-                if (!count) continue;
-                if (!in_doc) {
-                    in_doc = count % 2 == 1;
-                    delim = string(mark);
-                } else if (delim == mark && count % 2 == 1) {
-                    in_doc = false;
-                    delim.clear();
-                }
-            }
-        }
-    }
+    auto import_line = [](const Span* span) {
+        string_view text = span->text;
+        while (!text.empty() && (text.front() == ' ' || text.front() == '\t')) text.remove_prefix(1);
+        return text.starts_with("import ") || text.starts_with("from ") || text.starts_with("#include");
+    };
+    std::unordered_map<const Span*, char> weak_line;
+    auto weak_of = [&](const Span* span) {
+        auto found = weak_line.find(span);
+        if (found != weak_line.end()) return found->second != 0;
+        bool weak = prose.contains(span) || import_line(span);
+        weak_line.emplace(span, weak ? 1 : 0);
+        return weak;
+    };
     auto better = [&](const Span* a, const Span* b) {
-        auto import_line = [](const Span* span) {
-            string_view text = span->text;
-            while (!text.empty() && (text.front() == ' ' || text.front() == '\t')) text.remove_prefix(1);
-            return text.starts_with("import ") || text.starts_with("from ") || text.starts_with("#include");
-        };
-        bool prose_a = prose.contains(a) || import_line(a), prose_b = prose.contains(b) || import_line(b);
-        if (prose_a != prose_b && score_of(a) > 0 && score_of(b) > 0) return !prose_a;
         auto x = score_of(a), y = score_of(b);
+        bool prose_a = weak_of(a), prose_b = weak_of(b);
+        if (prose_a != prose_b && x > 0 && y > 0) return !prose_a;
         if (x != y) return x > y;
         if (a->path != b->path) return a->path < b->path;
         return a->line < b->line;
@@ -641,7 +668,7 @@ std::vector<const Span*> select(Index& index, const Request& req, const Inventor
             if (score_of(span) > 0) matches.push_back(span);
         }
         if (matches.empty()) matches.push_back(file.lines.front());
-        std::ranges::sort(matches, better);
+        if (retrieval != "hybrid") std::ranges::sort(matches, better);
         if (retrieval == "hybrid") {
             // Keep one strong line per file first so a long matching document cannot
             // fill the byte budget before later files are cited. Remaining matches
@@ -654,38 +681,12 @@ std::vector<const Span*> select(Index& index, const Request& req, const Inventor
                 if (found != enclosing.end()) owner = found->second;
             }
             if (owner && owner != best) extra.push_back(owner);
-            if (owner) {
-                string owner_folded = owner->text;
-                fold_ascii(owner_folded);
-                auto owner_name = string(defined_name(trimmed_view(owner_folded)));
-                const Span* caller = nullptr;
-                int caller_score = 0;
-                if (owner_name.size() >= 4) {
-                    for (size_t j = 0; j < file.lines.size(); ++j) {
-                        const auto* body = file.lines[j];
-                        if (body->text.find(owner_name) == string::npos) {
-                            string body_folded = body->text;
-                            fold_ascii(body_folded);
-                            if (body_folded.find(owner_name) == string::npos) continue;
-                        }
-                        auto found = enclosing.find(body);
-                        if (found == enclosing.end() || found->second == owner) continue;
-                        int body_score = score_of(body);
-                        if (body_score >= caller_score) {
-                            caller = found->second;
-                            caller_score = body_score;
-                        }
-                    }
-                }
-                if (caller && caller != best && caller != owner) extra.push_back(caller);
-            }
             for (auto* span : matches)
                 if (span != best && span != owner) extra.push_back(span);
             continue;
         }
         selected.insert(selected.end(), matches.begin(), matches.end());
     }
-    std::ranges::stable_sort(extra, better);
     if (retrieval == "hybrid") {
         // Breadth first for the leading files, then deeper citations on the
         // highest-ranked files, then the remaining file citations.
@@ -700,63 +701,33 @@ std::vector<const Span*> select(Index& index, const Request& req, const Inventor
                     ordered.push_back(span);
                     if (++took == 1) break;
                 }
-                const Span* next = nullptr;
-                const Span* cited = nullptr;
-                for (auto* span : ordered)
-                    if (span->path == order[i]) { cited = span; break; }
-                if (cited) {
-                    auto found = enclosing.find(cited);
-                    const Span* owner = found == enclosing.end() ? nullptr : found->second;
-                    if (owner) {
-                        string owner_folded = owner->text;
-                        fold_ascii(owner_folded);
-                        auto owner_name = string(defined_name(trimmed_view(owner_folded)));
-                        for (auto* span : extra) {
-                            if (span->path != order[i] || placed.contains(span) || owner_name.size() < 4) continue;
-                            auto owner_at = enclosing.find(span);
-                            if (owner_at == enclosing.end()) continue;
-                            string body = span->text;
-                            fold_ascii(body);
-                            if (body.find(owner_name) == string::npos) continue;
-                            string caller_text = owner_at->second->text;
-                            fold_ascii(caller_text);
-                            if (!looks_like_definition(trimmed_view(caller_text))) continue;
-                            next = owner_at->second;
-                            break;
-                        }
-                    }
-                }
-                if (!next) {
-                    for (auto* span : extra) {
-                        if (span->path != order[i] || placed.contains(span)) continue;
-                        if (!next || better(span, next)) next = span;
-                    }
-                }
-                if (next && placed.insert(next).second) ordered.push_back(next);
             }
         };
+        std::map<string, std::vector<const Span*>> extra_by_path;
+        for (auto* span : extra) extra_by_path[span->path].push_back(span);
+        for (auto& [path, spans] : extra_by_path) std::ranges::stable_sort(spans, better);
+        auto second_line = [&](const string& path) {
+            auto extras = extra_by_path.find(path);
+            if (extras == extra_by_path.end()) return static_cast<const Span*>(nullptr);
+            for (auto* span : extras->second)
+                if (!placed.contains(span)) return span;
+            return static_cast<const Span*>(nullptr);
+        };
         std::map<string, int> best_scores;
-        for (const auto& path : order) {
-            int best = 0;
-            for (const auto* span : files.at(path).lines) best = std::max(best, score_of(span));
-            best_scores[path] = best;
-        }
+        for (const auto& path : order) best_scores[path] = 0;
+        for (const auto& [span, score] : cached_scores)
+            best_scores[span->path] = std::max(best_scores[span->path], score);
         std::set<string> identifier_files;
         bool any_identifier = std::ranges::any_of(ranked_terms, [](const string& term) {
             return term.find('_') != string::npos || term.size() >= 12;
         });
-        for (const auto& term : ranked_terms) {
-            if (!any_identifier) break;
-            if (term.find('_') == string::npos && term.size() < 12) continue;
-            for (const auto& [path, file] : files) {
-                if (identifier_files.contains(path)) continue;
-                for (const auto* span : file.lines) {
-                    if (span->text.find(term) == string::npos) {
-                        string folded = span->text;
-                        fold_ascii(folded);
-                        if (folded.find(term) == string::npos) continue;
-                    }
-                    identifier_files.insert(path);
+        if (any_identifier) {
+            for (const auto& [span, hit] : hits) {
+                if (identifier_files.contains(span->path)) continue;
+                for (const auto& term : ranked_terms) {
+                    if (term.find('_') == string::npos && term.size() < 12) continue;
+                    if (hit.folded.find(term) == string::npos) continue;
+                    identifier_files.insert(span->path);
                     break;
                 }
             }
@@ -771,18 +742,29 @@ std::vector<const Span*> select(Index& index, const Request& req, const Inventor
             return fx == fy ? a < b : fx > fy;
         });
         take_best(0, order.size());
+        for (const auto& path : order) {
+            auto* next = second_line(path);
+            if (next && placed.insert(next).second) ordered.push_back(next);
+        }
         for (size_t i = 0; i < depth_files && i < order.size(); ++i) {
             size_t added = 0;
-            for (auto* span : extra) {
-                if (span->path != order[i] || !placed.insert(span).second) continue;
+            auto extras = extra_by_path.find(order[i]);
+            if (extras == extra_by_path.end()) continue;
+            for (auto* span : extras->second) {
+                if (!placed.insert(span).second) continue;
                 ordered.push_back(span);
                 if (++added == 6) break;
             }
         }
-        for (auto* span : extra)
-            if (placed.insert(span).second) ordered.push_back(span);
+        for (const auto& path : order) {
+            auto extras = extra_by_path.find(path);
+            if (extras == extra_by_path.end()) continue;
+            for (auto* span : extras->second)
+                if (placed.insert(span).second) ordered.push_back(span);
+        }
         selected.swap(ordered);
     } else {
+        std::ranges::stable_sort(extra, better);
         selected.insert(selected.end(), extra.begin(), extra.end());
     }
     if (retrieval != "hybrid") return selected;

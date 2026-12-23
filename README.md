@@ -566,8 +566,9 @@ path and the source line. Dense and hybrid ranking drop dense-only files
 whose best line cosine is below the calibrated 0.42 floor, so an
 unanswerable query can return empty evidence. Lexical hits always survive
 that floor. Hybrid packing cites the highest-scoring matching line from each ranked
-file, then spends leftover budget on additional matching lines from the
-highest-ranked files. The model digest, query instruction, tokenization,
+file before it cites a second line from the same file, then spends leftover
+budget on additional matching lines from the highest-ranked files. A matching
+file is not dropped just because earlier files also have extra matching lines. The model digest, query instruction, tokenization,
 dimensions, pooling and path-line policy identify compatible vectors. The
 MCP server loads and hashes a model once per process and reloads only when
 the resolved file's device, inode, size, mtime or ctime changes. A symlinked
