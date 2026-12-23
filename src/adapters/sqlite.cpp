@@ -15,13 +15,14 @@ json::object object_from(const string& text, const char* error) {
 }
 
 namespace {
-void create_stat_cache(Database& db) {
-    db.exec("DROP TABLE IF EXISTS stat_cache;"
-            "CREATE TABLE stat_cache("
-            "path TEXT PRIMARY KEY, dev INTEGER, ino INTEGER, size INTEGER,"
-            "mtime_sec INTEGER, mtime_nsec INTEGER, ctime_sec INTEGER, ctime_nsec INTEGER,"
-            "indexed_sec INTEGER, indexed_nsec INTEGER, content_sha256 TEXT)");
-}
+// Created by schema 5 and never written by the builds that introduced it. Only path and
+// content_sha256 are used. The other columns stay null, so older builds can share the database.
+constexpr auto passed_table = R"SQL(
+            CREATE TABLE stat_cache(
+                path TEXT PRIMARY KEY, dev INTEGER, ino INTEGER, size INTEGER,
+                mtime_sec INTEGER, mtime_nsec INTEGER, ctime_sec INTEGER, ctime_nsec INTEGER,
+                content_sha256 TEXT);
+)SQL";
 }
 
 void Database::migrate() {
@@ -68,11 +69,8 @@ void Database::migrate() {
         version = "4";
     }
     if (version == "4") {
+        exec(passed_table);
         exec(R"SQL(
-            CREATE TABLE stat_cache(
-                path TEXT PRIMARY KEY, dev INTEGER, ino INTEGER, size INTEGER,
-                mtime_sec INTEGER, mtime_nsec INTEGER, ctime_sec INTEGER, ctime_nsec INTEGER,
-                content_sha256 TEXT);
             ALTER TABLE meta ADD COLUMN indexed_at_sec INTEGER DEFAULT 0;
             ALTER TABLE meta ADD COLUMN indexed_at_nsec INTEGER DEFAULT 0;
             ALTER TABLE meta ADD COLUMN index_dev INTEGER DEFAULT 0;
@@ -86,91 +84,60 @@ void Database::migrate() {
             ALTER TABLE meta ADD COLUMN git_identity TEXT DEFAULT '';
             PRAGMA user_version=5;
         )SQL");
-        version = "5";
-    }
-    if (version == "5") {
-        // Version 5 created the table but nothing filled it. Its meta columns stay unused.
-        create_stat_cache(*this);
-        exec("ALTER TABLE meta ADD COLUMN stat_policy TEXT DEFAULT ''; PRAGMA user_version=6");
-    } else if (version != "6") {
+    } else if (version != "5") {
         throw Error("unsupported_schema");
     }
 }
 
-StatCache load_stat_cache(Database& db) {
-    StatCache cache;
-    // The cache only saves work. Rows that cannot be read are dropped and every file is read again.
+void Database::load_passed() {
+    // These rows only save work. If they cannot be read or the rules differ, every check runs.
     try {
-        if (scalar(db, "SELECT COALESCE(stat_policy,'') FROM meta") != stat_policy()) {
-            cache.replace = true;
-            return cache;
-        }
-        Statement rows(db, "SELECT path,dev,ino,size,mtime_sec,mtime_nsec,ctime_sec,ctime_nsec,"
-                           "indexed_sec,indexed_nsec,COALESCE(content_sha256,'') FROM stat_cache");
+        string rules;
+        Statement rows(*this, "SELECT path,COALESCE(content_sha256,'') FROM stat_cache");
         while (rows.row()) {
-            Reading reading;
-            reading.stat.dev = static_cast<uint64_t>(rows.number64(1));
-            reading.stat.ino = static_cast<uint64_t>(rows.number64(2));
-            reading.stat.size = static_cast<uint64_t>(rows.number64(3));
-            reading.stat.mtime = {rows.number64(4), rows.number64(5)};
-            reading.stat.ctime = {rows.number64(6), rows.number64(7)};
-            reading.indexed = {rows.number64(8), rows.number64(9)};
-            reading.sha256 = rows.text(10);
-            cache.files[rows.text(0)].reading = std::move(reading);
+            // No file has an empty path, so that row names the rules the others passed.
+            auto path = rows.text(0);
+            if (path.empty()) rules = rows.text(1);
+            else passed.hashes.emplace(std::move(path), rows.text(1));
         }
-        Statement docs(db, "SELECT path,body FROM docs");
-        while (docs.row())
-            if (auto row = cache.files.find(docs.text(0)); row != cache.files.end())
-                row->second.text = docs.text(1);
-    } catch (const Error&) {
-        create_stat_cache(db);
-        cache.files.clear();
-        cache.replace = true;
-    }
-    return cache;
+        passed.current = rules == content_rules();
+    } catch (const Error&) {}
+    if (!passed.current) passed.hashes.clear();
 }
 
-StatWrites save_stat_cache(Database& db, const Inventory& inv, const StatCache& cache) {
-    StatWrites writes;
-    if (cache.replace) {
-        db.exec("DELETE FROM stat_cache");
-        Statement policy(db, "UPDATE meta SET stat_policy=?");
-        policy.bind(1, stat_policy());
-        policy.write();
-    }
-    // A file that is still racy gets no row, so it costs a read but never a repeated write.
-    Statement put(db, "INSERT OR REPLACE INTO stat_cache VALUES(?,?,?,?,?,?,?,?,?,?,?)");
-    for (const auto& [path, reading] : inv.readings) {
-        auto row = cache.files.find(path);
-        if (row != cache.files.end() && row->second.reading.indexed == reading.indexed) continue;
-        if (!settled(reading)) continue;
+void Database::forget_passed() {
+    // Replacing the table also repairs one that is missing or damaged.
+    exec("DROP TABLE IF EXISTS stat_cache");
+    exec(passed_table);
+    passed.hashes.clear();
+    passed.current = false;
+}
+
+void Database::store_passed(const Inventory& inv) {
+    if (!passed.current) forget_passed();
+    Statement put(*this, "INSERT OR REPLACE INTO stat_cache(path,content_sha256) VALUES(?,?)");
+    auto save = [&](const string& path, const string& hash) {
         put.bind(1, path);
-        put.bind64(2, static_cast<int64_t>(reading.stat.dev));
-        put.bind64(3, static_cast<int64_t>(reading.stat.ino));
-        put.bind64(4, static_cast<int64_t>(reading.stat.size));
-        put.bind64(5, reading.stat.mtime.sec);
-        put.bind64(6, reading.stat.mtime.nsec);
-        put.bind64(7, reading.stat.ctime.sec);
-        put.bind64(8, reading.stat.ctime.nsec);
-        put.bind64(9, reading.indexed.sec);
-        put.bind64(10, reading.indexed.nsec);
-        put.bind(11, reading.sha256);
+        put.bind(2, hash);
         put.write();
-        ++writes.stored;
+    };
+    if (!passed.current) save("", content_rules());
+    for (const auto& [path, hash] : inv.hashes) {
+        auto known = passed.hashes.find(path);
+        if (known == passed.hashes.end() || known->second != hash) save(path, hash);
     }
-    Statement drop(db, "DELETE FROM stat_cache WHERE path=?");
-    for (const auto& [path, _] : cache.files) {
-        auto reading = inv.readings.find(path);
-        if (reading != inv.readings.end() && settled(reading->second)) continue;
+    Statement drop(*this, "DELETE FROM stat_cache WHERE path=?");
+    for (const auto& [path, _] : passed.hashes) {
+        if (inv.hashes.contains(path)) continue;
         drop.bind(1, path);
         drop.write();
-        ++writes.dropped;
     }
-    return writes;
 }
 
 Index refresh(Database& db, const Inventory& inv, Embeddings& embeddings, const string& match,
               const string& prefix, bool defer_spans) {
+    // In the caller's transaction, so a failed verification discards these too.
+    db.store_passed(inv);
     Index result;
     string snapshot, model;
     {

@@ -7,6 +7,9 @@
 namespace lore {
 class Database {
     std::unique_ptr<sqlite3, decltype(&sqlite3_close)> db{nullptr, sqlite3_close};
+    PassedChecks passed;
+    ChecksOffer offer{passed};
+    void load_passed();
 public:
     explicit Database(const fs::path& path) {
         sqlite3* raw = nullptr;
@@ -19,8 +22,14 @@ public:
              "PRAGMA cache_size=-16000; PRAGMA temp_store=MEMORY; PRAGMA mmap_size=268435456;"
              "BEGIN IMMEDIATE");
         migrate();
+        // bind() names the folder after the root it belongs to.
+        passed.project = path.parent_path().filename().string();
+        load_passed();
     }
     void migrate();
+    // Keeps the hashes of files this scan found eligible, and forgets all others.
+    void store_passed(const Inventory&);
+    void forget_passed();
     sqlite3* get() const { return db.get(); }
     void exec(const char* sql) {
         if (sqlite3_exec(get(), sql, nullptr, nullptr, nullptr) != SQLITE_OK)
@@ -43,7 +52,6 @@ public:
         check(sqlite3_bind_text(stmt.get(), n, s.data(), static_cast<int>(s.size()), SQLITE_TRANSIENT));
     }
     void bind(int n, int i) { check(sqlite3_bind_int(stmt.get(), n, i)); }
-    void bind64(int n, int64_t i) { check(sqlite3_bind_int64(stmt.get(), n, i)); }
     void bind(int n, const std::vector<float>& v) {
         check(sqlite3_bind_blob(stmt.get(), n, v.data(), static_cast<int>(v.size() * sizeof(float)),
                                 SQLITE_TRANSIENT));
@@ -65,7 +73,6 @@ public:
         return {reinterpret_cast<const char*>(ptr), static_cast<size_t>(sqlite3_column_bytes(stmt.get(), i))};
     }
     int number(int i) { return sqlite3_column_int(stmt.get(), i); }
-    int64_t number64(int i) { return sqlite3_column_int64(stmt.get(), i); }
     std::vector<float> vector(int i) {
         int bytes = sqlite3_column_bytes(stmt.get(), i);
         if (bytes % sizeof(float)) throw Error("storage_corrupt");
@@ -76,9 +83,6 @@ public:
 };
 
 string scalar(Database&, const char* sql);
-struct StatWrites { size_t stored = 0, dropped = 0; };
-StatCache load_stat_cache(Database&);
-StatWrites save_stat_cache(Database&, const Inventory&, const StatCache&);
 json::object object_from(const string&, const char* error = "storage_corrupt");
 void update_files(Database&, const Inventory&, Embeddings&, bool replace);
 void record_facts(Database&, const Inventory&);

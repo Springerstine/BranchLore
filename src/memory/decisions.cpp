@@ -120,8 +120,9 @@ json::object operate(Database& db, const Inventory& inv, string_view op, const o
                  {"warning","Permanently remove this project's decisions, reports and search state."}});
         db.exec("DELETE FROM decisions; DELETE FROM events; DELETE FROM reports; DELETE FROM facts;"
                 "DELETE FROM receipts; DELETE FROM spans; DELETE FROM docs; DELETE FROM bindings;"
-                "DELETE FROM syntax_outputs; DELETE FROM guard_results; DELETE FROM stat_cache;"
+                "DELETE FROM syntax_outputs; DELETE FROM guard_results;"
                 "UPDATE meta SET project=lower(hex(randomblob(16))),snapshot='',model='',generation='',changed=0");
+        db.forget_passed();
         return {{"purged",true}};
     }
     auto reconcile = [&](const string& id, const string& status, const string& lineage,

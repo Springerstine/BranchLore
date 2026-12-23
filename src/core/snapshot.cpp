@@ -1,8 +1,9 @@
 #include "core/project.hpp"
 #include "adapters/git.hpp"
-#include "stat_policy.hpp"
+#include "content_rules.hpp"
 
 #include <boost/locale/utf.hpp>
+#include <boost/version.hpp>
 #include <openssl/evp.h>
 #include <dirent.h>
 #include <fcntl.h>
@@ -11,8 +12,8 @@
 #include <algorithm>
 #include <array>
 #include <cerrno>
+#include <cstdio>
 #include <cstdlib>
-#include <ctime>
 #include <fstream>
 #include <set>
 
@@ -419,23 +420,7 @@ ssize_t read_retry(int fd, void* buffer, size_t size) {
     return -1;
 }
 
-FileStat stat_of(const struct stat& st) {
-    FileStat out;
-    out.dev = static_cast<uint64_t>(st.st_dev);
-    out.ino = static_cast<uint64_t>(st.st_ino);
-    out.size = static_cast<uint64_t>(st.st_size);
-#ifdef __APPLE__
-    const auto &mtime = st.st_mtimespec, &ctime = st.st_ctimespec;
-#else
-    const auto &mtime = st.st_mtim, &ctime = st.st_ctim;
-#endif
-    out.mtime = {mtime.tv_sec, mtime.tv_nsec};
-    out.ctime = {ctime.tv_sec, ctime.tv_nsec};
-    return out;
-}
-
-// `steady` receives the descriptor's stat only if it is the same before and after the read.
-string read_file(int fd, size_t limit, std::optional<FileStat>* steady = nullptr) {
+string read_file(int fd, size_t limit) {
     struct stat st{};
     if (fstat(fd, &st) || !S_ISREG(st.st_mode) || st.st_nlink != 1)
         throw Error("blocked_path");
@@ -450,46 +435,29 @@ string read_file(int fd, size_t limit, std::optional<FileStat>* steady = nullptr
     char extra;
     auto n = read_retry(fd, &extra, 1);
     if (n != 0) throw Error("snapshot_changed");
-    if (steady) {
-        struct stat after{};
-        if (fstat(fd, &after)) throw Error("blocked_path");
-        if (after.st_nlink == 1 && stat_of(after) == stat_of(st)) *steady = stat_of(st);
-    }
     return result;
 }
 
-std::optional<string> read_entry(int directory, const string& name, size_t limit,
-                                 std::optional<FileStat>* steady = nullptr) {
+std::optional<string> read_entry(int directory, const string& name, size_t limit) {
     Descriptor file(openat(directory, name.c_str(), O_RDONLY | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC));
     if (file.fd < 0) {
         if (errno == ENOENT) return std::nullopt;
         throw Error("blocked_path");
     }
-    return read_file(file.fd, limit, steady);
+    return read_file(file.fd, limit);
 }
 
-// File timestamps come from the kernel's coarse CLOCK_REALTIME, which never runs ahead of this.
-Instant wall_clock() {
-    timespec now{};
-    if (clock_gettime(CLOCK_REALTIME, &now)) throw Error("clock_unavailable");
-    return {now.tv_sec, now.tv_nsec};
-}
+thread_local const PassedChecks* offered = nullptr;
 
-bool second_before(const Instant& then, const Instant& now) {
-    if (then.sec >= now.sec) return false;
-    return then.sec < now.sec - 1 || then.nsec <= now.nsec;
-}
+struct Walk {
+    const GitScope& git;
+    const Inventory* expected;
+    // Null when every check must run.
+    const std::map<string, string>* passed;
+    size_t hashed = 0, skipped = 0, checked = 0;
+};
 
-// Decides whether a file can stand on its earlier reading. Counts equal but untrusted stats.
-bool unchanged(const Reading& reading, const FileStat& stat, const Instant& now, ReadCounts& counts) {
-    if (reading.stat != stat) return false;
-    if (reading.indexed <= now && settled(reading)) return true;
-    ++counts.racy;
-    return false;
-}
-
-void walk(Descriptor& owner, const string& base, const GitScope& git, const Instant& started,
-          Inventory& inv, const Inventory* expected, StatCache* cache) {
+void walk(Descriptor& owner, const string& base, Walk& w, Inventory& inv) {
     const int directory = owner.fd;
     std::unique_ptr<DIR, decltype(&closedir)> entries(fdopendir(directory), closedir);
     if (!entries) throw Error("blocked_path");
@@ -509,7 +477,7 @@ void walk(Descriptor& owner, const string& base, const GitScope& git, const Inst
         struct stat st{};
         if (fstatat(directory, name.c_str(), &st, AT_SYMLINK_NOFOLLOW)) throw Error("snapshot_changed");
         bool dir = S_ISDIR(st.st_mode);
-        if (blocked(lower(name)) || (!dir && !S_ISREG(st.st_mode)) || git.ignored(path)) {
+        if (blocked(lower(name)) || (!dir && !S_ISREG(st.st_mode)) || w.git.ignored(path)) {
             inv.unavailable.push_back(path);
             ++inv.excluded;
             continue;
@@ -526,7 +494,7 @@ void walk(Descriptor& owner, const string& base, const GitScope& git, const Inst
                 ++inv.excluded;
             } else {
                 if (errno != ENOENT) throw Error("blocked_path");
-                walk(child, path + "/", git, started, inv, expected, cache);
+                walk(child, path + "/", w, inv);
             }
             continue;
         }
@@ -540,65 +508,68 @@ void walk(Descriptor& owner, const string& base, const GitScope& git, const Inst
             ++inv.partial;
             continue;
         }
-        // Everything above is checked on every scan. Only the read and the content checks below
-        // can be skipped, and only for a file they already accepted.
-        if (expected) {
-            auto known = expected->readings.find(path);
-            if (known != expected->readings.end() &&
-                unchanged(known->second, stat_of(st), started, inv.counts)) {
-                ++inv.counts.hits;
-                inv.files.try_emplace(path);
-                continue;
-            }
-        } else if (cache) {
-            auto row = cache->files.find(path);
-            if (row != cache->files.end() &&
-                unchanged(row->second.reading, stat_of(st), started, inv.counts) &&
-                digest(row->second.text) == row->second.reading.sha256) {
-                ++inv.counts.hits;
-                inv.readings.emplace(path, row->second.reading);
-                inv.files.emplace(path, std::move(row->second.text));
-                continue;
-            }
-        }
-        std::optional<FileStat> steady;
-        auto text = read_entry(directory, name, limit, &steady);
+        auto text = read_entry(directory, name, limit);
         if (!text) throw Error("snapshot_changed");
-        ++inv.counts.reads;
-        if (expected) {
-            auto prior = expected->files.find(path);
-            if (prior != expected->files.end()) {
-                if (*text != prior->second) throw Error("snapshot_changed");
-                inv.files.try_emplace(path);
-                continue;
-            }
+        auto sha256 = digest(*text);
+        ++w.hashed;
+        if (w.expected) {
+            auto prior = w.expected->files.find(path);
+            if (prior != w.expected->files.end() && *text != prior->second) throw Error("snapshot_changed");
         }
-        if (text->find('\0') != string::npos || !utf8(*text) || sensitive(without_bom(*text), path)) {
+        // Only the checks of these same bytes may be skipped, and only for content that passed them.
+        // The path is part of the match because some checks depend on the file name.
+        bool passed = false;
+        if (w.passed) {
+            auto known = w.passed->find(path);
+            passed = known != w.passed->end() && known->second == sha256;
+        }
+        ++(passed ? w.skipped : w.checked);
+        if (!passed && (text->find('\0') != string::npos || !utf8(*text) || sensitive(without_bom(*text), path))) {
             inv.unavailable.push_back(path);
             ++inv.excluded;
             continue;
         }
-        if (expected) throw Error("snapshot_changed");
-        if (cache && steady) inv.readings.emplace(path, Reading{*steady, started, digest(*text)});
+        if (w.expected) {
+            if (!w.expected->files.contains(path)) throw Error("snapshot_changed");
+            inv.files.try_emplace(path);
+            continue;
+        }
+        inv.hashes.emplace(path, std::move(sha256));
         inv.files.emplace(path, std::move(*text));
     }
 }
 
-Inventory inventory(const fs::path& root, const Inventory* expected, StatCache* cache) {
+Inventory inventory(const fs::path& root, const Inventory* expected) {
     Inventory inv;
-    // Taken before any stat or read, so a write during the scan always looks racy.
-    const auto started = wall_clock();
     GitScope git(root);
     inv.git_identity = git.identity;
     inv.git = !git.identity.empty();
     inv.lineage = inv.git ? git.lineage : "files";
     Descriptor directory(open(root.c_str(), O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC | O_RDONLY));
     if (directory.fd < 0) throw Error("blocked_path");
-    walk(directory, "", git, started, inv, expected, cache);
+    Walk w{git, expected, nullptr};
+    // Setting this only adds work, so it needs no protection.
+    const char* full = std::getenv("BRANCHLORE_FULL_CHECKS");
+    if (!full || string_view(full) != "1") {
+        if (expected) w.passed = &expected->hashes;
+        else if (offered && offered->current && offered->project == digest(root.string())) w.passed = &offered->hashes;
+    }
+    walk(directory, "", w, inv);
+    if (std::getenv("BRANCHLORE_PROFILE"))
+        std::fprintf(stderr, "profile_checks phase=%s hashed=%zu skipped=%zu checked=%zu\n",
+                     expected ? "verify" : "scan", w.hashed, w.skipped, w.checked);
     inv.partial_entries = inv.partial;
     std::sort(inv.unavailable.begin(), inv.unavailable.end());
     return inv;
 }
+}
+
+ChecksOffer::ChecksOffer(const PassedChecks& passed) : previous(offered) { offered = &passed; }
+ChecksOffer::~ChecksOffer() { offered = previous; }
+
+string content_rules() {
+    // Boost supplies the UTF-8 decoder. Everything else that decides is in the hashed sources.
+    return string(BRANCHLORE_CONTENT_RULES) + ":boost-" + std::to_string(BOOST_VERSION);
 }
 
 string digest(string_view data) {
@@ -691,36 +662,25 @@ void seal_inventory(Inventory& inv) {
     note_partial_lines(inv);
     Hash hash;
     hash.update("inventory-v1:" + inv.git_identity + ":" + std::to_string(inv.partial) + ":");
-    for (const auto& [path, text] : inv.files) {
+    for (const auto& [path, _] : inv.files) {
         hash.update(digest(path));
-        auto known = inv.readings.find(path);
-        hash.update(known != inv.readings.end() ? known->second.sha256 : digest(text));
+        hash.update(inv.hashes.at(path));
     }
     for (const auto& path : inv.unavailable) hash.update("excluded:" + digest(path));
     inv.snapshot = hash.finish();
 }
 }
 
-bool settled(const Reading& reading) {
-    // A whole-second ctime suggests a filesystem that stores no finer time, where one second is
-    // not a safe margin. ctime cannot be set from user space, so this rarely costs a real file.
-    return reading.stat.ctime.nsec != 0 && second_before(reading.stat.mtime, reading.indexed) &&
-           second_before(reading.stat.ctime, reading.indexed);
-}
-
-string stat_policy() { return BRANCHLORE_STAT_POLICY; }
-
-Inventory scan(const fs::path& root, StatCache* cache) {
-    auto inv = inventory(root, nullptr, cache);
+Inventory scan(const fs::path& root) {
+    auto inv = inventory(root, nullptr);
     seal_inventory(inv);
     return inv;
 }
 
-ReadCounts verify_snapshot(const fs::path& root, const Inventory& expected) {
-    auto observed = inventory(root, &expected, nullptr);
+void verify_snapshot(const fs::path& root, const Inventory& expected) {
+    auto observed = inventory(root, &expected);
     if (observed.git_identity != expected.git_identity || observed.partial_entries != expected.partial_entries ||
         observed.files.size() != expected.files.size() || observed.unavailable != expected.unavailable)
         throw Error("snapshot_changed");
-    return observed.counts;
 }
 }

@@ -28,32 +28,24 @@ struct Project {
     bool compact = false, grouped = false;
 };
 
-struct Instant {
-    int64_t sec = 0, nsec = 0;
-    auto operator<=>(const Instant&) const = default;
+// SHA-256 by path of content that passed the secret and content checks under the current rules.
+struct PassedChecks {
+    string project;
+    std::map<string, string> hashes;
+    // False when nothing stored can be used, so the next store starts over.
+    bool current = false;
 };
 
-struct FileStat {
-    uint64_t dev = 0, ino = 0, size = 0;
-    Instant mtime, ctime;
-    bool operator==(const FileStat&) const = default;
+// Scans are given only a root. While an offer lives, scans of its project on the same thread may
+// use these hashes, so the open Database owns one and nothing outlives its transaction.
+class ChecksOffer {
+    const PassedChecks* previous;
+public:
+    explicit ChecksOffer(const PassedChecks&);
+    ~ChecksOffer();
+    ChecksOffer(const ChecksOffer&) = delete;
+    ChecksOffer& operator=(const ChecksOffer&) = delete;
 };
-
-// What a full read of an eligible file established, and when that read began.
-struct Reading {
-    FileStat stat;
-    Instant indexed;
-    string sha256;
-};
-
-struct StatCache {
-    struct Row { Reading reading; string text; };
-    std::map<string, Row> files;
-    // Set when nothing stored may be reused, so the next save replaces every row.
-    bool replace = false;
-};
-
-struct ReadCounts { size_t hits = 0, reads = 0, racy = 0; };
 
 struct Inventory {
     string snapshot;
@@ -62,9 +54,8 @@ struct Inventory {
     size_t excluded = 0, partial = 0, partial_entries = 0;
     std::map<string, string> files;
     std::vector<string> unavailable;
-    // Recorded only while the stat cache is on, and only if the file held still while it was read.
-    std::map<string, Reading> readings;
-    ReadCounts counts;
+    // SHA-256 of every eligible file, from the same bytes as `files`.
+    std::map<string, string> hashes;
 };
 
 constexpr size_t max_line = 4096;
@@ -84,13 +75,10 @@ bool utf8(string_view text);
 string digest(string_view data);
 string digest_file(const fs::path& path);
 string lower(string text);
-// A null cache reads and checks every byte. Otherwise text is moved out of rows that are reused.
-Inventory scan(const fs::path& root, StatCache* cache);
-ReadCounts verify_snapshot(const fs::path& root, const Inventory& expected);
-// True when a later same-size rewrite could not have left these timestamps unchanged.
-bool settled(const Reading&);
-// Changes whenever the source that decides eligibility or its limits changes.
-string stat_policy();
+// Identifies the source that decides which content is eligible.
+string content_rules();
+Inventory scan(const fs::path& root);
+void verify_snapshot(const fs::path& root, const Inventory& expected);
 std::optional<string> read_local(const fs::path& root, const fs::path& relative, size_t limit);
 
 class Embeddings {
