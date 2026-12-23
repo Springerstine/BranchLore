@@ -306,6 +306,78 @@ class Slice(unittest.TestCase):
         self.assertEqual(self.query("load_token")["evidence"][0]["path"], "call.py")
         self.assertEqual(self.query("your_api_key")["evidence"][0]["path"], "place.py")
 
+    def test_quoted_and_unquoted_assigned_secret_boundaries(self):
+        hidden = {
+            "horse.py": "pass" + "word" + " = " + '"' + "correct" + "horse" + '"\n',
+            "camel.py": "pass" + "word" + " = " + '"' + "correct" + "Horse" + '"\n',
+            "snake.py": "pass" + "word" + " = " + '"' + "fake_" + "password_value" + '"\n',
+            "dotted.py": "pass" + "word" + " = " + '"' + "fake." + "password.99" + '"\n',
+            "dollar.py": "pass" + "word" + " = " + '"' + "$ecret" + "Value99" + '"\n',
+            "broken.py": "pass" + "word" + " = " + '"' + "FakePass" + "(123" + '"\n',
+            "environ.py": "pass" + "word" + " = " + '"' + "myenviron" + "secret" + '"\n',
+            "plain.env.txt": "DB_" + "PASSWORD" + "=" + "Fake" + "Password123" + "\n",
+        }
+        visible = {
+            "vars.py": "pass" + "word" + " = dbPassword\n" + "secret = config.secret\n",
+            "env.py": "api_key = process.env.STRIPE_API_KEY\n",
+            "lookup.py": "token = os.getenv('STRIPE_API_KEY')\n",
+            "call.py": "token = load_token()\n",
+            "place.py": "pass" + "word" + " = 'your_api_key'\n" + "secret = 'changeme'\n",
+            "ident.py": "pass" + "word" + " = DefaultPassword\n",
+        }
+        for name, text in {**hidden, **visible}.items():
+            (self.root / name).write_text(text)
+        status = self.cli("status")
+        self.assertGreaterEqual(status["excluded"], len(hidden))
+        hidden_paths = set(hidden)
+        for task in ("correcthorse", "correctHorse", "fake_password_value", "fake.password.99",
+                     "$ecretValue99", "FakePass", "myenvironsecret", "FakePassword123"):
+            found = {span["path"] for span in self.query(task)["evidence"]}
+            self.assertFalse(found & hidden_paths, task)
+        self.assertEqual(self.query("dbPassword")["evidence"][0]["path"], "vars.py")
+        self.assertEqual(self.query("config.secret")["evidence"][0]["path"], "vars.py")
+        self.assertEqual(self.query("process.env.STRIPE_API_KEY")["evidence"][0]["path"], "env.py")
+        self.assertEqual(self.query("os.getenv")["evidence"][0]["path"], "lookup.py")
+        self.assertEqual(self.query("load_token")["evidence"][0]["path"], "call.py")
+        self.assertEqual(self.query("your_api_key")["evidence"][0]["path"], "place.py")
+        self.assertEqual(self.query("changeme")["evidence"][0]["path"], "place.py")
+        self.assertEqual(self.query("DefaultPassword")["evidence"][0]["path"], "ident.py")
+
+    def test_unquoted_config_literals_and_mixed_case_templates(self):
+        hidden = {
+            "plain.yaml": "pass" + "word" + ": " + "correct" + "horse" + "\n",
+            "snake.env.txt": "DB_" + "PASSWORD" + "=" + "fake_" + "password_value" + "\n",
+            "call.yaml": "pass" + "word" + ": " + "FakePass" + "(" + "correct" + "horsebattery" + ")\n",
+            "environ.yaml": "pass" + "word" + ": os.environ[" + "FakeSecret" + "99]\n",
+            "source.py": "pass" + "word" + " = " + "correct" + "horse" + "\n",
+            "quoted_dollar.py": "pass" + "word" + " = " + '"' + "$ecret" + "Value" + '"\n',
+            "plain_dollar.py": "pass" + "word" + " = $" + "ecret" + "Value\n",
+        }
+        visible = {
+            "vars.py": "pass" + "word" + " = dbPassword\n" + "secret = config.secret\n",
+            "lookup.py": "token = os.getenv('STRIPE_API_KEY')\n"
+                         "api_key = os.environ['STRIPE_KEY']\n",
+            "call.py": "token = load_token()\n",
+            "tmpl.yaml": "pass" + "word" + ": ${API_KEY}\n" + "secret: $STRIPE_API_KEY\n",
+            "place.py": "pass" + "word" + " = DefaultPassword\n",
+        }
+        for name, text in {**hidden, **visible}.items():
+            (self.root / name).write_text(text)
+        status = self.cli("status")
+        self.assertGreaterEqual(status["excluded"], len(hidden))
+        hidden_paths = set(hidden)
+        for task in ("correcthorse", "fake_password_value", "correcthorsebattery",
+                     "FakeSecret99", "$ecretValue"):
+            found = {span["path"] for span in self.query(task)["evidence"]}
+            self.assertFalse(found & hidden_paths, task)
+        self.assertEqual(self.query("dbPassword")["evidence"][0]["path"], "vars.py")
+        self.assertEqual(self.query("os.getenv")["evidence"][0]["path"], "lookup.py")
+        self.assertEqual(self.query("os.environ")["evidence"][0]["path"], "lookup.py")
+        self.assertEqual(self.query("load_token")["evidence"][0]["path"], "call.py")
+        self.assertEqual(self.query("API_KEY")["evidence"][0]["path"], "tmpl.yaml")
+        self.assertEqual(self.query("STRIPE_API_KEY")["evidence"][0]["path"], "tmpl.yaml")
+        self.assertEqual(self.query("DefaultPassword")["evidence"][0]["path"], "place.py")
+
     def test_hybrid_multiline_doc_does_not_crowd_out_later_files(self):
         readme = ["# Notes"] + [
             "Where does the code search the repository index for retrieval budget packing line "
@@ -322,6 +394,38 @@ class Slice(unittest.TestCase):
         self.assertIn("README.md", paths)
         self.assertLess(paths.index("later.cpp"), 8)
 
+    def test_hybrid_pass_two_adds_extra_matches_when_budget_allows(self):
+        (self.root / "first.txt").write_text(
+            "budgetPacking token first\nbudgetPacking token extra-one\nbudgetPacking token extra-two\n")
+        (self.root / "second.txt").write_text("budgetPacking token later\n")
+        packet = self.cli("context", "--task", "budgetPacking token", "--budget-bytes", "8192",
+                          "--retrieval", "hybrid")
+        texts = [span["text"] for span in packet["evidence"]]
+        paths = [span["path"] for span in packet["evidence"]]
+        self.assertIn("first.txt", paths)
+        self.assertIn("second.txt", paths)
+        self.assertGreaterEqual(sum(1 for text in texts if "budgetPacking token" in text), 3)
+        self.assertTrue(any("extra-one" in text or "extra-two" in text for text in texts))
+
+    def test_hybrid_tight_budget_keeps_one_line_per_file(self):
+        (self.root / "first.txt").write_text(
+            "tightBudget token first\n" + "tightBudget token extra\n" * 12)
+        (self.root / "second.txt").write_text("tightBudget token later\n")
+        packet = self.cli("context", "--task", "tightBudget token", "--budget-bytes", "2048",
+                          "--retrieval", "hybrid")
+        paths = [span["path"] for span in packet["evidence"]]
+        self.assertIn("first.txt", paths)
+        self.assertIn("second.txt", paths)
+        first_hits = [span for span in packet["evidence"] if span["path"] == "first.txt"]
+        self.assertEqual(first_hits[0]["start"], 1)
+
+    def test_architecture_on_with_hybrid_retrieval(self):
+        packet = self.cli("context", "--task", "stale", "--budget-bytes", "8192",
+                          "--retrieval", "hybrid", "--architecture", "on")
+        self.assertTrue(packet["evidence"])
+        self.assertIn("architecture", packet)
+        self.assertEqual(packet["evidence"][0]["path"], "check.txt")
+
     def test_git_status_refresh_does_not_change_snapshot(self):
         self.revisions()
         before = self.cli("status")
@@ -334,6 +438,22 @@ class Slice(unittest.TestCase):
         self.git("add", "check.txt")
         staged = self.cli("status")
         self.assertNotEqual(after["snapshot"], staged["snapshot"])
+
+    def test_symlinked_git_index_fails_closed(self):
+        self.revisions()
+        index = self.root / ".git/index"
+        target = self.base / "index-target"
+        target.write_bytes(index.read_bytes())
+        index.unlink()
+        index.symlink_to(target)
+        self.cli("status", error="invalid_git_index")
+        index.unlink()
+        index.symlink_to(self.base / "missing-index")
+        self.cli("status", error="invalid_git_index")
+        index.unlink()
+        target.write_bytes(target.read_bytes())
+        os.link(target, index)
+        self.cli("status", error="invalid_git_index")
 
     def test_compact_around_fallback_keeps_match(self):
         lines = []

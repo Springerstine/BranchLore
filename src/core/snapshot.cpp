@@ -155,36 +155,195 @@ bool secret_key_at(const string& lower_text, size_t pos, size_t len) {
     return true;
 }
 
-bool reference_value(string value) {
-    if (value.empty()) return true;
-    auto lowered = lower(value);
-    if (value.front() == '$' || value.find("${") != string::npos || value.find('(') != string::npos ||
-        value.find("os.environ") != string::npos || value.find("getenv") != string::npos ||
-        value.find("environ") != string::npos || value.find("process.env") != string::npos)
-        return true;
-    if ((value.front() == '<' && value.back() == '>') || lowered == "changeme" || lowered == "placeholder" ||
-        lowered == "example" || lowered == "password" || lowered == "secret" || lowered == "todo" ||
-        lowered.starts_with("your_") || lowered.starts_with("xxx"))
-        return true;
-    bool identifier = true, dotted = false, snake = false, upper = false, digit = false;
+bool ident_start(char c) {
+    return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || c == '_';
+}
+
+bool ident_char(char c) {
+    return ident_start(c) || (c >= '0' && c <= '9');
+}
+
+bool ident_name(string_view value) {
+    if (value.empty() || !ident_start(value.front())) return false;
+    for (char c : value) if (!ident_char(c)) return false;
+    return true;
+}
+
+bool digit_run(string_view value) {
+    int run = 0;
     for (char c : value) {
-        if (c == '.') dotted = true;
-        else if (c == '_') snake = true;
-        else if (!name_char(c)) { identifier = false; break; }
-        if (c >= 'A' && c <= 'Z') upper = true;
-        if (c >= '0' && c <= '9') digit = true;
+        if (c >= '0' && c <= '9') {
+            if (++run >= 2) return true;
+        } else run = 0;
     }
-    if (!identifier) return false;
-    // Member access and snake_case names are references. Letter-only camelCase
-    // starting lowercase is also a reference. Alphanumeric literals, including
-    // PascalCase and values with digits, are treated as assigned secrets.
-    if (dotted || snake) return true;
-    if (!digit && !upper) return true;
-    if (!digit && value.front() >= 'a' && value.front() <= 'z' && upper) return true;
     return false;
 }
 
-bool assigned_secret(const string& text) {
+bool placeholder_value(const string& value) {
+    auto lowered = lower(value);
+    return (value.size() >= 2 && value.front() == '<' && value.back() == '>') ||
+           lowered == "changeme" || lowered == "placeholder" || lowered == "example" ||
+           lowered == "password" || lowered == "secret" || lowered == "todo" ||
+           lowered.starts_with("your_") || lowered.starts_with("xxx");
+}
+
+bool env_name(string_view name) {
+    if (name.empty()) return false;
+    auto start = [](char c) { return (c >= 'A' && c <= 'Z') || c == '_'; };
+    auto rest = [&](char c) { return start(c) || (c >= '0' && c <= '9'); };
+    if (!start(name.front())) return false;
+    for (char c : name) if (!rest(c)) return false;
+    return true;
+}
+
+bool env_template(string_view value) {
+    string_view name;
+    if (value.size() >= 4 && value.starts_with("${") && value.back() == '}')
+        name = value.substr(2, value.size() - 3);
+    else if (value.size() >= 2 && value.front() == '$')
+        name = value.substr(1);
+    else return false;
+    // Real templates use uppercase env-var names. Mixed-case $name values
+    // such as $ecretValue are treated as assigned secrets.
+    return env_name(name);
+}
+
+bool balanced_wrap(string_view value, string_view prefix, char close) {
+    if (value.size() <= prefix.size() || !value.starts_with(prefix) || value.back() != close)
+        return false;
+    int depth = 0;
+    char quote = 0;
+    for (size_t i = prefix.size() - 1; i < value.size(); ++i) {
+        char c = value[i];
+        if (quote) {
+            if (c == quote) quote = 0;
+            continue;
+        }
+        if (c == '"' || c == '\'') { quote = c; continue; }
+        if (c == prefix.back()) ++depth;
+        else if (c == close) {
+            if (--depth == 0) return i + 1 == value.size() && quote == 0;
+            if (depth < 0) return false;
+        }
+    }
+    return false;
+}
+
+bool member_ref(string_view value);
+
+string_view trim_view(string_view value) {
+    while (!value.empty() && (value.front() == ' ' || value.front() == '\t')) value.remove_prefix(1);
+    while (!value.empty() && (value.back() == ' ' || value.back() == '\t')) value.remove_suffix(1);
+    return value;
+}
+
+bool quoted_text(string_view value) {
+    value = trim_view(value);
+    return value.size() >= 2 && ((value.front() == '\'' && value.back() == '\'') ||
+                                 (value.front() == '"' && value.back() == '"'));
+}
+
+bool quoted_lookup(string_view value, string_view prefix, char close) {
+    if (!balanced_wrap(value, prefix, close)) return false;
+    return quoted_text(value.substr(prefix.size(), value.size() - prefix.size() - 1));
+}
+
+bool ident_has_upper(string_view value) {
+    for (char c : value) if (c >= 'A' && c <= 'Z') return true;
+    return false;
+}
+
+bool config_path(string_view path) {
+    auto lowered = lower(string(path));
+    if (lowered.find(".env.") != string::npos || lowered.ends_with(".env") ||
+        lowered.ends_with(".env.txt"))
+        return true;
+    for (auto suffix : {".yaml", ".yml", ".json", ".ini", ".cfg", ".conf", ".toml", ".properties"})
+        if (lowered.ends_with(suffix)) return true;
+    return false;
+}
+
+bool lookup_form(string_view value) {
+    if (env_template(value)) return true;
+    if (quoted_lookup(value, "os.environ[", ']')) return true;
+    if (quoted_lookup(value, "os.getenv(", ')')) return true;
+    if (value.starts_with("process.env.") && ident_name(value.substr(12))) return true;
+    auto open = value.find('(');
+    if (open == string_view::npos) return false;
+    auto callee = value.substr(0, open);
+    if (!balanced_wrap(value, value.substr(0, open + 1), ')')) return false;
+    if (member_ref(callee) && callee.find('.') != string_view::npos) return true;
+    if (!ident_name(callee)) return false;
+    auto args = trim_view(value.substr(open + 1, value.size() - open - 2));
+    // Keep empty calls and quoted-argument calls. A bare argument such as
+    // FakePass(correcthorsebattery) is an assigned literal, not a lookup.
+    return args.empty() || quoted_text(args);
+}
+
+bool member_ref(string_view value) {
+    if (value.empty() || digit_run(value)) return false;
+    size_t start = 0;
+    while (start <= value.size()) {
+        auto dot = value.find('.', start);
+        auto part = value.substr(start, dot == string_view::npos ? value.size() - start : dot - start);
+        if (!ident_name(part)) return false;
+        if (dot == string_view::npos) return true;
+        start = dot + 1;
+    }
+    return false;
+}
+
+bool source_reference(string_view value) {
+    if (lookup_form(value)) return true;
+    if (member_ref(value) && value.find('.') != string_view::npos) return true;
+    // Source references keep camelCase/PascalCase names. All-lowercase and
+    // snake_case unquoted values are treated as literals.
+    return ident_name(value) && ident_has_upper(value) && !digit_run(value);
+}
+
+bool reference_value(string value, bool quoted, bool config) {
+    if (value.empty()) return true;
+    if (placeholder_value(value)) return true;
+    // Quoted literals are secrets unless they are placeholders or a strict
+    // uppercase ${VAR}/$VAR template. Config files treat unquoted identifier
+    // shapes as literals; source files may keep real references and lookups.
+    if (quoted) return env_template(value);
+    if (config) return lookup_form(value);
+    return source_reference(value);
+}
+
+string unquoted_assigned_value(const string& text, size_t begin) {
+    size_t i = begin;
+    int depth = 0;
+    char quote = 0;
+    while (i < text.size()) {
+        char c = text[i];
+        if (quote) {
+            if (c == quote) quote = 0;
+            ++i;
+            continue;
+        }
+        if (c == '"' || c == '\'') {
+            if (!depth) break;
+            quote = c;
+            ++i;
+            continue;
+        }
+        if (c == '(' || c == '[') { ++depth; ++i; continue; }
+        if (c == ')' || c == ']') {
+            if (depth) --depth;
+            ++i;
+            continue;
+        }
+        if (!depth && (c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == ',' ||
+                       c == ';' || c == '\\'))
+            break;
+        ++i;
+    }
+    return text.substr(begin, i - begin);
+}
+
+bool assigned_secret(const string& text, bool config) {
     auto lower_text = lower(text);
     for (auto key : {"password", "passwd", "pwd", "secret", "api_key", "apikey", "api-key", "token"}) {
         size_t pos = 0;
@@ -198,20 +357,17 @@ bool assigned_secret(const string& text) {
                 ++i;
                 while (i < text.size() && (text[i] == ' ' || text[i] == '\t')) ++i;
                 string value;
+                bool quoted = false;
                 if (i < text.size() && (text[i] == '"' || text[i] == '\'')) {
+                    quoted = true;
                     char quote = text[i++];
                     size_t begin = i;
                     while (i < text.size() && text[i] != quote && text[i] != '\n' && text[i] != '\r') ++i;
                     if (i < text.size() && text[i] == quote) value = text.substr(begin, i - begin);
                 } else {
-                    size_t begin = i;
-                    while (i < text.size() && text[i] != ' ' && text[i] != '\t' && text[i] != '\n' &&
-                           text[i] != '\r' && text[i] != ',' && text[i] != ';' && text[i] != '"' &&
-                           text[i] != '\'' && text[i] != '\\')
-                        ++i;
-                    value = text.substr(begin, i - begin);
+                    value = unquoted_assigned_value(text, i);
                 }
-                if (value.size() >= 8 && !reference_value(value)) return true;
+                if (value.size() >= 8 && !reference_value(value, quoted, config)) return true;
             }
             ++pos;
         }
@@ -219,13 +375,13 @@ bool assigned_secret(const string& text) {
     return false;
 }
 
-bool sensitive(const string& text) {
+bool sensitive(const string& text, const string& path) {
     return pem_private_key(text) || aws_key(text) ||
            prefixed_token(text, "ghp_", 40) || prefixed_token(text, "gho_", 40) ||
            prefixed_token(text, "ghu_", 40) || prefixed_token(text, "ghs_", 40) ||
            prefixed_token(text, "ghr_", 40) || prefixed_token(text, "github_pat_", 20) ||
            prefixed_token(text, "sk-proj-", 20) || prefixed_token(text, "sk-", 32) ||
-           jwt_token(text) || url_password(text) || assigned_secret(text);
+           jwt_token(text) || url_password(text) || assigned_secret(text, config_path(path));
 }
 
 bool blocked(const string& name) {
@@ -252,11 +408,13 @@ struct Descriptor {
 };
 
 ssize_t read_retry(int fd, void* buffer, size_t size) {
-    for (;;) {
+    for (int attempt = 0; attempt < 64; ++attempt) {
         auto n = read(fd, buffer, size);
         if (n < 0 && errno == EINTR) continue;
         return n;
     }
+    errno = EINTR;
+    return -1;
 }
 
 string read_file(int fd, size_t limit) {
@@ -349,7 +507,7 @@ void walk(Descriptor& owner, const string& base, const GitScope& git,
                 continue;
             }
         }
-        if (text->find('\0') != string::npos || !utf8(*text) || sensitive(without_bom(*text))) {
+        if (text->find('\0') != string::npos || !utf8(*text) || sensitive(without_bom(*text), path)) {
             inv.unavailable.push_back(path);
             ++inv.excluded;
             continue;

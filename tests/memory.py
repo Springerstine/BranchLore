@@ -360,6 +360,34 @@ class Memory(unittest.TestCase):
         self.assertEqual(withheld, self.context(*args))
         self.assertEqual(self.call("inspect")["decisions"][0]["status"], "needs_review")
 
+    def test_stored_needs_review_and_drifted_pending_omit_withheld_reason(self):
+        revision = self.approve()
+        (self.root / "check.txt").write_text("stale = changed_anchor\n")
+        first = self.call("inspect", "--id", revision)
+        self.assertEqual(first["status"], "needs_review")
+        stored = self.call("inspect", "--id", revision)
+        self.assertEqual(stored["stored_status"], "needs_review")
+        self.assertEqual(stored["status"], "needs_review")
+        self.assertNotIn("withheld_reason", stored)
+        pending = self.submit("propose", dict(self.note, lesson="Still pending after drift"))
+        env = {"PATH": os.environ["PATH"], "HOME": str(self.base),
+               "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull}
+        def git(*args):
+            subprocess.check_output(
+                ["git", "-c", "user.name=Fixture", "-c", "user.email=test@example.invalid",
+                 "-c", "core.hooksPath=/dev/null", *args], cwd=self.root, env=env)
+        git("init", "-q", "-b", "main")
+        git("add", ".")
+        git("commit", "-qm", "drift pending")
+        inspected = self.call("inspect", "--id", pending["id"])
+        self.assertEqual(inspected["status"], "pending")
+        self.assertEqual(inspected["stored_status"], "pending")
+        self.assertNotIn("withheld_reason", inspected)
+        listed = {item["id"]: item for item in self.call("inspect")["decisions"]}
+        self.assertEqual(listed[pending["id"]]["status"], "pending")
+        self.assertNotIn("withheld_reason", listed[pending["id"]])
+        self.assertNotIn("withheld_reason", listed[revision])
+
     def test_disputed_contrasts(self):
         self.approve(self.guarded())
         self.approve(dict(self.guarded(), lesson="Consult a maintainer instead"))
