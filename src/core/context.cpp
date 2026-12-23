@@ -189,10 +189,7 @@ std::vector<string> distinctive_terms(const std::vector<string>& terms) {
 bool affix_hit_view(string_view token, string_view term) {
     if (token == term) return true;
     if (term.size() < 4 || token.size() <= term.size()) return false;
-    if (token.starts_with(term)) return true;
-    if (!token.ends_with(term)) return false;
-    auto rem = token.size() - term.size();
-    return rem <= 2 || token[rem - 1] == '_';
+    return token.starts_with(term) || token.ends_with(term);
 }
 
 bool token_hit(string_view token, string_view term) {
@@ -218,8 +215,6 @@ bool term_on_line(string_view line, const std::vector<Piece>& tokens, const stri
             auto sep = token.find('_', start);
             auto part = token.substr(start, sep == string::npos ? token.size() - start : sep - start);
             if (part == term) return true;
-            if (part.size() > term.size() && part.ends_with(term) && part.size() - term.size() <= 2)
-                return true;
             start = sep == string::npos ? token.size() + 1 : sep + 1;
         }
     }
@@ -553,18 +548,6 @@ std::vector<const Span*> select(Index& index, const Request& req, const Inventor
         }
         if (exact_token) score += 16;
         if (only_quoted) score -= 24;
-        if (std::ranges::find(ranked_terms, "check") != ranked_terms.end() ||
-            std::ranges::find(ranked_terms, "validate") != ranked_terms.end()) {
-            string_view head = hit.folded;
-            while (!head.empty() && (head.front() == ' ' || head.front() == '\t')) head.remove_prefix(1);
-            if (head.starts_with("if ") || head.starts_with("if(")) score += 36;
-        }
-        if (std::ranges::find(ranked_terms, "error") != ranked_terms.end() ||
-            std::ranges::find(ranked_terms, "handled") != ranked_terms.end()) {
-            string_view head = hit.folded;
-            while (!head.empty() && (head.front() == ' ' || head.front() == '\t')) head.remove_prefix(1);
-            if (head.starts_with("except ") || head.starts_with("except:")) score += 48;
-        }
         string_view trimmed = hit.folded;
         while (!trimmed.empty() && (trimmed.front() == ' ' || trimmed.front() == '\t')) trimmed.remove_prefix(1);
         auto trim_tokens = token_spans(trimmed);
@@ -572,7 +555,6 @@ std::vector<const Span*> select(Index& index, const Request& req, const Inventor
         bool name_matches = false;
         for (const auto& term : ranked_terms) {
             if (name == term) name_matches = true;
-            if (name.size() > term.size() && name.starts_with(term) && term.size() >= 4) name_matches = true;
         }
         hit.definition = looks_like_definition(trimmed) && name_matches && matched;
         if (hit.definition) score += 48;
@@ -595,14 +577,17 @@ std::vector<const Span*> select(Index& index, const Request& req, const Inventor
         string folded;
         for (const auto* span : file.lines) {
             folded.assign(span->text);
-            fold_ascii(folded);
+            if (folded.find_first_of("ABCDEFGHIJKLMNOPQRSTUVWXYZ") != string::npos) fold_ascii(folded);
             auto trimmed = trimmed_view(folded);
             if (in_doc || prose_line(trimmed)) prose.insert(span);
             while (!open_defs.empty() && span->text.find_first_not_of(" \t") != string::npos &&
                    indent_of(span->text) <= indent_of(open_defs.back()->text))
                 open_defs.pop_back();
             if (!open_defs.empty()) enclosing[span] = open_defs.back();
-            if (!prose.contains(span) && looks_like_definition(trimmed)) open_defs.push_back(span);
+            if (!prose.contains(span) && (trimmed.find('(') != string_view::npos || trimmed.starts_with("def ") ||
+                                          trimmed.starts_with("class ")) &&
+                looks_like_definition(trimmed))
+                open_defs.push_back(span);
             for (string_view mark : {string_view("\"\"\""), string_view("'''")}) {
                 size_t pos = 0;
                 int count = 0;
@@ -779,12 +764,6 @@ std::vector<const Span*> select(Index& index, const Request& req, const Inventor
         auto identifier_file = [&](const string& path) { return identifier_files.contains(path); };
         std::ranges::stable_sort(order, [&](const string& a, const string& b) {
             if (named(a) != named(b)) return named(a);
-            auto impl = [](const string& path) {
-                return !path.starts_with("tests/") && !path.starts_with("docs/") &&
-                       !path.starts_with("examples/") && !path.ends_with(".md") &&
-                       !path.ends_with(".rst");
-            };
-            if (impl(a) != impl(b)) return impl(a);
             if (identifier_file(a) != identifier_file(b)) return identifier_file(a);
             auto x = best_scores[a], y = best_scores[b];
             if (x != y) return x > y;

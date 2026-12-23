@@ -205,9 +205,9 @@ check reports or structural views. Use normal `context` for those, or for
 anchors, retrieval options and experiments. Source filtering is unchanged.
 Line ranking prefers a query-matching definition or code line over a
 docstring, comment, import, or file header. An exact token match ranks
-ahead of a prefix match, a match inside a string literal ranks lower, and
-a definition bonus applies only when the defined name itself matches the
-query. `--budget-bytes` is a hard ceiling on the
+ahead of a prefix match, a match found only inside a string literal ranks
+lower, and a definition bonus applies only when the defined name itself
+matches a query term. `--budget-bytes` is a hard ceiling on the
 serialized packet plus the trailing newline written by the CLI and MCP
 server.
 
