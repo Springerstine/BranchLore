@@ -25,11 +25,17 @@ cmake -S "$base/libgit2" -B "$base/git-build" -G Ninja \
 cmake --build "$base/git-build" --parallel 3 --target install
 
 metal=OFF
-if [ "$(uname -s)" = Darwin ]; then metal=ON; fi
+rpath='$ORIGIN'
+if [ "$(uname -s)" = Darwin ]; then
+    metal=ON
+    rpath='@loader_path'
+fi
 cmake -S "$base/llama.cpp" -B "$base/llama-build" -G Ninja \
     -DCMAKE_INSTALL_PREFIX="$base/llama" -DCMAKE_BUILD_TYPE=Release \
     -DLLAMA_BUILD_COMMON=OFF -DLLAMA_BUILD_TESTS=OFF -DLLAMA_BUILD_TOOLS=OFF \
     -DLLAMA_BUILD_EXAMPLES=OFF -DLLAMA_BUILD_SERVER=OFF -DLLAMA_OPENSSL=OFF \
     -DGGML_METAL="$metal" -DGGML_METAL_EMBED_LIBRARY=ON -DGGML_RPC=OFF \
-    -DGGML_NATIVE=OFF -DBUILD_SHARED_LIBS=ON -DCMAKE_BUILD_WITH_INSTALL_RPATH=ON
+    -DGGML_NATIVE=OFF -DBUILD_SHARED_LIBS=ON -DCMAKE_BUILD_WITH_INSTALL_RPATH=ON \
+    -DCMAKE_INSTALL_RPATH="$rpath" -DCMAKE_INSTALL_RPATH_USE_LINK_PATH=OFF \
+    -DCMAKE_BUILD_RPATH_USE_ORIGIN=ON
 cmake --build "$base/llama-build" --parallel 4 --target install

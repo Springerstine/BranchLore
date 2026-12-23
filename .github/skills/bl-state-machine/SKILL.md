@@ -37,6 +37,7 @@ revision may be out of scope, or withheld without a status change.
 | pending | Human approves | Current lineage, complete inventory, valid fingerprints and proposal, confirmation | approved; event recorded |
 | pending | Human attempts approval | Anchor fingerprint mismatch | `proposal_changed`; stays pending |
 | approved | Context evaluates drift | Defining anchor changed, memory enabled, matching lineage | needs_review on publication; advice withheld |
+| approved | Context evaluates lineage | Branch or HEAD commit differs; anchors unchanged | Report needs_review for this snapshot; stored status stays approved; advice withheld; switching back restores the approval |
 | needs_review | Human approves same revision | Not pending | `invalid_transition`; no approval |
 
 ```mermaid

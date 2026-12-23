@@ -2,6 +2,8 @@
 
 #include <cmath>
 #include <fstream>
+#include <mutex>
+#include <sys/stat.h>
 #ifdef BRANCHLORE_LLAMA
 #include <gguf.h>
 #include <llama.h>
@@ -20,6 +22,22 @@ struct Backend {
     }
     ~Backend() { llama_backend_free(); }
 };
+
+Backend& backend() {
+    static Backend instance;
+    return instance;
+}
+
+struct Batch {
+    llama_batch batch;
+    explicit Batch(int tokens) : batch(llama_batch_init(tokens, 0, 1)) {
+        if (!batch.token || !batch.pos || !batch.n_seq_id || !batch.seq_id || !batch.logits)
+            throw ModelError("model_batch_failed");
+    }
+    ~Batch() { llama_batch_free(batch); }
+    Batch(const Batch&) = delete;
+    Batch& operator=(const Batch&) = delete;
+};
 }
 
 struct Embeddings::Model {
@@ -31,7 +49,74 @@ struct Embeddings::Model {
 struct Embeddings::Model {};
 #endif
 
+struct ModelIdentity {
+    dev_t device = 0;
+    ino_t inode = 0;
+    off_t size = 0;
+    timespec mtime{};
+    timespec ctime{};
+    bool valid = false;
+};
+
+bool same_identity(const ModelIdentity& a, const ModelIdentity& b) {
+    return a.valid && b.valid && a.device == b.device && a.inode == b.inode && a.size == b.size &&
+           a.mtime.tv_sec == b.mtime.tv_sec && a.mtime.tv_nsec == b.mtime.tv_nsec &&
+           a.ctime.tv_sec == b.ctime.tv_sec && a.ctime.tv_nsec == b.ctime.tv_nsec;
+}
+
+ModelIdentity identity_of(const fs::path& path) {
+    ModelIdentity id;
+    std::error_code ec;
+    auto resolved = fs::canonical(path, ec);
+    if (ec) return id;
+    struct stat st{};
+    if (stat(resolved.c_str(), &st) || !S_ISREG(st.st_mode)) return id;
+    id.device = st.st_dev;
+    id.inode = st.st_ino;
+    id.size = st.st_size;
+    id.mtime = st.st_mtim;
+    id.ctime = st.st_ctim;
+    id.valid = true;
+    return id;
+}
+
 Embeddings::~Embeddings() = default;
+Embeddings::Embeddings(Embeddings&&) noexcept = default;
+Embeddings& Embeddings::operator=(Embeddings&&) noexcept = default;
+
+Embeddings& Embeddings::shared(const fs::path& path) {
+#ifdef BRANCHLORE_LLAMA
+    backend();
+#endif
+    static std::mutex mutex;
+    static std::unique_ptr<Embeddings> cached;
+    static fs::path cached_path;
+    static ModelIdentity cached_id;
+    static Embeddings unconfigured{fs::path{}};
+    thread_local std::unique_ptr<Embeddings> failed;
+    std::lock_guard lock(mutex);
+    if (path.empty()) return unconfigured;
+    auto id = identity_of(path);
+    if (cached && cached_path == path && same_identity(cached_id, id)) return *cached;
+    auto loaded = std::make_unique<Embeddings>(path);
+    auto after = identity_of(path);
+    if (!id.valid || !same_identity(id, after) || loaded->key.empty()) {
+        if (id.valid && !same_identity(id, after)) {
+            loaded->model.reset();
+            loaded->key.clear();
+            loaded->reason = "model_changed";
+        }
+        cached.reset();
+        cached_path.clear();
+        cached_id = {};
+        failed = std::move(loaded);
+        return *failed;
+    }
+    cached = std::move(loaded);
+    cached_path = path;
+    cached_id = after;
+    return *cached;
+}
 
 Embeddings::Embeddings(const fs::path& path) {
     if (path.empty()) {
@@ -72,7 +157,7 @@ Embeddings::Embeddings(const fs::path& path) {
         return;
     }
     info.reset();
-    static Backend backend;
+    backend();
     auto candidate = std::make_unique<Model>();
     auto params = llama_model_default_params();
     params.n_gpu_layers = BRANCHLORE_GPU_LAYERS;
@@ -86,6 +171,8 @@ Embeddings::Embeddings(const fs::path& path) {
     candidate->dimensions = llama_model_n_embd_out(weights);
     auto config = llama_context_default_params();
     config.n_ctx = config.n_batch = config.n_ubatch = 4096;
+    config.n_seq_max = 8;
+    config.kv_unified = false;
     config.embeddings = true;
     config.pooling_type = LLAMA_POOLING_TYPE_LAST;
     candidate->context.reset(llama_init_from_model(weights, config));
@@ -94,37 +181,85 @@ Embeddings::Embeddings(const fs::path& path) {
         reason = "model_initialization_failed";
         return;
     }
-    key = digest(digest_file(path) + ":qwen3-gguf-tokenizer:last:eos:l2:line-v1:" +
+    key = digest(digest_file(path) + ":qwen3-gguf-tokenizer:last:eos:l2:path-line-v1:" +
                  std::to_string(candidate->dimensions) + ":" + string(instruction));
     model = std::move(candidate);
 #endif
 }
 
-std::vector<float> Embeddings::encode(const string& text, bool query) {
-    if (!model) return {};
+namespace {
 #ifdef BRANCHLORE_LLAMA
-    auto* ctx = model->context.get();
-    auto* vocab = llama_model_get_vocab(model->weights.get());
-    auto input = query ? string(instruction) + text : text;
+std::vector<float> normalize(const float* values, int dimensions) {
+    if (!values) throw ModelError("model_pooling_failed");
+    std::vector<float> result(values, values + dimensions);
+    double norm = 0;
+    for (double x : result) norm += x * x;
+    if (!std::isfinite(norm) || norm <= 0) throw ModelError("invalid_embedding");
+    for (auto& x : result) x /= std::sqrt(norm);
+    return result;
+}
+
+std::vector<llama_token> tokenize(llama_context* ctx, const string& input) {
+    auto* vocab = llama_model_get_vocab(llama_get_model(ctx));
     std::vector<llama_token> tokens(llama_n_ctx(ctx));
     int count = llama_tokenize(vocab, input.data(), static_cast<int32_t>(input.size()),
                                tokens.data(), static_cast<int32_t>(tokens.size()) - 1, false, false);
     auto eos = llama_vocab_eos(vocab);
     if (count <= 0 || eos == LLAMA_TOKEN_NULL) throw ModelError("model_tokenization_failed");
     tokens[count++] = eos;
-    llama_memory_clear(llama_get_memory(ctx), true);
-    if (llama_decode(ctx, llama_batch_get_one(tokens.data(), count)) != 0)
-        throw ModelError("model_decode_failed");
-    auto* values = llama_get_embeddings_seq(ctx, 0);
-    if (!values) throw ModelError("model_pooling_failed");
-    std::vector<float> result(values, values + model->dimensions);
-    double norm = 0;
-    for (double x : result) norm += x * x;
-    if (!std::isfinite(norm) || norm <= 0) throw ModelError("invalid_embedding");
-    for (auto& x : result) x /= std::sqrt(norm);
-    return result;
+    tokens.resize(static_cast<size_t>(count));
+    return tokens;
+}
+#endif
+}
+
+std::vector<float> Embeddings::encode(const string& text, bool query) {
+    auto many = encode_many({text}, query);
+    return many.empty() ? std::vector<float>{} : std::move(many.front());
+}
+
+std::vector<std::vector<float>> Embeddings::encode_many(const std::vector<string>& texts, bool query) {
+    std::vector<std::vector<float>> out;
+    if (!model || texts.empty()) return out;
+#ifdef BRANCHLORE_LLAMA
+    auto* ctx = model->context.get();
+    const int seq_max = static_cast<int>(llama_n_seq_max(ctx));
+    const int batch_max = static_cast<int>(llama_n_batch(ctx));
+    size_t index = 0;
+    while (index < texts.size()) {
+        std::vector<std::vector<llama_token>> tokenized;
+        int tokens_used = 0;
+        while (index < texts.size() && static_cast<int>(tokenized.size()) < seq_max) {
+            auto input = query ? string(instruction) + texts[index] : texts[index];
+            auto tokens = tokenize(ctx, input);
+            if (!tokenized.empty() && tokens_used + static_cast<int>(tokens.size()) > batch_max) break;
+            if (static_cast<int>(tokens.size()) > batch_max) throw ModelError("model_tokenization_failed");
+            tokens_used += static_cast<int>(tokens.size());
+            tokenized.push_back(std::move(tokens));
+            ++index;
+        }
+        llama_memory_clear(llama_get_memory(ctx), true);
+        Batch owned(tokens_used);
+        auto& batch = owned.batch;
+        int cursor = 0;
+        for (size_t seq = 0; seq < tokenized.size(); ++seq) {
+            for (size_t i = 0; i < tokenized[seq].size(); ++i) {
+                batch.token[cursor] = tokenized[seq][i];
+                batch.pos[cursor] = static_cast<llama_pos>(i);
+                batch.n_seq_id[cursor] = 1;
+                batch.seq_id[cursor][0] = static_cast<llama_seq_id>(seq);
+                batch.logits[cursor] = i + 1 == tokenized[seq].size();
+                ++cursor;
+            }
+        }
+        batch.n_tokens = cursor;
+        if (llama_decode(ctx, batch) != 0) throw ModelError("model_decode_failed");
+        for (size_t seq = 0; seq < tokenized.size(); ++seq)
+            out.push_back(normalize(llama_get_embeddings_seq(ctx, static_cast<llama_seq_id>(seq)),
+                                    model->dimensions));
+    }
+    return out;
 #else
-    (void)text;
     (void)query;
     throw ModelError("llama_backend_not_built");
 #endif

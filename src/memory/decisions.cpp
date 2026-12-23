@@ -31,6 +31,23 @@ void confirm(const json::object& preview) {
     if (!std::getline(std::cin, answer) || answer != "yes") throw Error("cancelled");
 }
 
+Staleness decision_staleness(const Inventory& inv, const string& lineage, const json::object& hashes,
+                            const json::object& proposal) {
+    Staleness drift;
+    drift.lineage_changed = lineage != inv.lineage;
+    for (const auto& entry : hashes) {
+        string path(entry.key());
+        auto file = inv.files.find(path);
+        // An existing guard ledger is re-read by contrast. A missing ledger is still drift.
+        if (proposal.contains("guard") && path == field(proposal.at("guard").as_object(), "ledger") &&
+            file != inv.files.end())
+            continue;
+        if (file == inv.files.end() || digest(file->second) != string(entry.value().as_string()))
+            drift.anchors_changed = true;
+    }
+    return drift;
+}
+
 namespace {
 using json::object;
 using json::array;
@@ -107,16 +124,33 @@ json::object operate(Database& db, const Inventory& inv, string_view op, const o
                 "UPDATE meta SET project=lower(hex(randomblob(16))),snapshot='',model='',generation='',changed=0");
         return {{"purged",true}};
     }
+    auto reconcile = [&](const string& id, const string& status, const string& lineage,
+                         const object& hashes, const object& proposal) {
+        auto drift = decision_staleness(inv, lineage, hashes, proposal);
+        // Lineage drift is snapshot-relative: returning to the original branch
+        // restores an otherwise unchanged approval. Anchor drift still persists.
+        if (drift.stale() && status == "approved") {
+            if (drift.anchors_changed) transition(db, id, "needs_review", inv);
+            return string("needs_review");
+        }
+        return status;
+    };
     if (op == "inspect" && args.empty()) {
         Statement rows(db, "SELECT id,status,created FROM decisions ORDER BY rowid DESC");
         array entries;
         while (rows.row()) {
             auto item = decision(db, rows.text(0));
             const auto& proposal = item.at("proposal").as_object();
-            entries.emplace_back(object{{"id",rows.text(0)}, {"status",rows.text(1)},
-                                        {"created",rows.number(2)}, {"lesson",proposal.at("lesson")},
-                                        {"scope",proposal.at("scope")}, {"anchors",proposal.at("anchors")},
-                                        {"rationale",proposal.at("rationale")}});
+            auto stored = rows.text(1);
+            auto status = reconcile(rows.text(0), stored, field(item, "lineage"),
+                                    item.at("fingerprints").as_object(), proposal);
+            auto drift = decision_staleness(inv, field(item, "lineage"), item.at("fingerprints").as_object(), proposal);
+            object entry{{"id",rows.text(0)}, {"status",status}, {"stored_status",stored},
+                         {"created",rows.number(2)}, {"lesson",proposal.at("lesson")},
+                         {"scope",proposal.at("scope")}, {"anchors",proposal.at("anchors")},
+                         {"rationale",proposal.at("rationale")}};
+            if (drift.stale()) entry["withheld_reason"] = drift.reason();
+            entries.emplace_back(std::move(entry));
         }
         return {{"decisions", entries}};
     }
@@ -125,6 +159,13 @@ json::object operate(Database& db, const Inventory& inv, string_view op, const o
     auto id = field(args,"id",32);
     auto item = decision(db,id);
     if (op == "inspect") {
+        auto stored = field(item, "status");
+        item["stored_status"] = stored;
+        item["status"] = reconcile(id, stored, field(item, "lineage"),
+                                   item.at("fingerprints").as_object(), item.at("proposal").as_object());
+        auto drift = decision_staleness(inv, field(item, "lineage"), item.at("fingerprints").as_object(),
+                                        item.at("proposal").as_object());
+        if (drift.stale()) item["withheld_reason"] = drift.reason();
         Statement events(db,"SELECT status,snapshot,at FROM events WHERE id=? ORDER BY rowid");
         events.bind(1,id);
         array audit;
@@ -171,14 +212,15 @@ void lessons(Database& db, const Inventory& inv, const Project& project, const s
     }
     if (args.contains("anchors"))
         for (const auto& path : args.at("anchors").as_array()) related.emplace(path.as_string());
-    Statement rows(db, "SELECT id,proposal,fingerprints,status FROM decisions "
-                       "WHERE status IN ('approved','needs_review') AND lineage=? ORDER BY rowid DESC");
-    rows.bind(1,inv.lineage);
+    Statement rows(db, "SELECT id,proposal,fingerprints,status,lineage FROM decisions "
+                       "WHERE status IN ('approved','needs_review') ORDER BY rowid DESC");
     std::vector<string> drifted;
     while (rows.row()) {
         auto id = rows.text(0);
         auto proposal = object_from(rows.text(1));
         auto hashes = object_from(rows.text(2));
+        auto drift = decision_staleness(inv, rows.text(4), hashes, proposal);
+        bool lineage_changed = drift.lineage_changed;
         bool relevant = lower(task).find(lower(field(proposal,"scope"))) != string::npos;
         if (proposal.contains("guard")) {
             auto dir = field(proposal.at("guard").as_object(),"directory");
@@ -189,18 +231,14 @@ void lessons(Database& db, const Inventory& inv, const Project& project, const s
             }
             for (const auto& path : related) relevant |= fs::path(path).parent_path() == dir;
         }
-        bool changed = false;
-        for (const auto& entry : hashes) {
-            string path(entry.key());
-            relevant |= related.contains(path);
-            auto file = inv.files.find(path);
-            if (proposal.contains("guard") && path == field(proposal.at("guard").as_object(),"ledger") &&
-                file != inv.files.end()) continue;
-            if (file == inv.files.end() || digest(file->second) != string(entry.value().as_string())) changed = true;
-        }
-        if (changed || rows.text(3) == "needs_review") {
-            if (rows.text(3) == "approved") drifted.push_back(id);
-            if (relevant) packet.at("unknowns").as_array().push_back("Decision withheld: rule or source anchor changed.");
+        bool changed = drift.anchors_changed;
+        for (const auto& entry : hashes) relevant |= related.contains(string(entry.key()));
+        if (changed || lineage_changed || rows.text(3) == "needs_review") {
+            if (changed && rows.text(3) == "approved") drifted.push_back(id);
+            if (relevant)
+                packet.at("unknowns").as_array().push_back(
+                    lineage_changed ? "Decision withheld: branch or HEAD commit changed."
+                                    : "Decision withheld: rule or source anchor changed.");
             continue;
         }
         if (!relevant) continue;

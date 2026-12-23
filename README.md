@@ -113,6 +113,12 @@ sh cmake/build-local-grammars.sh
 
 [Native setup](cmake/build-local-libs.sh) pins libgit2 v1.9.3 (SSH and HTTPS
 off) and llama.cpp b7987 (CPU, plus Metal on macOS; RPC and server off).
+The llama.cpp libraries are installed with an `$ORIGIN` / `@loader_path`
+runtime path so `repomem` can start without `LD_LIBRARY_PATH`. Build-tree
+binaries use absolute library directories in `BUILD_RPATH` only. An installed
+`repomem` uses `$ORIGIN` and `$ORIGIN/../lib` (`@loader_path` on macOS) and
+must not carry the build host's library directories. Empty or relative
+RPATH entries are rejected at configure time.
 [Grammar setup](cmake/build-local-grammars.sh) builds C, C++, Ruby and
 JavaScript parsers. Install the Tree-sitter runtime separately. If the
 runtime or any archive is missing, BranchLore falls back to text analysis.
@@ -184,6 +190,10 @@ matches alone. `--around N` adds up to 0–4 lines on each side of **each**
 hit (default 0). Windows can overlap. They stop at file boundaries or
 overlong lines. Line separators are normalized to `\n`; indentation and
 blank lines are preserved. Reread current bytes before editing.
+If expanded windows would omit a ranked match from a compact response,
+BranchLore retries that response with `--around 0` and keeps the retry when
+it returns more match lines. The citation survives; the surrounding window
+does not.
 
 `excluded` and `partial_paths` describe inventory limits; `omitted` counts
 ranked hits that did not fit. The CLI defaults to 4,096 bytes; override with
@@ -339,7 +349,20 @@ rebuild. Only a `.git` directory directly under the root counts. HEAD, loose
 or packed refs and index bytes are read directly; libgit2 evaluates ignore
 rules without opening project config. Linked worktrees are rejected, not followed.
 Hidden, ignored, vendor, generated, binary, linked and common secret-bearing
-files are filtered conservatively; this is not a general secret detector.
+files are filtered conservatively. A UTF-8 BOM is stripped before the check.
+A file is excluded when it contains a PEM begin marker followed later by a
+private-key end marker (any key type), a PGP private-key block marker,
+an AWS `AKIA` or `ASIA` access-key id, a GitHub token, an OpenAI-style `sk-`
+key, a JWT, a URL with an embedded password (`http`, `https`, `mongodb+srv`,
+`rediss`, `amqps` and the earlier database schemes, including uppercase), or
+a password, secret, token or API-key assignment of at least eight characters.
+JSON keys, compound names such as `DB_PASSWORD`, and unquoted `.env` or YAML
+values are included. Variable references, environment lookups, function
+calls and placeholders stay indexed. A user file that quotes a full private-key
+marker is excluded, including when the marker sits in JSON, a comment, a diff
+line, or a CR-only file. BranchLore's own sources split those marker literals
+so they stay indexed. This is still not a general secret detector: split,
+encoded, custom, or short credentials can be missed.
 Files over 4 MiB and lines over 4,096 bytes reduce reported coverage.
 
 Compact lexical search loads indexed lines only for candidate files and
@@ -426,7 +449,15 @@ proposals; approval atomically replaces the named revision. A stale pending
 proposal cannot be approved. Decisions require a scope or relevant anchor
 match. Changes to defining sources withhold advice and mark it `needs_review`.
 Git scope conservatively includes both branch and HEAD commit: even a new
-commit on the same branch requires new review. Use `--memory off` for comparison.
+commit on the same branch withholds the lesson and counts it in
+`status.withheld_decisions`. `inspect` reports `needs_review` for the current
+snapshot and also returns `stored_status` and `withheld_reason`. A lineage
+change does not rewrite the stored approval; returning to the original branch
+and commit restores it when the anchors are unchanged. A changed source
+anchor does store `needs_review`. `unknowns` names a withheld decision only
+when that decision is relevant to the task. Re-approval of a stored
+`needs_review` revision is refused; submit a new proposal for interactive
+review. Use `--memory off` for comparison.
 
 ## Imports and opt-in experiments
 
@@ -481,7 +512,11 @@ The following flags are local CLI options or fixed at MCP launch, off by default
   mentions, documented-reference constraints, snapshot drift, and checked
   violations such as a missing documented target. These remain observations,
   not a proof that the architecture is correct. Without Tree-sitter, C/C++
-  files still get a literal text fallback for definitions and calls.
+  files still get a literal text fallback for definitions and calls. On this
+  repository the architecture attachment is trimmed to fit the request budget;
+  omitted subsystem, documentation, constraint, or violation counts are
+  reported on the architecture object. On this repository the measured floor
+  is 2,048 bytes; 1,024 bytes still returns `budget_too_small`.
 - `explore --task ...`: return citations, a next step, and a symbol
   explanation for the task. It does not approve decisions.
 - `report --kind graph|architecture|changes|review --output FILE`: write a
@@ -509,8 +544,14 @@ Run `python3 tests/first_slice.py build/repomem --model /absolute/path/to/model.
 to include the real-model case (paraphrase ranking and stored L2 norms).
 Without usable weights, `mode=lexical_only` includes a reason and remediation.
 With weights, file BM25 and exhaustive normalized line-vector cosine ranks
-are fused with reciprocal rank (k=60). The model digest, query instruction,
-tokenization, dimensions, pooling and line policy identify compatible vectors.
+are fused with reciprocal rank (k=60). Document vectors include the relative
+path and the source line. The model digest, query instruction, tokenization,
+dimensions, pooling and path-line policy identify compatible vectors. The
+MCP server loads and hashes a model once per process and reloads only when
+the resolved file's device, inode, size, mtime or ctime changes. A symlinked
+model path is followed to that target. The identity is checked again after
+load; a change during load is refused. A failed load is not cached. A pinned
+digest is not part of this check.
 Exact source lines are rechecked before return. Literal filename mentions
 can add one hop of evidence; they do not prove behavior or a passing check.
 

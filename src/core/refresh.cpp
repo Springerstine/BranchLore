@@ -35,7 +35,30 @@ void update_files(Database& db, const Inventory& inv, Embeddings& embeddings, bo
     if (!reused.empty()) db.exec("UPDATE spans SET handle=lower(hex(randomblob(16)))");
     Statement file(db, "INSERT INTO docs(path,body) VALUES(?,?)");
     Statement span(db, "INSERT INTO spans VALUES(?,?,?,lower(hex(randomblob(16))),?)");
-    std::map<string, std::vector<float>> vectors;
+    struct Pending {
+        string path, line, embed;
+        int number = 0;
+    };
+    std::vector<Pending> pending;
+    auto flush = [&]() {
+        if (pending.empty()) return;
+        std::vector<std::vector<float>> vectors;
+        if (!embeddings.key.empty()) {
+            std::vector<string> texts;
+            texts.reserve(pending.size());
+            for (const auto& item : pending) texts.push_back(item.embed);
+            vectors = embeddings.encode_many(texts, false);
+            if (vectors.size() != pending.size()) throw Error("incompatible_vectors");
+        }
+        for (size_t i = 0; i < pending.size(); ++i) {
+            span.bind(1, pending[i].path);
+            span.bind(2, pending[i].number);
+            span.bind(3, pending[i].line);
+            if (!embeddings.key.empty()) span.bind(4, vectors[i]);
+            span.write();
+        }
+        pending.clear();
+    };
     for (const auto& [path, text] : inv.files) {
         if (reused.contains(path)) continue;
         file.bind(1, path);
@@ -48,18 +71,11 @@ void update_files(Database& db, const Inventory& inv, Embeddings& embeddings, bo
             ++number;
             if (line.ends_with('\r')) line.pop_back();
             if (line.size() > max_line || line.find_first_not_of(" \t") == string::npos) continue;
-            span.bind(1, path);
-            span.bind(2, number);
-            span.bind(3, line);
-            if (!embeddings.key.empty()) {
-                if (vectors.size() >= 1024) vectors.clear();
-                auto [it, added] = vectors.try_emplace(line);
-                if (added) it->second = embeddings.encode(line, false);
-                span.bind(4, it->second);
-            }
-            span.write();
+            pending.push_back({path, line, path + "\n" + line, number});
+            if (pending.size() == 32) flush();
         }
     }
+    flush();
     string prior;
     {
         Statement current(db, "SELECT snapshot FROM meta");

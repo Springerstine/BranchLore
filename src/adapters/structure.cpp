@@ -1032,4 +1032,41 @@ json::object architecture_report(const Inventory& inv, const Index& index, const
             {"documentation", std::move(documentation)}, {"constraints", std::move(constraints)},
             {"violations", std::move(violations)}, {"drift", drift}, {"gaps", std::move(gaps)}};
 }
+
+void trim_architecture(json::object& report, size_t limit) {
+    auto size = [&] { return json::serialize(report).size(); };
+    auto shrink = [&](const char* key) {
+        auto& items = report.at(key).as_array();
+        size_t omitted = report.contains(string(key) + "_omitted")
+            ? static_cast<size_t>(report.at(string(key) + "_omitted").as_int64()) : 0;
+        while (items.size() > 1 && size() > limit) {
+            items.pop_back();
+            ++omitted;
+        }
+        if (omitted) report[string(key) + "_omitted"] = omitted;
+    };
+    if (size() <= limit) return;
+    for (auto& item : report.at("subsystems").as_array()) {
+        auto& obj = item.as_object();
+        auto& names = obj.at("symbols").as_array();
+        size_t omitted = 0;
+        while (names.size() > 4 && size() > limit) {
+            names.pop_back();
+            ++omitted;
+        }
+        if (omitted) obj["symbols_omitted"] = omitted;
+        auto& files = obj.at("files").as_array();
+        omitted = 0;
+        while (files.size() > 4 && size() > limit) {
+            files.pop_back();
+            ++omitted;
+        }
+        if (omitted) obj["files_omitted"] = omitted;
+        if (size() <= limit) return;
+    }
+    shrink("documentation");
+    shrink("constraints");
+    shrink("violations");
+    shrink("subsystems");
+}
 }
