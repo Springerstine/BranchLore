@@ -15,7 +15,9 @@ public:
         db.reset(raw);
         if (rc != SQLITE_OK || sqlite3_busy_timeout(raw, 3000) != SQLITE_OK)
             throw Error("storage_unavailable");
-        exec("PRAGMA trusted_schema=OFF; PRAGMA secure_delete=ON; BEGIN IMMEDIATE");
+        exec("PRAGMA trusted_schema=OFF; PRAGMA secure_delete=ON;"
+             "PRAGMA cache_size=-16000; PRAGMA temp_store=MEMORY; PRAGMA mmap_size=268435456;"
+             "BEGIN IMMEDIATE");
         migrate();
     }
     void migrate();

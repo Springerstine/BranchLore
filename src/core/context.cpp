@@ -6,10 +6,14 @@
 
 #include <algorithm>
 #include <cctype>
+#include <chrono>
 #include <cmath>
+#include <cstdio>
+#include <cstdlib>
 #include <numeric>
 #include <set>
 #include <sstream>
+#include <unordered_set>
 
 namespace lore {
 namespace {
@@ -122,6 +126,151 @@ struct Rank {
     std::vector<const Span*> lines;
 };
 
+bool ident_char(char c) {
+    return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_';
+}
+
+std::vector<string> tokens_of(string_view text) {
+    std::vector<string> tokens;
+    for (size_t i = 0; i < text.size();) {
+        while (i < text.size() && !ident_char(text[i])) ++i;
+        size_t j = i;
+        while (j < text.size() && ident_char(text[j])) ++j;
+        if (j > i) tokens.emplace_back(text.substr(i, j - i));
+        i = j;
+    }
+    return tokens;
+}
+
+bool stopword(const string& term) {
+    static const std::unordered_set<string> words{
+        "a", "an", "the", "and", "or", "of", "to", "in", "on", "for", "from", "with", "without",
+        "is", "are", "was", "were", "be", "been", "being", "it", "its", "this", "that", "these",
+        "those", "which", "what", "where", "when", "why", "how", "who", "whom", "does", "do",
+        "did", "done", "has", "have", "had", "can", "could", "should", "would", "will", "shall",
+        "may", "might", "must", "not", "no", "nor", "if", "then", "than", "so", "such", "as",
+        "at", "by", "into", "onto", "about", "over", "under", "between", "during", "before",
+        "after", "again", "further", "once", "here", "there", "all", "any", "both", "each",
+        "few", "more", "most", "other", "some", "only", "own", "same", "too", "very", "just",
+        "also", "used", "use", "using", "via", "per", "into"
+    };
+    return words.contains(term);
+}
+
+bool generic_affix(const string& term) {
+    return term == "file" || term == "files" || term == "line" || term == "lines" ||
+           term == "name" || term == "names" || term == "path" || term == "paths" ||
+           term == "text" || term == "data" || term == "code" || term == "type";
+}
+
+std::vector<string> distinctive_terms(const std::vector<string>& terms) {
+    std::vector<string> out;
+    for (const auto& term : terms) {
+        if (term.size() < 3 || stopword(term) || generic_affix(term)) continue;
+        if (std::ranges::find(out, term) == out.end()) out.push_back(term);
+    }
+    return out.empty() ? terms : out;
+}
+
+bool affix_hit(const string& token, const string& term) {
+    if (token == term) return true;
+    if (term.size() < 4 || token.size() <= term.size()) return false;
+    return token.starts_with(term) || token.ends_with(term);
+}
+
+bool token_hit(const string& token, const string& term) {
+    if (affix_hit(token, term)) return true;
+    size_t start = 0;
+    while (start <= token.size()) {
+        auto sep = token.find('_', start);
+        auto part = token.substr(start, sep == string::npos ? token.size() - start : sep - start);
+        if (affix_hit(part, term)) return true;
+        if (sep == string::npos) break;
+        start = sep + 1;
+    }
+    return false;
+}
+
+bool term_on_line(string_view, const std::vector<string>& tokens, const string& term) {
+    for (const auto& token : tokens) {
+        if (token == term) return true;
+        if (!generic_affix(term) && token_hit(token, term)) return true;
+        size_t start = 0;
+        while (start <= token.size()) {
+            auto sep = token.find('_', start);
+            auto part = token.substr(start, sep == string::npos ? token.size() - start : sep - start);
+            if (part == term) return true;
+            start = sep == string::npos ? token.size() + 1 : sep + 1;
+        }
+    }
+    return false;
+}
+
+bool defines_term(string_view trimmed, const std::vector<string>& tokens, const std::vector<string>& terms) {
+    if (trimmed.starts_with("if ") || trimmed.starts_with("if(") || trimmed.starts_with("for ") ||
+        trimmed.starts_with("for(") || trimmed.starts_with("while ") || trimmed.starts_with("while(") ||
+        trimmed.starts_with("switch ") || trimmed.starts_with("switch(") || trimmed.starts_with("return ") ||
+        trimmed.starts_with("throw ") || trimmed.starts_with("} "))
+        return false;
+    if (trimmed.starts_with("def ") || trimmed.starts_with("class ") || trimmed.starts_with("function ") ||
+        trimmed.starts_with("fn "))
+        return true;
+    auto open = trimmed.find('(');
+    if (open == string_view::npos) return false;
+    // Calls such as fs::create_directories(...) are not definitions.
+    if (trimmed.find("::") != string_view::npos && trimmed.find("::") < open &&
+        trimmed.find('{') == string_view::npos)
+        return false;
+    if (trimmed.find('{') == string_view::npos && !trimmed.ends_with(')') && !trimmed.ends_with(','))
+        return false;
+    for (const auto& term : terms) {
+        for (const auto& token : tokens) {
+            if (token != term && !token_hit(token, term)) continue;
+            auto pos = trimmed.find(token);
+            if (pos == string_view::npos) continue;
+            pos += token.size();
+            while (pos < trimmed.size() && (trimmed[pos] == ' ' || trimmed[pos] == '\t')) ++pos;
+            if (pos < trimmed.size() && trimmed[pos] == '(') return true;
+        }
+    }
+    return false;
+}
+
+int line_score_tokens(string_view line, const std::vector<string>& tokens, const string& exact,
+                      const std::vector<string>& terms, const std::map<string, int>* df = nullptr,
+                      int lines = 0) {
+    int score = 0, hits = 0;
+    if (!exact.empty() && line.find(exact) != string::npos) score += 80;
+    for (const auto& term : terms) {
+        if (!term_on_line(line, tokens, term)) continue;
+        ++hits;
+        int weight = 10;
+        if (df) {
+            auto it = df->find(term);
+            int freq = it == df->end() ? 1 : std::max(1, it->second);
+            weight = static_cast<int>(10.0 * std::log(2.0 + static_cast<double>(std::max(lines, 1)) / freq));
+        }
+        score += std::max(weight, 1);
+    }
+    score += hits * hits * 12;
+    string trimmed(line);
+    while (!trimmed.empty() && (trimmed.front() == ' ' || trimmed.front() == '\t')) trimmed.erase(trimmed.begin());
+    if (defines_term(trimmed, tokens, terms) && hits) score += 48;
+    return score;
+}
+
+int line_score(const Span& span, const string& exact, const std::vector<string>& terms,
+               const std::map<string, int>* df = nullptr, int lines = 0) {
+    auto line = lower(span.text);
+    bool maybe = !exact.empty() && line.find(exact) != string::npos;
+    if (!maybe)
+        maybe = std::ranges::any_of(terms, [&](const string& t) { return line.find(t) != string::npos; });
+    if (!maybe) return 0;
+    auto tokens = tokens_of(line);
+    return line_score_tokens(line, tokens, exact, terms, df, lines);
+}
+
+
 std::vector<const Span*> select(Index& index, const Request& req, const Inventory& inv, Database* deferred,
                                 const std::vector<float>& query, json::array& errors, const string& retrieval) {
     std::vector<const Span*> selected;
@@ -155,6 +304,7 @@ std::vector<const Span*> select(Index& index, const Request& req, const Inventor
         }
     }
     const string exact = lower(req.task);
+    const auto ranked_terms = distinctive_terms(req.terms);
     auto named = [&](const string& path) {
         return lower(path) == exact || lower(fs::path(path).filename().string()) == exact;
     };
@@ -163,13 +313,13 @@ std::vector<const Span*> select(Index& index, const Request& req, const Inventor
         by_path->bind(1, path);
         by_path->bind(2, limit);
         while (by_path->row()) {
-            auto& span = index.spans.emplace_back(Span{path, by_path->text(0), {}, by_path->number(1), {}});
+            auto& span = index.spans.emplace_back(Span{path, by_path->text(0), by_path->text(2), by_path->number(1), {}});
             file.lines.push_back(&span);
         }
         by_path->reset();
     };
     if (deferred) {
-        by_path.emplace(*deferred, "SELECT body,line FROM spans WHERE path=? ORDER BY line LIMIT ?");
+        by_path.emplace(*deferred, "SELECT body,line,handle FROM spans WHERE path=? ORDER BY line LIMIT ?");
         for (auto it = inv.files.lower_bound(req.prefix);
              it != inv.files.end() && it->first.starts_with(req.prefix); ++it)
             if (named(it->first)) files.try_emplace(it->first);
@@ -210,16 +360,38 @@ std::vector<const Span*> select(Index& index, const Request& req, const Inventor
     });
     std::set<string> linked;
     std::vector<const Span*> extra;
-    auto matched = [&](const Span* span, const Rank& file) {
-        auto line = lower(span->text);
-        return line.find(exact) != string::npos || span == file.best ||
-               std::ranges::any_of(req.terms, [&](const string& t) { return line.find(t) != string::npos; });
+    std::map<string, int> df;
+    int corpus_lines = 0;
+    for (const auto& [path, file] : files) {
+        corpus_lines += static_cast<int>(file.lines.size());
+        for (const auto* span : file.lines) {
+            auto line = lower(span->text);
+            bool maybe = std::ranges::any_of(ranked_terms, [&](const string& t) {
+                return line.find(t) != string::npos;
+            });
+            if (!maybe) continue;
+            auto tokens = tokens_of(line);
+            for (const auto& term : ranked_terms)
+                if (term_on_line(line, tokens, term)) ++df[term];
+        }
+    }
+    std::map<const Span*, int> cached_scores;
+    auto score_of = [&](const Span* span) {
+        auto [it, inserted] = cached_scores.try_emplace(span, 0);
+        if (inserted) it->second = line_score(*span, exact, ranked_terms, &df, corpus_lines);
+        return it->second;
+    };
+    auto better = [&](const Span* a, const Span* b) {
+        auto x = score_of(a), y = score_of(b);
+        if (x != y) return x > y;
+        if (a->path != b->path) return a->path < b->path;
+        return a->line < b->line;
     };
     auto best_match = [&](const Rank& file, const std::vector<const Span*>& matches) {
-        for (auto* span : matches)
-            if (lower(span->text).find(exact) != string::npos) return span;
         if (file.best && std::ranges::find(matches, file.best) != matches.end()) return file.best;
-        return matches.front();
+        return *std::ranges::max_element(matches, [&](const Span* a, const Span* b) {
+            return better(b, a);
+        });
     };
     for (const auto& path : order) {
         auto& file = files.at(path);
@@ -229,14 +401,44 @@ std::vector<const Span*> select(Index& index, const Request& req, const Inventor
             continue;
         }
         std::vector<const Span*> matches;
-        for (const auto* span : file.lines)
-            if (matched(span, file)) matches.push_back(span);
+        for (const auto* span : file.lines) {
+            if (span == file.best) {
+                matches.push_back(span);
+                continue;
+            }
+            auto line = lower(span->text);
+            bool maybe = !exact.empty() && line.find(exact) != string::npos;
+            if (!maybe)
+                maybe = std::ranges::any_of(ranked_terms, [&](const string& t) {
+                    return line.find(t) != string::npos;
+                });
+            if (maybe && score_of(span) > 0) matches.push_back(span);
+        }
         if (matches.empty()) matches.push_back(file.lines.front());
+        std::ranges::sort(matches, better);
         if (retrieval == "hybrid") {
             // Keep one strong line per file first so a long matching document cannot
             // fill the byte budget before later files are cited. Remaining matches
             // follow, which preserves identifier precision when the budget allows.
             auto* best = best_match(file, matches);
+            const Span* defined = nullptr;
+            for (const auto* span : matches) {
+                auto trimmed = lower(span->text);
+                while (!trimmed.empty() && (trimmed.front() == ' ' || trimmed.front() == '\t'))
+                    trimmed.erase(trimmed.begin());
+                auto tokens = tokens_of(trimmed);
+                if (!defines_term(trimmed, tokens, ranked_terms)) continue;
+                bool named_symbol = false;
+                auto open = trimmed.find('(');
+                if (open != string::npos) {
+                    auto head = tokens_of(trimmed.substr(0, open));
+                    if (!head.empty() && std::ranges::find(ranked_terms, head.back()) != ranked_terms.end())
+                        named_symbol = true;
+                }
+                if (!named_symbol) continue;
+                if (!defined || better(span, defined)) defined = span;
+            }
+            if (defined) best = defined;
             selected.push_back(best);
             for (auto* span : matches)
                 if (span != best) extra.push_back(span);
@@ -244,6 +446,7 @@ std::vector<const Span*> select(Index& index, const Request& req, const Inventor
         }
         selected.insert(selected.end(), matches.begin(), matches.end());
     }
+    std::ranges::stable_sort(extra, better);
     selected.insert(selected.end(), extra.begin(), extra.end());
     if (retrieval != "hybrid") return selected;
     // Follow only literal, project-relative filename mentions, one hop.
@@ -275,26 +478,48 @@ std::vector<const Span*> select(Index& index, const Request& req, const Inventor
 
 void pack(json::object& packet, json::array& evidence, json::value& omitted,
           const std::vector<const Span*>& spans, size_t limit, auto make_item, bool grouped = false) {
-    size_t bytes = json::serialize(packet).size() - json::serialize(omitted).size();
-    // A complete grouped result can fit even when a prefix plus its omission count cannot.
-    size_t allowance = grouped ? string_view(",\"omitted\":").size() : 0;
-    size_t fitted = 0, remaining = spans.size();
+    // CLI and MCP append a trailing newline, so the serialized packet must leave one byte.
+    auto wire = [&]() { return json::serialize(packet).size() + 1; };
+    size_t fitted = 0, remaining = spans.size(), accepted = spans.size();
+    omitted = remaining;
     for (auto* s : spans) {
         auto item = make_item(*s);
-        if (!item.empty()) {
-            bytes += json::serialize(item).size() + (evidence.empty() ? 0 : 1);
-            if (bytes > limit + allowance) break;
-            evidence.emplace_back(std::move(item));
-        }
         --remaining;
-        if ((grouped && !remaining) || bytes + std::to_string(remaining).size() <= limit) {
+        if (!item.empty()) evidence.emplace_back(std::move(item));
+        omitted = remaining;
+        if (wire() <= limit) {
             fitted = evidence.size();
-            omitted = remaining;
+            accepted = remaining;
+            continue;
         }
+        if (grouped && !remaining) {
+            json::object trial = packet;
+            trial.erase("omitted");
+            if (json::serialize(trial).size() + 1 <= limit) {
+                fitted = evidence.size();
+                accepted = 0;
+                break;
+            }
+        }
+        evidence.resize(fitted);
+        omitted = accepted;
+        break;
     }
     evidence.resize(fitted);
-    if (grouped && !remaining) packet.erase("omitted");
-    if ((!spans.empty() && !fitted) || json::serialize(packet).size() > limit)
+    omitted = accepted;
+    // A complete grouped result can fit even when the same rows plus an omission count cannot.
+    if (grouped && !accepted) {
+        packet.erase("omitted");
+        if (wire() > limit) {
+            packet["omitted"] = 0;
+            size_t dropped = 0;
+            while (wire() > limit && !evidence.empty()) {
+                evidence.resize(evidence.size() - 1);
+                packet["omitted"] = ++dropped;
+            }
+        }
+    }
+    if ((!spans.empty() && evidence.empty()) || wire() > limit)
         throw Error("budget_too_small");
 }
 
@@ -364,6 +589,8 @@ json::object compact_answer(const Inventory& inv, const Request& req, const Embe
 json::object answer(Database& db, const Project& project, const Request& req, const Inventory& inv,
                     Embeddings& model, const json::object& args) {
     auto query = req.task.empty() ? std::vector<float>{} : model.encode(req.task, true);
+    // Compact queries already deferred span loads. Keep the same rule so contrast,
+    // change reports and other non-compact views still see the full span table.
     const bool defer_spans = project.compact && query.empty();
     auto index = refresh(db, inv, model, req.match, req.prefix, defer_spans);
     json::object packet{
@@ -512,11 +739,26 @@ json::object answer(Database& db, const Project& project, const Request& req, co
 }
 
 json::object run(const Project& project, string_view op, const json::object& args) {
+    using clock = std::chrono::steady_clock;
+    const bool profile = std::getenv("BRANCHLORE_PROFILE") != nullptr;
+    auto t0 = clock::now();
     Database db(project.database);
+    auto t_db = clock::now();
     auto inv = scan(project.root);
+    auto t_scan = clock::now();
     auto publish = [&](json::object packet) {
+        auto t_answer = clock::now();
         verify_snapshot(project.root, inv);
         db.exec("COMMIT");
+        if (profile) {
+            auto ms = [](clock::time_point a, clock::time_point b) {
+                return std::chrono::duration<double, std::milli>(b - a).count();
+            };
+            auto t_end = clock::now();
+            std::fprintf(stderr,
+                         "profile sqlite_ms=%.3f scan_ms=%.3f answer_ms=%.3f verify_ms=%.3f total_ms=%.3f\n",
+                         ms(t0, t_db), ms(t_db, t_scan), ms(t_scan, t_answer), ms(t_answer, t_end), ms(t0, t_end));
+        }
         return packet;
     };
     if (op == "propose" || op == "review" || op == "inspect" || op == "revoke" ||

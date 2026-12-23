@@ -202,8 +202,10 @@ fit, reduce the radius or use a larger CLI budget.
 
 This profile does not return snapshot IDs, handles, reviewed guidance,
 check reports or structural views. Use normal `context` for those, or for
-anchors, retrieval options and experiments. Ranking and source filtering
-are unchanged.
+anchors, retrieval options and experiments. Source filtering is unchanged.
+Line ranking prefers query-matching symbols and definitions over file
+headers. `--budget-bytes` is a hard ceiling on the serialized packet plus
+the trailing newline written by the CLI and MCP server.
 
 ### Grouped results and focused reads
 

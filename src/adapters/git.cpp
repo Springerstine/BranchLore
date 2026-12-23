@@ -31,9 +31,12 @@ struct Fd {
 struct TempIndex {
     string dir, path;
     TempIndex() {
-        char tmpl[] = "/tmp/branchlore-index-XXXXXX";
-        if (!mkdtemp(tmpl)) throw Error("invalid_git_index");
-        dir = tmpl;
+        char shm[] = "/dev/shm/branchlore-index-XXXXXX";
+        char tmp[] = "/tmp/branchlore-index-XXXXXX";
+        char* made = mkdtemp(shm);
+        if (!made) made = mkdtemp(tmp);
+        if (!made) throw Error("invalid_git_index");
+        dir = made;
         path = dir + "/index";
     }
     TempIndex(const TempIndex&) = delete;
