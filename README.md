@@ -202,8 +202,14 @@ fit, reduce the radius or use a larger CLI budget.
 
 This profile does not return snapshot IDs, handles, reviewed guidance,
 check reports or structural views. Use normal `context` for those, or for
-anchors, retrieval options and experiments. Ranking and source filtering
-are unchanged.
+anchors, retrieval options and experiments. Source filtering is unchanged.
+Line ranking prefers a query-matching definition or code line over a
+docstring, comment, import, or file header. An exact token match ranks
+ahead of a prefix match, a match found only inside a string literal ranks
+lower, and a definition bonus applies only when the defined name itself
+matches a query term. `--budget-bytes` is a hard ceiling on the
+serialized packet plus the trailing newline written by the CLI and MCP
+server.
 
 ### Grouped results and focused reads
 
@@ -379,9 +385,8 @@ Files over 4 MiB and lines over 4,096 bytes reduce reported coverage.
 
 Compact lexical search loads indexed lines only for candidate files and
 one-hop links. Before committing, BranchLore walks the project again and
-compares eligible files byte for byte with the first scan. Unchanged bytes
-need no second hash or content classification. File size and timestamps
-alone never establish freshness.
+compares eligible files byte for byte with the first scan. File size and
+timestamps alone never establish freshness.
 
 `coverage.complete` describes **eligible** input, not the entire checkout.
 When entries are excluded, normal `context` and `expand` include `coverage.excluded`
@@ -560,9 +565,17 @@ are fused with reciprocal rank (k=60). Document vectors include the relative
 path and the source line. Dense and hybrid ranking drop dense-only files
 whose best line cosine is below the calibrated 0.42 floor, so an
 unanswerable query can return empty evidence. Lexical hits always survive
-that floor. Hybrid packing uses two passes: first one strong line from each
-ranked file, then remaining matches from those files as the byte budget
-allows. The model digest, query instruction, tokenization,
+that floor. Hybrid packing cites the highest-scoring matching line from each ranked
+file. A definition whose name equals a query term, or is a prefix of a
+longer query term, can outrank a field or parameter that only shares that
+longer word. A longer identifier that contains a query term ranks above a
+bare occurrence of a more common word. A typed field or parameter ranks
+below a statement that uses the same term. When scores tie, a definition
+or control statement ranks first, then the shorter line. Packing may cite
+a definition or caller of that match with the same file, before it cites
+other second lines. Later matching files are still cited
+before those other second lines. A matching file is not dropped just because
+earlier files also have extra matching lines. The model digest, query instruction, tokenization,
 dimensions, pooling and path-line policy identify compatible vectors. The
 MCP server loads and hashes a model once per process and reloads only when
 the resolved file's device, inode, size, mtime or ctime changes. A symlinked

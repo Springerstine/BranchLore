@@ -46,7 +46,7 @@ class Slice(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         data = json.loads(result.stdout)
         if "cost" in data:
-            self.assertLessEqual(len(result.stdout.rstrip(b"\n")), data["cost"]["limit"])
+            self.assertLessEqual(len(result.stdout), data["cost"]["limit"])
         return data
 
     def query(self, task, *args, **kwargs):
@@ -407,6 +407,115 @@ class Slice(unittest.TestCase):
         self.assertGreaterEqual(sum(1 for text in texts if "budgetPacking token" in text), 3)
         self.assertTrue(any("extra-one" in text or "extra-two" in text for text in texts))
 
+    def test_definition_outranks_a_longer_related_field(self):
+        (self.root / "sample.py").write_text(
+            "validation_mode = 4\n"
+            "def valid():\n"
+            "    return validation_mode\n")
+        raw = subprocess.check_output(self.command(
+            "context", "--task", "Where is the validation budget stored?",
+            "--compact", "--grouped", "--budget-bytes", "4096", "--json"))
+        self.assertLessEqual(len(raw), 4096)
+        packet = json.loads(raw)
+        cited = []
+        path = None
+        for row in packet["rows"]:
+            if len(row) == 3:
+                path, line, text = row
+            else:
+                line, text = row
+            if path == "sample.py":
+                cited.append(text)
+        self.assertTrue(cited)
+        self.assertIn("def valid", cited[0])
+
+    def test_statement_outranks_a_matching_field_declaration(self):
+        (self.root / "sample.py").write_text(
+            "writable_flag: bool\n"
+            "def ready(writable_flag):\n"
+            "    if writable_flag:\n"
+            "        return writable_flag\n")
+        raw = subprocess.check_output(self.command(
+            "context", "--task", "Where is the writable flag checked?",
+            "--compact", "--grouped", "--budget-bytes", "4096", "--json"))
+        packet = json.loads(raw)
+        cited = []
+        path = None
+        for row in packet["rows"]:
+            if len(row) == 3:
+                path, line, text = row
+            else:
+                line, text = row
+            if path == "sample.py":
+                cited.append(text)
+        self.assertTrue(cited)
+        self.assertNotIn("writable_flag: bool", cited[0])
+        self.assertIn("writable_flag", cited[0])
+
+    def test_caller_definition_stays_with_a_matching_body_line(self):
+        (self.root / "secret.cpp").write_text(
+            "bool scan_keys(const char* text) {\n"
+            "    for (auto key : {\"password\", \"secret\", \"token\"}) {\n"
+            "        if (text && key) return true;\n"
+            "    }\n"
+            "    return false;\n"
+            "}\n"
+            "bool accept_file(const char* text) {\n"
+            "    return scan_keys(text);\n"
+            "}\n")
+        pad = "x" * 60
+        for index in range(30):
+            (self.root / f"early-{index:02}.txt").write_text(
+                f"secret token later matching line {pad}\n")
+        raw = subprocess.check_output(self.command(
+            "context", "--task", "Where do the contents contain a secret token?",
+            "--compact", "--grouped", "--budget-bytes", "4096", "--json"))
+        self.assertLessEqual(len(raw), 4096)
+        packet = json.loads(raw)
+        cited = []
+        paths = []
+        path = None
+        for row in packet["rows"]:
+            if len(row) == 3:
+                path, line, text = row
+            else:
+                line, text = row
+            if path not in paths:
+                paths.append(path)
+            if path == "secret.cpp":
+                cited.append(text)
+        self.assertIn("secret.cpp", paths)
+        self.assertIn("early-29.txt", paths)
+        self.assertTrue(any("accept_file" in text for text in cited))
+
+    def test_grouped_budget_cites_later_files_before_second_lines(self):
+        pad = "x" * 60
+        for index in range(30):
+            (self.root / f"early-{index:02}.txt").write_text(
+                f"sharedBudget token first {pad}\nsharedBudget token second {pad}\n")
+        (self.root / "zz-later.txt").write_text(
+            "sharedBudget token later matching source line\n")
+        raw = subprocess.check_output(self.command(
+            "context", "--task", "sharedBudget token", "--compact", "--grouped",
+            "--budget-bytes", "4096", "--json"))
+        self.assertLessEqual(len(raw), 4096)
+        packet = json.loads(raw)
+        paths = []
+        seen_second = False
+        path = None
+        counts = {}
+        for row in packet["rows"]:
+            if len(row) == 3:
+                path = row[0]
+            counts[path] = counts.get(path, 0) + 1
+            if counts[path] > 1:
+                seen_second = True
+            if path not in paths:
+                paths.append(path)
+            if path == "zz-later.txt":
+                self.assertFalse(seen_second)
+        self.assertIn("zz-later.txt", paths)
+
     def test_hybrid_tight_budget_keeps_one_line_per_file(self):
         (self.root / "first.txt").write_text(
             "tightBudget token first\n" + "tightBudget token extra\n" * 12)
@@ -560,7 +669,7 @@ class Slice(unittest.TestCase):
         packet = json.loads(raw)
         self.assertEqual(packet["lines"], [[path.name, 1, 'first\n\n  uniqueMarker "\u00e9"  \nlast']])
         self.assertEqual(packet["excluded"], 1)
-        size = len(raw.rstrip(b"\n"))
+        size = len(raw)
         self.assertEqual(self.cli("context", *args, "--budget-bytes", str(size)), packet)
         self.cli("context", *args, "--budget-bytes", str(size - 1), error="budget_too_small")
         path.write_text("x" * 4097 + "\nuniqueMarker\n" + "x" * 4097)
@@ -597,10 +706,10 @@ class Slice(unittest.TestCase):
         (self.root / ".hidden").write_text("quotedMarker")
         args = ["--compact", "--grouped", "--task", "quotedMarker"]
         raw = subprocess.check_output(self.command("context", *args))
-        size = len(raw.rstrip(b"\n"))
+        size = len(raw)
         for limit in (size, size - 1, 160):
             out = subprocess.check_output(self.command("context", *args, "--budget-bytes", str(limit)))
-            self.assertLessEqual(len(out.rstrip(b"\n")), limit)
+            self.assertLessEqual(len(out), limit)
             packet = json.loads(out)
             self.assertEqual((packet["excluded"], packet["partial_paths"]), (1, 1))
             self.assertEqual(len(packet["rows"]) + packet.get("omitted", 0), 14)
@@ -824,6 +933,120 @@ class Slice(unittest.TestCase):
             self.assertEqual(self.server.returncode, 0, self.server.stderr.read())
             self.server.stdout.close()
             self.server.stderr.close()
+
+    def test_natural_language_cites_symbol_line_not_header(self):
+        (self.root / "widget.cpp").write_text(
+            "// helper utilities for the widget module\n"
+            "// copyright header line with common words\n"
+            "int unrelated() { return 0; }\n"
+            "int target_symbol(int value) {\n"
+            "    return value + 1;\n"
+            "}\n")
+        task = "Where is the target_symbol helper defined in this file?"
+        for flags in ([], ["--compact"], ["--compact", "--grouped"]):
+            with self.subTest(flags=flags):
+                raw = subprocess.check_output(self.command(
+                    "context", "--task", task, "--budget-bytes", "4096", "--json", *flags))
+                self.assertLessEqual(len(raw), 4096)
+                packet = json.loads(raw)
+                if flags == ["--compact", "--grouped"]:
+                    rows = []
+                    path = None
+                    for row in packet["rows"]:
+                        if len(row) == 3:
+                            path, line, text = row
+                        else:
+                            line, text = row
+                        rows.append((path, line, text))
+                    self.assertTrue(any(path == "widget.cpp" and line == 4 and "target_symbol" in text
+                                        for path, line, text in rows))
+                    self.assertNotEqual(rows[0][1], 1)
+                elif flags == ["--compact"]:
+                    self.assertTrue(any(path == "widget.cpp" and line == 4 and "target_symbol" in text
+                                        for path, line, text in packet["lines"]))
+                    self.assertNotEqual(packet["lines"][0][1], 1)
+                else:
+                    self.assertEqual(packet["evidence"][0]["path"], "widget.cpp")
+                    self.assertEqual(packet["evidence"][0]["start"], 4)
+                    self.assertIn("target_symbol", packet["evidence"][0]["text"])
+
+    def test_matching_code_outranks_a_docstring(self):
+        (self.root / "sample.py").write_text(
+            "def helper():\n"
+            "    \"\"\"Explain the retry budget and the retry budget again.\"\"\"\n"
+            "    if retry_budget < 1:\n"
+            "        return retry_budget\n")
+        raw = subprocess.check_output(self.command(
+            "context", "--task", "Where is the retry budget checked?",
+            "--compact", "--grouped", "--budget-bytes", "4096", "--json"))
+        self.assertLessEqual(len(raw), 4096)
+        packet = json.loads(raw)
+        cited = []
+        path = None
+        for row in packet["rows"]:
+            if len(row) == 3:
+                path, line, text = row
+            else:
+                line, text = row
+            if path == "sample.py":
+                cited.append(text)
+        self.assertTrue(cited)
+        self.assertNotIn("Explain the retry budget", cited[0])
+        self.assertTrue("retry_budget < 1" in cited[0] or cited[0].startswith("def helper"))
+
+    def test_strict_budget_includes_newline_across_formats(self):
+        (self.root / "many.txt").write_text("budgetMarker line\n" * 40)
+        for flags in ([], ["--compact"], ["--compact", "--grouped"]):
+            with self.subTest(flags=flags):
+                for limit in (4096, 512, 220, 160):
+                    result = subprocess.run(self.command(
+                        "context", "--task", "budgetMarker", "--budget-bytes", str(limit), "--json", *flags),
+                        capture_output=True, timeout=10)
+                    if result.returncode:
+                        self.assertEqual(json.loads(result.stderr)["error"], "budget_too_small")
+                        continue
+                    self.assertLessEqual(len(result.stdout), limit)
+                    json.loads(result.stdout)
+
+    def test_snapshot_freshness_detects_tree_index_and_untracked_changes(self):
+        self.revisions()
+        before = self.cli("status")
+        (self.root / "check.txt").write_text("working tree edit marker\n")
+        dirty = self.cli("status")
+        self.assertNotEqual(before["snapshot"], dirty["snapshot"])
+        (self.root / "check.txt").write_text("stale = listed_names - present_names\n")
+        self.git("add", "check.txt")
+        staged = self.cli("status")
+        self.assertNotEqual(dirty["snapshot"], staged["snapshot"])
+        (self.root / "fresh-untracked.txt").write_text("untracked marker\n")
+        untracked = self.query("untracked")
+        self.assertTrue(any(span["path"] == "fresh-untracked.txt" for span in untracked["evidence"]))
+        self.assertNotEqual(staged["snapshot"], self.cli("status")["snapshot"])
+
+    def test_same_size_restored_mtime_and_same_tick_edits_are_detected(self):
+        self.revisions()
+        self.cli("index")
+        path = self.root / "check.txt"
+        original = path.read_bytes()
+        stamp = path.stat()
+        path.write_bytes(original.replace(b"stale", b"stale"))
+        path.write_text("stale = listed_names + present_names\n")
+        os.utime(path, ns=(stamp.st_mtime_ns, stamp.st_mtime_ns))
+        changed = self.query("present_names")
+        self.assertTrue(any("present_names" in span["text"] and " + " in span["text"]
+                            for span in changed["evidence"]))
+        path.write_bytes(original)
+        self.cli("index")
+        before = self.cli("status")
+        path.write_text("short\n")
+        path.write_bytes(original.replace(b"stale", b"other"))
+        self.assertEqual(path.stat().st_size, len(original))
+        after = self.cli("status")
+        self.assertNotEqual(before["snapshot"], after["snapshot"])
+        (self.root / "gone.txt").write_text("gone marker\n")
+        self.cli("index")
+        (self.root / "gone.txt").unlink()
+        self.assertEqual(self.query("gone")["evidence"], [])
 
 
 if __name__ == "__main__":

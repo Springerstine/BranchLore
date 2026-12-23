@@ -6,10 +6,16 @@
 
 #include <algorithm>
 #include <cctype>
+#include <chrono>
 #include <cmath>
+#include <cstdio>
+#include <cstdlib>
 #include <numeric>
 #include <set>
 #include <sstream>
+#include <thread>
+#include <unordered_map>
+#include <unordered_set>
 
 namespace lore {
 namespace {
@@ -122,8 +128,263 @@ struct Rank {
     std::vector<const Span*> lines;
 };
 
+bool ident_char(char c) {
+    return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_';
+}
+
+struct Piece {
+    uint16_t begin = 0;
+    uint16_t end = 0;
+};
+
+std::vector<Piece> token_spans(string_view text) {
+    std::vector<Piece> tokens;
+    for (size_t i = 0; i < text.size();) {
+        while (i < text.size() && !ident_char(text[i])) ++i;
+        size_t j = i;
+        while (j < text.size() && ident_char(text[j])) ++j;
+        if (j > i) tokens.push_back({static_cast<uint16_t>(i), static_cast<uint16_t>(j)});
+        i = j;
+    }
+    return tokens;
+}
+
+string_view piece_of(string_view text, Piece piece) {
+    return text.substr(piece.begin, piece.end - piece.begin);
+}
+
+void fold_ascii(string& text) {
+    for (char& c : text) if (c >= 'A' && c <= 'Z') c += 'a' - 'A';
+}
+
+bool stopword(const string& term) {
+    static const std::unordered_set<string> words{
+        "a", "an", "the", "and", "or", "of", "to", "in", "on", "for", "from", "with", "without",
+        "is", "are", "was", "were", "be", "been", "being", "it", "its", "this", "that", "these",
+        "those", "which", "what", "where", "when", "why", "how", "who", "whom", "does", "do",
+        "did", "done", "has", "have", "had", "can", "could", "should", "would", "will", "shall",
+        "may", "might", "must", "not", "no", "nor", "if", "then", "than", "so", "such", "as",
+        "at", "by", "into", "onto", "about", "over", "under", "between", "during", "before",
+        "after", "again", "further", "once", "here", "there", "all", "any", "both", "each",
+        "few", "more", "most", "other", "some", "only", "own", "same", "too", "very", "just",
+        "also", "used", "use", "using", "via", "per", "into"
+    };
+    return words.contains(term);
+}
+
+bool generic_affix(const string& term) {
+    return term == "file" || term == "files" || term == "line" || term == "lines" ||
+           term == "name" || term == "names" || term == "path" || term == "paths" ||
+           term == "text" || term == "data" || term == "code" || term == "type";
+}
+
+std::vector<string> distinctive_terms(const std::vector<string>& terms) {
+    std::vector<string> out;
+    for (const auto& term : terms) {
+        if (term.size() < 3 || stopword(term) || generic_affix(term)) continue;
+        if (std::ranges::find(out, term) == out.end()) out.push_back(term);
+    }
+    return out.empty() ? terms : out;
+}
+
+bool affix_hit_view(string_view token, string_view term) {
+    if (token == term) return true;
+    if (term.size() < 4 || token.size() <= term.size()) return false;
+    return token.starts_with(term) || token.ends_with(term);
+}
+
+bool token_hit(string_view token, string_view term) {
+    if (affix_hit_view(token, term)) return true;
+    size_t start = 0;
+    while (start <= token.size()) {
+        auto sep = token.find('_', start);
+        auto part = token.substr(start, sep == string::npos ? token.size() - start : sep - start);
+        if (affix_hit_view(part, term)) return true;
+        if (sep == string::npos) break;
+        start = sep + 1;
+    }
+    return false;
+}
+
+bool term_on_line(string_view line, const std::vector<Piece>& tokens, const string& term) {
+    for (auto span : tokens) {
+        auto token = piece_of(line, span);
+        if (token == term) return true;
+        if (!generic_affix(term) && token_hit(token, term)) return true;
+        size_t start = 0;
+        while (start <= token.size()) {
+            auto sep = token.find('_', start);
+            auto part = token.substr(start, sep == string::npos ? token.size() - start : sep - start);
+            if (part == term) return true;
+            start = sep == string::npos ? token.size() + 1 : sep + 1;
+        }
+    }
+    return false;
+}
+
+int indent_of(string_view text) {
+    int indent = 0;
+    for (char c : text) {
+        if (c == ' ') ++indent;
+        else if (c == '\t') indent += 4;
+        else break;
+    }
+    return indent;
+}
+
+string_view trimmed_view(string_view text) {
+    while (!text.empty() && (text.front() == ' ' || text.front() == '\t')) text.remove_prefix(1);
+    return text;
+}
+
+bool declaration_line(string_view trimmed) {
+    if (trimmed.find('(') != string_view::npos || trimmed.find("::") != string_view::npos) return false;
+    auto colon = trimmed.find(':');
+    if (colon == string_view::npos || colon == 0) return false;
+    auto left = trimmed.substr(0, colon);
+    while (!left.empty() && (left.back() == ' ' || left.back() == '\t')) left.remove_suffix(1);
+    if (left.empty() || left.find_first_of(" \t") != string_view::npos) return false;
+    for (char c : left) if (!ident_char(c)) return false;
+    auto right = trimmed.substr(colon + 1);
+    while (!right.empty() && (right.front() == ' ' || right.front() == '\t')) right.remove_prefix(1);
+    if (right.empty() || !(std::isalpha(static_cast<unsigned char>(right.front())) || right.front() == '_'))
+        return false;
+    return true;
+}
+
+bool name_prefixes_term(string_view name, string_view term) {
+    return name.size() >= 4 && term.size() > name.size() && term.starts_with(name);
+}
+
+bool prose_line(string_view trimmed) {
+    return trimmed.starts_with("//") || trimmed.starts_with("#") || trimmed.starts_with("/*") ||
+           trimmed.starts_with("*") || trimmed.starts_with("\"\"\"") || trimmed.starts_with("'''") ||
+           trimmed.starts_with(":param") || trimmed.starts_with("@param") ||
+           trimmed.starts_with(":returns") || trimmed.starts_with(":rtype");
+}
+
+string_view defined_name(string_view trimmed) {
+    Piece first{};
+    Piece second{};
+    Piece before_paren{};
+    size_t count = 0;
+    auto open = trimmed.find('(');
+    for (size_t i = 0; i < trimmed.size();) {
+        while (i < trimmed.size() && !ident_char(trimmed[i])) ++i;
+        size_t j = i;
+        while (j < trimmed.size() && ident_char(trimmed[j])) ++j;
+        if (j == i) break;
+        Piece piece{static_cast<uint16_t>(i), static_cast<uint16_t>(j)};
+        if (count == 0) first = piece;
+        else if (count == 1) second = piece;
+        if (open != string_view::npos && piece.begin < open) before_paren = piece;
+        ++count;
+        i = j;
+        if (open != string_view::npos && i >= open && count > 1) break;
+    }
+    if (!count) return {};
+    auto head = piece_of(trimmed, first);
+    if ((head == "def" || head == "class" || head == "function" || head == "fn") && count > 1)
+        return piece_of(trimmed, second);
+    if (open == string_view::npos) return {};
+    return before_paren.begin == before_paren.end ? string_view{} : piece_of(trimmed, before_paren);
+}
+
+bool looks_like_definition(string_view trimmed) {
+    if (trimmed.starts_with("if ") || trimmed.starts_with("if(") || trimmed.starts_with("for ") ||
+        trimmed.starts_with("for(") || trimmed.starts_with("while ") || trimmed.starts_with("while(") ||
+        trimmed.starts_with("switch ") || trimmed.starts_with("switch(") || trimmed.starts_with("return ") ||
+        trimmed.starts_with("throw ") || trimmed.starts_with("} "))
+        return false;
+    if (trimmed.starts_with("def ") || trimmed.starts_with("class ") || trimmed.starts_with("function ") ||
+        trimmed.starts_with("fn "))
+        return true;
+    auto open = trimmed.find('(');
+    if (open == string_view::npos) return false;
+    if (trimmed.find('=') != string_view::npos && trimmed.find('=') < open) return false;
+    if (defined_name(trimmed).empty()) return false;
+    if (trimmed.find("::") != string_view::npos && trimmed.find("::") < open &&
+        trimmed.find('{') == string_view::npos)
+        return false;
+    return trimmed.find('{') != string_view::npos || trimmed.ends_with(':') || trimmed.ends_with(',') ||
+           trimmed.ends_with(')');
+}
+
+bool defines_term(string_view trimmed, const std::vector<Piece>& tokens, const std::vector<string>& terms) {
+    if (trimmed.starts_with("if ") || trimmed.starts_with("if(") || trimmed.starts_with("for ") ||
+        trimmed.starts_with("for(") || trimmed.starts_with("while ") || trimmed.starts_with("while(") ||
+        trimmed.starts_with("switch ") || trimmed.starts_with("switch(") || trimmed.starts_with("return ") ||
+        trimmed.starts_with("throw ") || trimmed.starts_with("} "))
+        return false;
+    if (trimmed.starts_with("def ") || trimmed.starts_with("class ") || trimmed.starts_with("function ") ||
+        trimmed.starts_with("fn "))
+        return true;
+    auto open = trimmed.find('(');
+    if (open == string_view::npos) return false;
+    // Calls such as fs::create_directories(...) are not definitions.
+    if (trimmed.find("::") != string_view::npos && trimmed.find("::") < open &&
+        trimmed.find('{') == string_view::npos)
+        return false;
+    if (trimmed.find('{') == string_view::npos && !trimmed.ends_with(')') && !trimmed.ends_with(','))
+        return false;
+    for (const auto& term : terms) {
+        for (auto span : tokens) {
+            auto token = piece_of(trimmed, span);
+            if (token != term && !token_hit(token, term)) continue;
+            auto pos = trimmed.find(token);
+            if (pos == string_view::npos) continue;
+            pos += token.size();
+            while (pos < trimmed.size() && (trimmed[pos] == ' ' || trimmed[pos] == '\t')) ++pos;
+            if (pos < trimmed.size() && trimmed[pos] == '(') return true;
+        }
+    }
+    return false;
+}
+
+int line_score_tokens(string_view line, const std::vector<Piece>& tokens, const string& exact,
+                      const std::vector<string>& terms, const std::map<string, int>* df = nullptr,
+                      int lines = 0) {
+    int score = 0, hits = 0;
+    if (!exact.empty() && line.find(exact) != string::npos) score += 80;
+    for (const auto& term : terms) {
+        if (!term_on_line(line, tokens, term)) continue;
+        ++hits;
+        int weight = 10;
+        if (df) {
+            auto it = df->find(term);
+            int freq = it == df->end() ? 1 : std::max(1, it->second);
+            weight = static_cast<int>(10.0 * std::log(2.0 + static_cast<double>(std::max(lines, 1)) / freq));
+        }
+        score += std::max(weight, 1);
+    }
+    score += hits * hits * 12;
+    string trimmed(line);
+    while (!trimmed.empty() && (trimmed.front() == ' ' || trimmed.front() == '\t')) trimmed.erase(trimmed.begin());
+    if (defines_term(trimmed, tokens, terms) && hits) score += 48;
+    if (trimmed.starts_with("//") || trimmed.starts_with("#") || trimmed.starts_with("/*") ||
+        trimmed.starts_with("*") || trimmed.starts_with("\"\"\"") || trimmed.starts_with("'''"))
+        score -= 36;
+    if (trimmed.starts_with("#include") || trimmed.starts_with("import ") || trimmed.starts_with("from "))
+        score -= 12;
+    return score;
+}
+
+int line_score(const Span& span, const string& exact, const std::vector<string>& terms,
+               const std::map<string, int>* df = nullptr, int lines = 0) {
+    string line = span.text;
+    fold_ascii(line);
+    bool maybe = !exact.empty() && line.find(exact) != string::npos;
+    if (!maybe)
+        maybe = std::ranges::any_of(terms, [&](const string& t) { return line.find(t) != string::npos; });
+    if (!maybe) return 0;
+    auto tokens = token_spans(line);
+    return line_score_tokens(line, tokens, exact, terms, df, lines);
+}
+
+
 std::vector<const Span*> select(Index& index, const Request& req, const Inventory& inv, Database* deferred,
-                                const std::vector<float>& query, json::array& errors, const string& retrieval) {
+                                const std::vector<float>& query, json::array& errors, const string& retrieval,
+                                bool grouped = false) {
     std::vector<const Span*> selected;
     if (!req.handles.empty()) {
         for (const auto& handle : req.handles) {
@@ -155,6 +416,7 @@ std::vector<const Span*> select(Index& index, const Request& req, const Inventor
         }
     }
     const string exact = lower(req.task);
+    const auto ranked_terms = distinctive_terms(req.terms);
     auto named = [&](const string& path) {
         return lower(path) == exact || lower(fs::path(path).filename().string()) == exact;
     };
@@ -163,17 +425,33 @@ std::vector<const Span*> select(Index& index, const Request& req, const Inventor
         by_path->bind(1, path);
         by_path->bind(2, limit);
         while (by_path->row()) {
-            auto& span = index.spans.emplace_back(Span{path, by_path->text(0), {}, by_path->number(1), {}});
+            auto& span = index.spans.emplace_back(Span{path, by_path->text(0), by_path->text(2), by_path->number(1), {}});
             file.lines.push_back(&span);
         }
         by_path->reset();
     };
     if (deferred) {
-        by_path.emplace(*deferred, "SELECT body,line FROM spans WHERE path=? ORDER BY line LIMIT ?");
+        by_path.emplace(*deferred, "SELECT body,line,handle FROM spans WHERE path=? ORDER BY line LIMIT ?");
         for (auto it = inv.files.lower_bound(req.prefix);
              it != inv.files.end() && it->first.starts_with(req.prefix); ++it)
             if (named(it->first)) files.try_emplace(it->first);
-        for (auto& [path, file] : files) load(path, file);
+        for (auto& [path, file] : files) {
+            if (!inv.files.contains(path)) continue;
+            string_view rest = inv.files.at(path);
+            int number = 0;
+            while (!rest.empty()) {
+                auto end = rest.find('\n');
+                auto piece = rest.substr(0, end);
+                if (piece.ends_with('\r')) piece.remove_suffix(1);
+                ++number;
+                if (piece.size() <= max_line && piece.find_first_not_of(" \t") != string_view::npos) {
+                    auto& span = index.spans.emplace_back(Span{path, string(piece), "", number, {}});
+                    file.lines.push_back(&span);
+                }
+                if (end == string_view::npos) break;
+                rest.remove_prefix(end + 1);
+            }
+        }
     }
     std::vector<string> order;
     for (const auto& [path, file] : files) if (!file.lines.empty()) order.push_back(path);
@@ -210,16 +488,230 @@ std::vector<const Span*> select(Index& index, const Request& req, const Inventor
     });
     std::set<string> linked;
     std::vector<const Span*> extra;
-    auto matched = [&](const Span* span, const Rank& file) {
-        auto line = lower(span->text);
-        return line.find(exact) != string::npos || span == file.best ||
-               std::ranges::any_of(req.terms, [&](const string& t) { return line.find(t) != string::npos; });
+    std::map<string, const Span*> callers;
+    std::map<string, int> df;
+    int corpus_lines = 0;
+    struct LineHit {
+        string folded;
+        std::vector<Piece> tokens;
+        std::vector<char> term_hit;
+        bool definition = false;
+    };
+    std::unordered_map<const Span*, LineHit> hits;
+    std::vector<const Rank*> ranked_files;
+    for (const auto& [path, file] : files) ranked_files.push_back(&file);
+    unsigned workers = std::min(4u, std::max(1u, std::thread::hardware_concurrency()));
+    if (ranked_files.size() < 8) workers = 1;
+    std::vector<std::unordered_map<const Span*, LineHit>> partial_hits(workers);
+    std::vector<std::map<string, int>> partial_df(workers);
+    std::vector<int> partial_lines(workers);
+    std::vector<std::unordered_set<const Span*>> partial_prose(workers);
+    std::vector<std::unordered_map<const Span*, const Span*>> partial_enclosing(workers);
+    auto scan_files = [&](unsigned slot) {
+        string line;
+        for (size_t i = slot; i < ranked_files.size(); i += workers) {
+            const auto& file = *ranked_files[i];
+            partial_lines[slot] += static_cast<int>(file.lines.size());
+            bool in_doc = false;
+            string delim;
+            std::vector<const Span*> open_defs;
+            for (const auto* span : file.lines) {
+                line.assign(span->text);
+                if (line.find_first_of("ABCDEFGHIJKLMNOPQRSTUVWXYZ") != string::npos) fold_ascii(line);
+                auto trimmed = trimmed_view(line);
+                if (in_doc || prose_line(trimmed)) partial_prose[slot].insert(span);
+                int indent = indent_of(span->text);
+                while (!open_defs.empty() && span->text.find_first_not_of(" \t") != string::npos &&
+                       indent <= indent_of(open_defs.back()->text))
+                    open_defs.pop_back();
+                if (!open_defs.empty()) partial_enclosing[slot][span] = open_defs.back();
+                bool maybe_def = trimmed.starts_with("def ") || trimmed.starts_with("class ") ||
+                                 trimmed.starts_with("function ") || trimmed.starts_with("fn ");
+                if (!maybe_def && trimmed.find('(') != string_view::npos) {
+                    auto open = trimmed.find('(');
+                    maybe_def = (trimmed.find('{') != string_view::npos || trimmed.ends_with(':') ||
+                                 trimmed.ends_with(',') || trimmed.ends_with(')')) &&
+                                !(trimmed.find('=') != string_view::npos && trimmed.find('=') < open);
+                }
+                if (!partial_prose[slot].contains(span) && maybe_def && looks_like_definition(trimmed))
+                    open_defs.push_back(span);
+                for (string_view mark : {string_view("\"\"\""), string_view("'''")}) {
+                    if (trimmed.find(mark) == string_view::npos) continue;
+                    size_t pos = 0;
+                    int count = 0;
+                    while ((pos = trimmed.find(mark, pos)) != string_view::npos) {
+                        ++count;
+                        pos += mark.size();
+                    }
+                    if (!count) continue;
+                    if (!in_doc) {
+                        in_doc = count % 2 == 1;
+                        delim = string(mark);
+                    } else if (delim == mark && count % 2 == 1) {
+                        in_doc = false;
+                        delim.clear();
+                    }
+                }
+                bool maybe = !exact.empty() && line.find(exact) != string::npos;
+                if (!maybe)
+                    maybe = std::ranges::any_of(ranked_terms, [&](const string& t) {
+                        return line.find(t) != string::npos;
+                    });
+                if (!maybe && (trimmed.starts_with("def ") || trimmed.starts_with("class ") ||
+                               trimmed.starts_with("function ") || trimmed.starts_with("fn "))) {
+                    auto name = defined_name(trimmed);
+                    maybe = std::ranges::any_of(ranked_terms, [&](const string& term) {
+                        return name_prefixes_term(name, term);
+                    });
+                }
+                if (!maybe) continue;
+                LineHit hit;
+                hit.folded = std::move(line);
+                hit.tokens = token_spans(hit.folded);
+                hit.term_hit.assign(ranked_terms.size(), 0);
+                auto name = defined_name(trimmed_view(hit.folded));
+                bool definition_line = looks_like_definition(trimmed_view(hit.folded));
+                for (size_t t = 0; t < ranked_terms.size(); ++t) {
+                    if (!term_on_line(hit.folded, hit.tokens, ranked_terms[t]) &&
+                        !(definition_line && name_prefixes_term(name, ranked_terms[t])))
+                        continue;
+                    hit.term_hit[t] = 1;
+                    ++partial_df[slot][ranked_terms[t]];
+                }
+                partial_hits[slot].emplace(span, std::move(hit));
+            }
+        }
+    };
+    if (workers == 1) scan_files(0);
+    else {
+        std::vector<std::thread> threads;
+        for (unsigned slot = 1; slot < workers; ++slot) threads.emplace_back(scan_files, slot);
+        scan_files(0);
+        for (auto& thread : threads) thread.join();
+    }
+    std::unordered_set<const Span*> prose;
+    std::unordered_map<const Span*, const Span*> enclosing;
+    for (unsigned slot = 0; slot < workers; ++slot) {
+        corpus_lines += partial_lines[slot];
+        for (auto& [term, count] : partial_df[slot]) df[term] += count;
+        for (auto& [span, hit] : partial_hits[slot]) hits.emplace(span, std::move(hit));
+        prose.insert(partial_prose[slot].begin(), partial_prose[slot].end());
+        enclosing.insert(partial_enclosing[slot].begin(), partial_enclosing[slot].end());
+    }
+    std::unordered_map<const Span*, int> cached_scores;
+    for (auto& [span, hit] : hits) {
+        int score = 0, matched = 0;
+        if (!exact.empty() && hit.folded.find(exact) != string::npos) score += 80;
+        for (size_t i = 0; i < ranked_terms.size(); ++i) {
+            if (!hit.term_hit[i]) continue;
+            ++matched;
+            auto found = df.find(ranked_terms[i]);
+            int freq = found == df.end() ? 1 : std::max(1, found->second);
+            int weight = static_cast<int>(10.0 * std::log(2.0 + static_cast<double>(std::max(corpus_lines, 1)) / freq));
+            score += std::max(weight, 1);
+        }
+        score += matched * matched * 12;
+        bool exact_token = false;
+        bool identifier_hit = false;
+        bool only_quoted = matched > 0;
+        std::vector<char> outside(hit.tokens.size(), 1);
+        if (hit.folded.find('"') != string::npos || hit.folded.find('\'') != string::npos) {
+            for (size_t t = 0; t < hit.tokens.size(); ++t) {
+                auto quote = hit.folded.rfind('"', hit.tokens[t].begin);
+                auto quote2 = hit.folded.rfind('\'', hit.tokens[t].begin);
+                auto open = std::max(quote == string::npos ? 0 : quote, quote2 == string::npos ? 0 : quote2);
+                if (open == 0 && quote == string::npos && quote2 == string::npos) outside[t] = 1;
+                else {
+                    char q = hit.folded[open];
+                    auto close = hit.folded.find(q, open + 1);
+                    outside[t] = (close == string::npos || close > hit.tokens[t].begin) ? 0 : 1;
+                }
+            }
+        }
+        for (size_t i = 0; i < ranked_terms.size(); ++i) {
+            if (!hit.term_hit[i]) continue;
+            bool token_exact = false;
+            bool outside_quote = false;
+            for (size_t t = 0; t < hit.tokens.size(); ++t) {
+                auto token = piece_of(hit.folded, hit.tokens[t]);
+                if (token != ranked_terms[i] && !(token.size() > ranked_terms[i].size() &&
+                    (token.starts_with(ranked_terms[i]) || token.ends_with(ranked_terms[i]))))
+                    continue;
+                if (token == ranked_terms[i]) token_exact = true;
+                else if (token.size() > ranked_terms[i].size()) identifier_hit = true;
+                outside_quote = outside[t] != 0;
+            }
+            if (token_exact) exact_token = true;
+            if (outside_quote) only_quoted = false;
+        }
+        if (exact_token) score += 16;
+        if (identifier_hit) score += 24;
+        if (only_quoted) score -= 24;
+        string_view trimmed = hit.folded;
+        while (!trimmed.empty() && (trimmed.front() == ' ' || trimmed.front() == '\t')) trimmed.remove_prefix(1);
+        auto name = defined_name(trimmed);
+        bool name_matches = false;
+        for (const auto& term : ranked_terms) {
+            if (name == term || name_prefixes_term(name, term)) name_matches = true;
+        }
+        if (declaration_line(trimmed)) score -= 36;
+        hit.definition = looks_like_definition(trimmed) && name_matches && matched;
+        if (hit.definition) score += 48;
+        if (prose_line(trimmed))
+            score -= 36;
+        if (trimmed.starts_with("#include") || trimmed.starts_with("import ") || trimmed.starts_with("from "))
+            score -= 12;
+        cached_scores.emplace(span, score);
+    }
+    auto score_of = [&](const Span* span) {
+        auto it = cached_scores.find(span);
+        return it == cached_scores.end() ? 0 : it->second;
+    };
+    auto import_line = [](const Span* span) {
+        string_view text = span->text;
+        while (!text.empty() && (text.front() == ' ' || text.front() == '\t')) text.remove_prefix(1);
+        return text.starts_with("import ") || text.starts_with("from ") || text.starts_with("#include");
+    };
+    std::unordered_map<const Span*, char> weak_line;
+    auto weak_of = [&](const Span* span) {
+        auto found = weak_line.find(span);
+        if (found != weak_line.end() && (found->second & 4)) return (found->second & 1) != 0;
+        bool weak = prose.contains(span) || import_line(span);
+        char bits = found == weak_line.end() ? 0 : found->second;
+        weak_line[span] = static_cast<char>((bits & ~1) | (weak ? 1 : 0) | 4);
+        return weak;
+    };
+    auto better = [&](const Span* a, const Span* b) {
+        auto x = score_of(a), y = score_of(b);
+        bool prose_a = weak_of(a), prose_b = weak_of(b);
+        if (prose_a != prose_b && x > 0 && y > 0) return !prose_a;
+        if (x != y) return x > y;
+        auto definition = [&](const Span* span) {
+            auto found = weak_line.find(span);
+            if (found != weak_line.end() && (found->second & 8)) return (found->second & 2) != 0;
+            bool def = looks_like_definition(trimmed_view(span->text));
+            char bits = found == weak_line.end() ? 0 : found->second;
+            weak_line[span] = static_cast<char>((bits & ~2) | (def ? 2 : 0) | 8);
+            return def;
+        };
+        bool def_a = definition(a), def_b = definition(b);
+        if (def_a != def_b) return def_a;
+        auto control = [](const Span* span) {
+            auto text = trimmed_view(span->text);
+            return text.starts_with("if ") || text.starts_with("if(") || text.starts_with("for ") ||
+                   text.starts_with("for(") || text.starts_with("while ") || text.starts_with("while(") ||
+                   text.starts_with("switch ") || text.starts_with("switch(");
+        };
+        if (control(a) != control(b)) return control(a);
+        if (a->text.size() != b->text.size()) return a->text.size() < b->text.size();
+        if (a->path != b->path) return a->path < b->path;
+        return a->line < b->line;
     };
     auto best_match = [&](const Rank& file, const std::vector<const Span*>& matches) {
-        for (auto* span : matches)
-            if (lower(span->text).find(exact) != string::npos) return span;
         if (file.best && std::ranges::find(matches, file.best) != matches.end()) return file.best;
-        return matches.front();
+        return *std::ranges::max_element(matches, [&](const Span* a, const Span* b) {
+            return better(b, a);
+        });
     };
     for (const auto& path : order) {
         auto& file = files.at(path);
@@ -229,22 +721,158 @@ std::vector<const Span*> select(Index& index, const Request& req, const Inventor
             continue;
         }
         std::vector<const Span*> matches;
-        for (const auto* span : file.lines)
-            if (matched(span, file)) matches.push_back(span);
+        for (const auto* span : file.lines) {
+            if (span == file.best) {
+                matches.push_back(span);
+                continue;
+            }
+            if (score_of(span) > 0) matches.push_back(span);
+        }
         if (matches.empty()) matches.push_back(file.lines.front());
+        if (retrieval != "hybrid") std::ranges::sort(matches, better);
         if (retrieval == "hybrid") {
             // Keep one strong line per file first so a long matching document cannot
             // fill the byte budget before later files are cited. Remaining matches
             // follow, which preserves identifier precision when the budget allows.
             auto* best = best_match(file, matches);
             selected.push_back(best);
+            const Span* owner = looks_like_definition(trimmed_view(best->text)) ? best : nullptr;
+            if (!owner) {
+                auto found = enclosing.find(best);
+                if (found != enclosing.end()) owner = found->second;
+            }
+            if (owner && owner != best) extra.push_back(owner);
+            if (owner) {
+                string owner_folded = owner->text;
+                fold_ascii(owner_folded);
+                auto owner_name = string(defined_name(trimmed_view(owner_folded)));
+                const Span* caller = nullptr;
+                int caller_score = 0;
+                if (owner_name.size() >= 4) {
+                    for (const auto* body : file.lines) {
+                        if (body->text.find(owner_name) == string::npos) {
+                            string body_folded = body->text;
+                            fold_ascii(body_folded);
+                            if (body_folded.find(owner_name) == string::npos) continue;
+                        }
+                        auto found = enclosing.find(body);
+                        if (found == enclosing.end() || found->second == owner) continue;
+                        int body_score = score_of(body);
+                        if (!caller || body_score > caller_score ||
+                            (body_score == caller_score && found->second->line < caller->line)) {
+                            caller = found->second;
+                            caller_score = body_score;
+                        }
+                    }
+                }
+                if (caller && caller != best && caller != owner) {
+                    extra.push_back(caller);
+                    callers[path] = caller;
+                }
+            }
             for (auto* span : matches)
-                if (span != best) extra.push_back(span);
+                if (span != best && span != owner) extra.push_back(span);
             continue;
         }
         selected.insert(selected.end(), matches.begin(), matches.end());
     }
-    selected.insert(selected.end(), extra.begin(), extra.end());
+    if (retrieval == "hybrid") {
+        // Breadth first for the leading files, then deeper citations on the
+        // highest-ranked files, then the remaining file citations.
+        constexpr size_t depth_files = 3;
+        std::vector<const Span*> ordered;
+        std::set<const Span*> placed;
+        auto take_best = [&](size_t begin, size_t end) {
+            for (size_t i = begin; i < end && i < order.size(); ++i) {
+                int took = 0;
+                for (auto* span : selected) {
+                    if (span->path != order[i] || !placed.insert(span).second) continue;
+                    ordered.push_back(span);
+                    if (++took == 1) break;
+                }
+            }
+        };
+        std::map<string, std::vector<const Span*>> extra_by_path;
+        for (auto* span : extra) extra_by_path[span->path].push_back(span);
+        for (auto& [path, spans] : extra_by_path) std::ranges::stable_sort(spans, better);
+        auto second_line = [&](const string& path) {
+            auto caller = callers.find(path);
+            if (caller != callers.end() && !placed.contains(caller->second)) return caller->second;
+            auto extras = extra_by_path.find(path);
+            if (extras == extra_by_path.end()) return static_cast<const Span*>(nullptr);
+            for (auto* span : extras->second)
+                if (!placed.contains(span)) return span;
+            return static_cast<const Span*>(nullptr);
+        };
+        std::map<string, int> best_scores;
+        for (const auto& path : order) best_scores[path] = 0;
+        for (const auto& [span, score] : cached_scores)
+            best_scores[span->path] = std::max(best_scores[span->path], score);
+        std::set<string> identifier_files;
+        bool any_identifier = std::ranges::any_of(ranked_terms, [](const string& term) {
+            return term.find('_') != string::npos || term.size() >= 12;
+        });
+        if (any_identifier) {
+            for (const auto& [span, hit] : hits) {
+                if (identifier_files.contains(span->path)) continue;
+                for (const auto& term : ranked_terms) {
+                    if (term.find('_') == string::npos && term.size() < 12) continue;
+                    if (hit.folded.find(term) == string::npos) continue;
+                    identifier_files.insert(span->path);
+                    break;
+                }
+            }
+        }
+        auto identifier_file = [&](const string& path) { return identifier_files.contains(path); };
+        std::ranges::stable_sort(order, [&](const string& a, const string& b) {
+            if (named(a) != named(b)) return named(a);
+            if (identifier_file(a) != identifier_file(b)) return identifier_file(a);
+            auto x = best_scores[a], y = best_scores[b];
+            if (x != y) return x > y;
+            auto fx = files.at(a).score, fy = files.at(b).score;
+            return fx == fy ? a < b : fx > fy;
+        });
+        take_best(0, order.size());
+        std::vector<const Span*> companions;
+        std::set<const Span*> companion_placed;
+        for (const auto& path : order) {
+            for (auto* span : ordered) {
+                if (span->path != path || !companion_placed.insert(span).second) continue;
+                companions.push_back(span);
+                auto* next = second_line(path);
+                if (next && looks_like_definition(trimmed_view(next->text)) &&
+                    companion_placed.insert(next).second)
+                    companions.push_back(next);
+                break;
+            }
+        }
+        ordered.swap(companions);
+        placed.swap(companion_placed);
+        for (const auto& path : order) {
+            auto* next = second_line(path);
+            if (next && placed.insert(next).second) ordered.push_back(next);
+        }
+        for (size_t i = 0; i < depth_files && i < order.size(); ++i) {
+            size_t added = 0;
+            auto extras = extra_by_path.find(order[i]);
+            if (extras == extra_by_path.end()) continue;
+            for (auto* span : extras->second) {
+                if (!placed.insert(span).second) continue;
+                ordered.push_back(span);
+                if (++added == 6) break;
+            }
+        }
+        for (const auto& path : order) {
+            auto extras = extra_by_path.find(path);
+            if (extras == extra_by_path.end()) continue;
+            for (auto* span : extras->second)
+                if (placed.insert(span).second) ordered.push_back(span);
+        }
+        selected.swap(ordered);
+    } else {
+        std::ranges::stable_sort(extra, better);
+        selected.insert(selected.end(), extra.begin(), extra.end());
+    }
     if (retrieval != "hybrid") return selected;
     // Follow only literal, project-relative filename mentions, one hop.
     constexpr int linked_lines = 8;
@@ -270,31 +898,90 @@ std::vector<const Span*> select(Index& index, const Request& req, const Inventor
         for (auto* line : files.at(path).lines)
             if (line->line <= linked_lines && seen.insert(line).second) selected.push_back(line);
     }
+    if (deferred && !grouped) {
+        Statement row(*deferred, "SELECT body,handle FROM spans WHERE path=? AND line=?");
+        for (auto* span : selected) {
+            if (!span->handle.empty()) continue;
+            row.bind(1, span->path);
+            row.bind(2, span->line);
+            if (!row.row()) throw Error("storage_corrupt");
+            auto* mutable_span = const_cast<Span*>(span);
+            mutable_span->text = row.text(0);
+            mutable_span->handle = row.text(1);
+            row.reset();
+        }
+    }
     return selected;
 }
 
 void pack(json::object& packet, json::array& evidence, json::value& omitted,
           const std::vector<const Span*>& spans, size_t limit, auto make_item, bool grouped = false) {
-    size_t bytes = json::serialize(packet).size() - json::serialize(omitted).size();
-    // A complete grouped result can fit even when a prefix plus its omission count cannot.
-    size_t allowance = grouped ? string_view(",\"omitted\":").size() : 0;
-    size_t fitted = 0, remaining = spans.size();
+    // CLI and MCP append a trailing newline, so the serialized packet must leave one byte.
+    size_t bytes = json::serialize(packet).size() + 1;
+    auto digits = [](size_t n) {
+        size_t d = 1;
+        while (n >= 10) { n /= 10; ++d; }
+        return d;
+    };
+    size_t fitted = 0, remaining = spans.size(), skipped = 0;
+    json::value rejected;
+    omitted = remaining;
     for (auto* s : spans) {
         auto item = make_item(*s);
+        size_t before = remaining;
+        --remaining;
+        size_t add = 0;
         if (!item.empty()) {
-            bytes += json::serialize(item).size() + (evidence.empty() ? 0 : 1);
-            if (bytes > limit + allowance) break;
+            add = json::serialize(item).size() + (evidence.empty() ? 0 : 1);
             evidence.emplace_back(std::move(item));
         }
-        --remaining;
-        if ((grouped && !remaining) || bytes + std::to_string(remaining).size() <= limit) {
+        omitted = remaining;
+        if (digits(remaining) < digits(before)) --bytes;
+        bool exact = bytes + add + 64 > limit && bytes + add < limit + 64;
+        if ((!exact && bytes + add <= limit) || (exact && json::serialize(packet).size() + 1 <= limit)) {
+            bytes = exact ? json::serialize(packet).size() + 1 : bytes + add;
             fitted = evidence.size();
-            omitted = remaining;
+            continue;
         }
+        if (evidence.size() > fitted) {
+            rejected = evidence.back();
+            evidence.resize(fitted);
+        }
+        ++skipped;
+        omitted = skipped;
+        bytes = exact ? json::serialize(packet).size() + 1 : bytes;
     }
     evidence.resize(fitted);
-    if (grouped && !remaining) packet.erase("omitted");
-    if ((!spans.empty() && !fitted) || json::serialize(packet).size() > limit)
+    omitted = skipped;
+    if (grouped && !rejected.is_null()) {
+        evidence.push_back(rejected);
+        json::object trial = packet;
+        trial.erase("omitted");
+        if (json::serialize(trial).size() + 1 <= limit && skipped == 1) {
+            fitted = evidence.size();
+            skipped = 0;
+        } else {
+            evidence.resize(fitted);
+        }
+    }
+    if (grouped && skipped == 0) packet.erase("omitted");
+    if (json::serialize(packet).size() + 1 > limit) {
+        auto bump = [&](size_t dropped) {
+            if (!packet.contains("omitted")) packet["omitted"] = static_cast<int64_t>(dropped);
+            else if (packet.at("omitted").is_object()) packet.at("omitted").as_object()["spans"] = dropped;
+            else packet["omitted"] = static_cast<int64_t>(dropped);
+        };
+        size_t dropped = skipped;
+        if (packet.contains("omitted") && packet.at("omitted").is_object())
+            dropped = packet.at("omitted").as_object().at("spans").to_number<int64_t>();
+        else if (packet.contains("omitted") && packet.at("omitted").is_number())
+            dropped = packet.at("omitted").to_number<int64_t>();
+        while (json::serialize(packet).size() + 1 > limit && !evidence.empty()) {
+            evidence.resize(evidence.size() - 1);
+            bump(++dropped);
+        }
+    }
+    if ((!spans.empty() && evidence.empty()) || json::serialize(packet).size() + 1 > limit)
         throw Error("budget_too_small");
 }
 
@@ -309,22 +996,28 @@ json::object compact_answer(const Inventory& inv, const Request& req, const Embe
     if (!model.reason.empty() && model.reason != "model_not_configured") packet["reason"] = model.reason;
     string_view path, previous;
     std::map<string_view, std::set<int>> sent;
+    std::map<string_view, std::vector<string_view>> split;
     std::vector<string_view> lines;
     pack(packet, packet.at(key).as_array(), packet.at("omitted"), spans, req.budget, [&](const Span& s) {
         if (path != s.path) {
             auto file = inv.files.find(s.path);
             if (file == inv.files.end()) throw Error("storage_corrupt");
             path = file->first;
-            lines.clear();
-            string_view rest = file->second;
-            while (!rest.empty()) {
-                auto end = rest.find('\n');
-                auto line = rest.substr(0, end);
-                if (line.ends_with('\r')) line.remove_suffix(1);
-                lines.push_back(line);
-                if (end == string_view::npos) break;
-                rest.remove_prefix(end + 1);
+            auto cached = split.find(path);
+            if (cached == split.end()) {
+                std::vector<string_view> parsed;
+                string_view rest = file->second;
+                while (!rest.empty()) {
+                    auto end = rest.find('\n');
+                    auto line = rest.substr(0, end);
+                    if (line.ends_with('\r')) line.remove_suffix(1);
+                    parsed.push_back(line);
+                    if (end == string_view::npos) break;
+                    rest.remove_prefix(end + 1);
+                }
+                cached = split.emplace(path, std::move(parsed)).first;
             }
+            lines = cached->second;
         }
         if (s.line < 1 || static_cast<size_t>(s.line) > lines.size() || lines[s.line - 1] != s.text)
             throw Error("storage_corrupt");
@@ -364,7 +1057,9 @@ json::object compact_answer(const Inventory& inv, const Request& req, const Embe
 json::object answer(Database& db, const Project& project, const Request& req, const Inventory& inv,
                     Embeddings& model, const json::object& args) {
     auto query = req.task.empty() ? std::vector<float>{} : model.encode(req.task, true);
-    const bool defer_spans = project.compact && query.empty();
+    // Compact queries already deferred span loads. Keep the same rule so contrast,
+    // change reports and other non-compact views still see the full span table.
+    const bool defer_spans = project.compact && query.empty() && req.handles.empty();
     auto index = refresh(db, inv, model, req.match, req.prefix, defer_spans);
     json::object packet{
         {"schema_version", 1}, {"snapshot", inv.snapshot},
@@ -407,7 +1102,8 @@ json::object answer(Database& db, const Project& project, const Request& req, co
         return packet;
     }
     json::array errors;
-    auto spans = select(index, req, inv, defer_spans ? &db : nullptr, query, errors, project.retrieval);
+    auto spans = select(index, req, inv, defer_spans ? &db : nullptr, query, errors, project.retrieval,
+                        project.grouped);
     if (project.compact) {
         if (!req.focus.empty()) {
             auto hit = std::ranges::find_if(spans, [&](const Span* s) {
@@ -512,11 +1208,26 @@ json::object answer(Database& db, const Project& project, const Request& req, co
 }
 
 json::object run(const Project& project, string_view op, const json::object& args) {
+    using clock = std::chrono::steady_clock;
+    const bool profile = std::getenv("BRANCHLORE_PROFILE") != nullptr;
+    auto t0 = clock::now();
     Database db(project.database);
+    auto t_db = clock::now();
     auto inv = scan(project.root);
+    auto t_scan = clock::now();
     auto publish = [&](json::object packet) {
+        auto t_answer = clock::now();
         verify_snapshot(project.root, inv);
         db.exec("COMMIT");
+        if (profile) {
+            auto ms = [](clock::time_point a, clock::time_point b) {
+                return std::chrono::duration<double, std::milli>(b - a).count();
+            };
+            auto t_end = clock::now();
+            std::fprintf(stderr,
+                         "profile sqlite_ms=%.3f scan_ms=%.3f answer_ms=%.3f verify_ms=%.3f total_ms=%.3f\n",
+                         ms(t0, t_db), ms(t_db, t_scan), ms(t_scan, t_answer), ms(t_answer, t_end), ms(t0, t_end));
+        }
         return packet;
     };
     if (op == "propose" || op == "review" || op == "inspect" || op == "revoke" ||
