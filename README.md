@@ -349,8 +349,11 @@ rebuild. Only a `.git` directory directly under the root counts. HEAD, loose
 or packed refs are read directly. Snapshot identity hashes staged index
 entries (length-prefixed path, stage, mode and blob id) rather than raw
 index bytes, so a `git status` stat-cache refresh does not look like a
-content change. `.git/index` must be a regular file with one link and at
-most 64 MiB; a symlink, hardlink or oversized index is refused. libgit2
+content change. `.git/index` is opened with `O_NOFOLLOW` and checked from
+the open descriptor: it must be a regular file with one link and at most
+64 MiB. A symlink, hardlink or oversized index is refused, and the verified
+bytes are parsed from a private copy so the original path is not reopened.
+libgit2
 evaluates ignore rules without opening project config. Linked worktrees are
 rejected, not followed.
 Hidden, ignored, vendor, generated, binary, linked and common secret-bearing
@@ -363,10 +366,11 @@ key, a JWT, a URL with an embedded password (`http`, `https`, `mongodb+srv`,
 a password, secret, token or API-key assignment of at least eight characters.
 JSON keys, compound names such as `DB_PASSWORD`, and unquoted `.env` or YAML
 values are included. Quoted assigned values are treated as secrets unless
-they are known placeholders or a strict `${VAR}` / `$VAR` template. Unquoted
-variable references, environment lookups, member access, function calls and
-placeholders stay indexed when they are real references rather than literals
-with punctuation or digit runs. A user file that quotes a full private-key
+they are known placeholders or a strict uppercase `${VAR}` / `$VAR` template.
+In config files, unquoted identifier-shaped values are treated as literals.
+In source files, camelCase names, dotted member access, quoted environment
+lookups, empty or quoted-argument calls and placeholders stay indexed.
+A user file that quotes a full private-key
 marker is excluded, including when the marker sits in JSON, a comment, a diff
 line, or a CR-only file. BranchLore's own sources split those marker literals
 so they stay indexed. This is still not a general secret detector: split,

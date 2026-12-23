@@ -343,6 +343,41 @@ class Slice(unittest.TestCase):
         self.assertEqual(self.query("changeme")["evidence"][0]["path"], "place.py")
         self.assertEqual(self.query("DefaultPassword")["evidence"][0]["path"], "ident.py")
 
+    def test_unquoted_config_literals_and_mixed_case_templates(self):
+        hidden = {
+            "plain.yaml": "pass" + "word" + ": " + "correct" + "horse" + "\n",
+            "snake.env.txt": "DB_" + "PASSWORD" + "=" + "fake_" + "password_value" + "\n",
+            "call.yaml": "pass" + "word" + ": " + "FakePass" + "(" + "correct" + "horsebattery" + ")\n",
+            "environ.yaml": "pass" + "word" + ": os.environ[" + "FakeSecret" + "99]\n",
+            "source.py": "pass" + "word" + " = " + "correct" + "horse" + "\n",
+            "quoted_dollar.py": "pass" + "word" + " = " + '"' + "$ecret" + "Value" + '"\n',
+            "plain_dollar.py": "pass" + "word" + " = $" + "ecret" + "Value\n",
+        }
+        visible = {
+            "vars.py": "pass" + "word" + " = dbPassword\n" + "secret = config.secret\n",
+            "lookup.py": "token = os.getenv('STRIPE_API_KEY')\n"
+                         "api_key = os.environ['STRIPE_KEY']\n",
+            "call.py": "token = load_token()\n",
+            "tmpl.yaml": "pass" + "word" + ": ${API_KEY}\n" + "secret: $STRIPE_API_KEY\n",
+            "place.py": "pass" + "word" + " = DefaultPassword\n",
+        }
+        for name, text in {**hidden, **visible}.items():
+            (self.root / name).write_text(text)
+        status = self.cli("status")
+        self.assertGreaterEqual(status["excluded"], len(hidden))
+        hidden_paths = set(hidden)
+        for task in ("correcthorse", "fake_password_value", "correcthorsebattery",
+                     "FakeSecret99", "$ecretValue"):
+            found = {span["path"] for span in self.query(task)["evidence"]}
+            self.assertFalse(found & hidden_paths, task)
+        self.assertEqual(self.query("dbPassword")["evidence"][0]["path"], "vars.py")
+        self.assertEqual(self.query("os.getenv")["evidence"][0]["path"], "lookup.py")
+        self.assertEqual(self.query("os.environ")["evidence"][0]["path"], "lookup.py")
+        self.assertEqual(self.query("load_token")["evidence"][0]["path"], "call.py")
+        self.assertEqual(self.query("API_KEY")["evidence"][0]["path"], "tmpl.yaml")
+        self.assertEqual(self.query("STRIPE_API_KEY")["evidence"][0]["path"], "tmpl.yaml")
+        self.assertEqual(self.query("DefaultPassword")["evidence"][0]["path"], "place.py")
+
     def test_hybrid_multiline_doc_does_not_crowd_out_later_files(self):
         readme = ["# Notes"] + [
             "Where does the code search the repository index for retrieval budget packing line "
@@ -414,6 +449,10 @@ class Slice(unittest.TestCase):
         self.cli("status", error="invalid_git_index")
         index.unlink()
         index.symlink_to(self.base / "missing-index")
+        self.cli("status", error="invalid_git_index")
+        index.unlink()
+        target.write_bytes(target.read_bytes())
+        os.link(target, index)
         self.cli("status", error="invalid_git_index")
 
     def test_compact_around_fallback_keeps_match(self):

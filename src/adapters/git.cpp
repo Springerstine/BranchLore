@@ -2,7 +2,9 @@
 
 #include <git2/index.h>
 #include <git2/sys/repository.h>
+#include <fcntl.h>
 #include <sys/stat.h>
+#include <unistd.h>
 #include <cerrno>
 #include <memory>
 #include <set>
@@ -17,6 +19,64 @@ struct Library {
     }
     ~Library() { git_libgit2_shutdown(); }
 };
+
+struct Fd {
+    int fd;
+    explicit Fd(int fd) : fd(fd) {}
+    Fd(const Fd&) = delete;
+    Fd& operator=(const Fd&) = delete;
+    ~Fd() { if (fd >= 0) close(fd); }
+};
+
+struct TempIndex {
+    string dir, path;
+    TempIndex() {
+        char tmpl[] = "/tmp/branchlore-index-XXXXXX";
+        if (!mkdtemp(tmpl)) throw Error("invalid_git_index");
+        dir = tmpl;
+        path = dir + "/index";
+    }
+    TempIndex(const TempIndex&) = delete;
+    TempIndex& operator=(const TempIndex&) = delete;
+    ~TempIndex() {
+        if (!path.empty()) unlink(path.c_str());
+        if (!dir.empty()) rmdir(dir.c_str());
+    }
+};
+
+string read_verified(int fd, size_t size) {
+    string data(size, '\0');
+    size_t offset = 0;
+    int retries = 0;
+    while (offset < size) {
+        auto n = read(fd, data.data() + offset, size - offset);
+        if (n < 0 && errno == EINTR) {
+            if (++retries > 64) throw Error("invalid_git_index");
+            continue;
+        }
+        if (n <= 0) throw Error("invalid_git_index");
+        offset += static_cast<size_t>(n);
+        retries = 0;
+    }
+    return data;
+}
+
+void write_private(const string& path, const string& data) {
+    Fd out(open(path.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600));
+    if (out.fd < 0) throw Error("invalid_git_index");
+    size_t offset = 0;
+    int retries = 0;
+    while (offset < data.size()) {
+        auto n = write(out.fd, data.data() + offset, data.size() - offset);
+        if (n < 0 && errno == EINTR) {
+            if (++retries > 64) throw Error("invalid_git_index");
+            continue;
+        }
+        if (n <= 0) throw Error("invalid_git_index");
+        offset += static_cast<size_t>(n);
+        retries = 0;
+    }
+}
 
 string git_identity(const fs::path& root, string& lineage, string& revision) {
     auto type = fs::symlink_status(root / ".git").type();
@@ -50,18 +110,26 @@ string git_identity(const fs::path& root, string& lineage, string& revision) {
     // cache fields, so `git status` can rewrite the file without any tracked
     // content change and previously made a long index run fail snapshot_changed.
     string staged = "index-v3:";
-    auto index_path = root / ".git/index";
-    struct stat st{};
-    if (lstat(index_path.c_str(), &st)) {
+    // Open .git/index with O_NOFOLLOW and validate the fd. Bytes are then
+    // copied from that fd into a private file so libgit2 never reopens the
+    // original path and a symlink swap cannot redirect the read.
+    Fd root_fd(open(root.c_str(), O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC | O_RDONLY));
+    if (root_fd.fd < 0) throw Error("invalid_git_index");
+    Fd git_fd(openat(root_fd.fd, ".git", O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC | O_RDONLY));
+    if (git_fd.fd < 0) throw Error("invalid_git_index");
+    Fd index_fd(openat(git_fd.fd, "index", O_RDONLY | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC));
+    if (index_fd.fd < 0) {
         if (errno != ENOENT) throw Error("invalid_git_index");
     } else {
-        // Reject redirected, shared, non-regular or oversized indexes before
-        // libgit2 follows the path. Dangling symlinks must fail closed too.
-        if (!S_ISREG(st.st_mode) || st.st_nlink != 1 || st.st_size < 0 ||
+        struct stat st{};
+        if (fstat(index_fd.fd, &st) || !S_ISREG(st.st_mode) || st.st_nlink != 1 || st.st_size < 0 ||
             static_cast<unsigned long long>(st.st_size) > (64ull << 20))
             throw Error("invalid_git_index");
+        auto bytes = read_verified(index_fd.fd, static_cast<size_t>(st.st_size));
+        TempIndex copy;
+        write_private(copy.path, bytes);
         git_index* raw = nullptr;
-        if (git_index_open(&raw, index_path.c_str()) != 0) throw Error("invalid_git_index");
+        if (git_index_open(&raw, copy.path.c_str()) != 0) throw Error("invalid_git_index");
         std::unique_ptr<git_index, decltype(&git_index_free)> index(raw, git_index_free);
         for (size_t i = 0, n = git_index_entrycount(index.get()); i < n; ++i) {
             const auto* entry = git_index_get_byindex(index.get(), i);

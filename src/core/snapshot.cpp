@@ -187,6 +187,15 @@ bool placeholder_value(const string& value) {
            lowered.starts_with("your_") || lowered.starts_with("xxx");
 }
 
+bool env_name(string_view name) {
+    if (name.empty()) return false;
+    auto start = [](char c) { return (c >= 'A' && c <= 'Z') || c == '_'; };
+    auto rest = [&](char c) { return start(c) || (c >= '0' && c <= '9'); };
+    if (!start(name.front())) return false;
+    for (char c : name) if (!rest(c)) return false;
+    return true;
+}
+
 bool env_template(string_view value) {
     string_view name;
     if (value.size() >= 4 && value.starts_with("${") && value.back() == '}')
@@ -194,7 +203,9 @@ bool env_template(string_view value) {
     else if (value.size() >= 2 && value.front() == '$')
         name = value.substr(1);
     else return false;
-    return ident_name(name) && !digit_run(name);
+    // Real templates use uppercase env-var names. Mixed-case $name values
+    // such as $ecretValue are treated as assigned secrets.
+    return env_name(name);
 }
 
 bool balanced_wrap(string_view value, string_view prefix, char close) {
@@ -220,16 +231,53 @@ bool balanced_wrap(string_view value, string_view prefix, char close) {
 
 bool member_ref(string_view value);
 
+string_view trim_view(string_view value) {
+    while (!value.empty() && (value.front() == ' ' || value.front() == '\t')) value.remove_prefix(1);
+    while (!value.empty() && (value.back() == ' ' || value.back() == '\t')) value.remove_suffix(1);
+    return value;
+}
+
+bool quoted_text(string_view value) {
+    value = trim_view(value);
+    return value.size() >= 2 && ((value.front() == '\'' && value.back() == '\'') ||
+                                 (value.front() == '"' && value.back() == '"'));
+}
+
+bool quoted_lookup(string_view value, string_view prefix, char close) {
+    if (!balanced_wrap(value, prefix, close)) return false;
+    return quoted_text(value.substr(prefix.size(), value.size() - prefix.size() - 1));
+}
+
+bool ident_has_upper(string_view value) {
+    for (char c : value) if (c >= 'A' && c <= 'Z') return true;
+    return false;
+}
+
+bool config_path(string_view path) {
+    auto lowered = lower(string(path));
+    if (lowered.find(".env.") != string::npos || lowered.ends_with(".env") ||
+        lowered.ends_with(".env.txt"))
+        return true;
+    for (auto suffix : {".yaml", ".yml", ".json", ".ini", ".cfg", ".conf", ".toml", ".properties"})
+        if (lowered.ends_with(suffix)) return true;
+    return false;
+}
+
 bool lookup_form(string_view value) {
     if (env_template(value)) return true;
-    if (balanced_wrap(value, "os.environ[", ']')) return true;
-    if (balanced_wrap(value, "os.getenv(", ')')) return true;
+    if (quoted_lookup(value, "os.environ[", ']')) return true;
+    if (quoted_lookup(value, "os.getenv(", ')')) return true;
     if (value.starts_with("process.env.") && ident_name(value.substr(12))) return true;
     auto open = value.find('(');
     if (open == string_view::npos) return false;
     auto callee = value.substr(0, open);
-    return (ident_name(callee) || member_ref(callee)) &&
-           balanced_wrap(value, value.substr(0, open + 1), ')');
+    if (!balanced_wrap(value, value.substr(0, open + 1), ')')) return false;
+    if (member_ref(callee) && callee.find('.') != string_view::npos) return true;
+    if (!ident_name(callee)) return false;
+    auto args = trim_view(value.substr(open + 1, value.size() - open - 2));
+    // Keep empty calls and quoted-argument calls. A bare argument such as
+    // FakePass(correcthorsebattery) is an assigned literal, not a lookup.
+    return args.empty() || quoted_text(args);
 }
 
 bool member_ref(string_view value) {
@@ -245,14 +293,23 @@ bool member_ref(string_view value) {
     return false;
 }
 
-bool reference_value(string value, bool quoted) {
+bool source_reference(string_view value) {
+    if (lookup_form(value)) return true;
+    if (member_ref(value) && value.find('.') != string_view::npos) return true;
+    // Source references keep camelCase/PascalCase names. All-lowercase and
+    // snake_case unquoted values are treated as literals.
+    return ident_name(value) && ident_has_upper(value) && !digit_run(value);
+}
+
+bool reference_value(string value, bool quoted, bool config) {
     if (value.empty()) return true;
     if (placeholder_value(value)) return true;
     // Quoted literals are secrets unless they are placeholders or a strict
-    // ${VAR}/$VAR template. Unquoted values may also be lookups, calls, or
-    // identifier/member references without a password-like digit run.
+    // uppercase ${VAR}/$VAR template. Config files treat unquoted identifier
+    // shapes as literals; source files may keep real references and lookups.
     if (quoted) return env_template(value);
-    return lookup_form(value) || member_ref(value);
+    if (config) return lookup_form(value);
+    return source_reference(value);
 }
 
 string unquoted_assigned_value(const string& text, size_t begin) {
@@ -286,7 +343,7 @@ string unquoted_assigned_value(const string& text, size_t begin) {
     return text.substr(begin, i - begin);
 }
 
-bool assigned_secret(const string& text) {
+bool assigned_secret(const string& text, bool config) {
     auto lower_text = lower(text);
     for (auto key : {"password", "passwd", "pwd", "secret", "api_key", "apikey", "api-key", "token"}) {
         size_t pos = 0;
@@ -310,7 +367,7 @@ bool assigned_secret(const string& text) {
                 } else {
                     value = unquoted_assigned_value(text, i);
                 }
-                if (value.size() >= 8 && !reference_value(value, quoted)) return true;
+                if (value.size() >= 8 && !reference_value(value, quoted, config)) return true;
             }
             ++pos;
         }
@@ -318,13 +375,13 @@ bool assigned_secret(const string& text) {
     return false;
 }
 
-bool sensitive(const string& text) {
+bool sensitive(const string& text, const string& path) {
     return pem_private_key(text) || aws_key(text) ||
            prefixed_token(text, "ghp_", 40) || prefixed_token(text, "gho_", 40) ||
            prefixed_token(text, "ghu_", 40) || prefixed_token(text, "ghs_", 40) ||
            prefixed_token(text, "ghr_", 40) || prefixed_token(text, "github_pat_", 20) ||
            prefixed_token(text, "sk-proj-", 20) || prefixed_token(text, "sk-", 32) ||
-           jwt_token(text) || url_password(text) || assigned_secret(text);
+           jwt_token(text) || url_password(text) || assigned_secret(text, config_path(path));
 }
 
 bool blocked(const string& name) {
@@ -450,7 +507,7 @@ void walk(Descriptor& owner, const string& base, const GitScope& git,
                 continue;
             }
         }
-        if (text->find('\0') != string::npos || !utf8(*text) || sensitive(without_bom(*text))) {
+        if (text->find('\0') != string::npos || !utf8(*text) || sensitive(without_bom(*text), path)) {
             inv.unavailable.push_back(path);
             ++inv.excluded;
             continue;
