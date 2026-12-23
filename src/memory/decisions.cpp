@@ -149,7 +149,7 @@ json::object operate(Database& db, const Inventory& inv, string_view op, const o
                          {"created",rows.number(2)}, {"lesson",proposal.at("lesson")},
                          {"scope",proposal.at("scope")}, {"anchors",proposal.at("anchors")},
                          {"rationale",proposal.at("rationale")}};
-            if (drift.stale()) entry["withheld_reason"] = drift.reason();
+            if (drift.stale() && stored == "approved") entry["withheld_reason"] = drift.reason();
             entries.emplace_back(std::move(entry));
         }
         return {{"decisions", entries}};
@@ -165,7 +165,7 @@ json::object operate(Database& db, const Inventory& inv, string_view op, const o
                                    item.at("fingerprints").as_object(), item.at("proposal").as_object());
         auto drift = decision_staleness(inv, field(item, "lineage"), item.at("fingerprints").as_object(),
                                         item.at("proposal").as_object());
-        if (drift.stale()) item["withheld_reason"] = drift.reason();
+        if (drift.stale() && stored == "approved") item["withheld_reason"] = drift.reason();
         Statement events(db,"SELECT status,snapshot,at FROM events WHERE id=? ORDER BY rowid");
         events.bind(1,id);
         array audit;

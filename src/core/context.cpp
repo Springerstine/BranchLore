@@ -179,10 +179,26 @@ std::vector<const Span*> select(Index& index, const Request& req, const Inventor
     for (const auto& [path, file] : files) if (!file.lines.empty()) order.push_back(path);
     if (!query.empty()) {
         std::stable_sort(order.begin(), order.end(), [&](const auto& a, const auto& b) {
-            return files.at(a).cosine > files.at(b).cosine;
+            auto x = files.at(a).cosine, y = files.at(b).cosine;
+            return x == y ? a < b : x > y;
         });
-        for (size_t i = 0; i < order.size(); ++i)
-            files.at(order[i]).score += 1 / (k + i + 1);
+        // Unanswerable queries otherwise keep every file: cosine RRF scores every
+        // spanned path. Drop dense-only files below a calibrated floor so empty
+        // queries can refuse, while lexical hits and strong paraphrases remain.
+        constexpr double min_dense = 0.42;
+        double peak = order.empty() ? -2 : files.at(order.front()).cosine;
+        bool any_lexical = std::ranges::any_of(order, [&](const string& path) {
+            return files.at(path).score > 0;
+        });
+        size_t rank = 0;
+        for (const auto& path : order) {
+            auto& file = files.at(path);
+            if (file.cosine < min_dense && file.score == 0) continue;
+            file.score += 1 / (k + rank + 1);
+            ++rank;
+        }
+        std::erase_if(order, [&](const string& path) { return files.at(path).score == 0; });
+        if (peak < min_dense && !any_lexical && order.empty()) return selected;
     }
     for (auto& [path, file] : files) {
         if (retrieval == "hybrid" && named(path))
@@ -193,6 +209,18 @@ std::vector<const Span*> select(Index& index, const Request& req, const Inventor
         return x == y ? a < b : x > y;
     });
     std::set<string> linked;
+    std::vector<const Span*> extra;
+    auto matched = [&](const Span* span, const Rank& file) {
+        auto line = lower(span->text);
+        return line.find(exact) != string::npos || span == file.best ||
+               std::ranges::any_of(req.terms, [&](const string& t) { return line.find(t) != string::npos; });
+    };
+    auto best_match = [&](const Rank& file, const std::vector<const Span*>& matches) {
+        for (auto* span : matches)
+            if (lower(span->text).find(exact) != string::npos) return span;
+        if (file.best && std::ranges::find(matches, file.best) != matches.end()) return file.best;
+        return matches.front();
+    };
     for (const auto& path : order) {
         auto& file = files.at(path);
         if (!file.score) break;
@@ -200,15 +228,23 @@ std::vector<const Span*> select(Index& index, const Request& req, const Inventor
             selected.push_back(file.best);
             continue;
         }
-        auto start = selected.size();
-        for (const auto* span : file.lines) {
-            auto line = lower(span->text);
-            if (line.find(exact) != string::npos || span == file.best ||
-                std::ranges::any_of(req.terms, [&](const string& t) { return line.find(t) != string::npos; }))
-                selected.push_back(span);
+        std::vector<const Span*> matches;
+        for (const auto* span : file.lines)
+            if (matched(span, file)) matches.push_back(span);
+        if (matches.empty()) matches.push_back(file.lines.front());
+        if (retrieval == "hybrid") {
+            // Keep one strong line per file first so a long matching document cannot
+            // fill the byte budget before later files are cited. Remaining matches
+            // follow, which preserves identifier precision when the budget allows.
+            auto* best = best_match(file, matches);
+            selected.push_back(best);
+            for (auto* span : matches)
+                if (span != best) extra.push_back(span);
+            continue;
         }
-        if (selected.size() == start) selected.push_back(file.lines.front());
+        selected.insert(selected.end(), matches.begin(), matches.end());
     }
+    selected.insert(selected.end(), extra.begin(), extra.end());
     if (retrieval != "hybrid") return selected;
     // Follow only literal, project-relative filename mentions, one hop.
     constexpr int linked_lines = 8;

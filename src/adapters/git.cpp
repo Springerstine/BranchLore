@@ -1,8 +1,11 @@
 #include "adapters/git.hpp"
 
+#include <git2/index.h>
 #include <git2/sys/repository.h>
+#include <memory>
 #include <set>
 #include <sstream>
+#include <string>
 
 namespace lore {
 namespace {
@@ -39,16 +42,38 @@ string git_identity(const fs::path& root, string& lineage, string& revision) {
     if (oid.ends_with('\n')) oid.pop_back();
     if ((!oid.empty() && oid.size() != 40 && oid.size() != 64) ||
         oid.find_first_not_of("0123456789abcdef") != string::npos) throw Error("invalid_git_head");
-    auto index = read_local(root, ".git/index", 64 << 20);
     revision = oid;
     lineage = digest(*head + ":" + oid);
-    return digest(lineage + ":" + digest(index.value_or("")));
+    // Hash staged paths, modes and blob ids. Raw index bytes also store stat
+    // cache fields, so `git status` can rewrite the file without any tracked
+    // content change and previously made a long index run fail snapshot_changed.
+    string staged = "index-v2:";
+    auto index_path = root / ".git/index";
+    git_index* raw = nullptr;
+    if (git_index_open(&raw, index_path.c_str()) == 0) {
+        std::unique_ptr<git_index, decltype(&git_index_free)> index(raw, git_index_free);
+        for (size_t i = 0, n = git_index_entrycount(index.get()); i < n; ++i) {
+            const auto* entry = git_index_get_byindex(index.get(), i);
+            if (!entry || !entry->path) throw Error("invalid_git_index");
+            staged += entry->path;
+            staged += ':';
+            staged += std::to_string(GIT_INDEX_ENTRY_STAGE(entry));
+            staged += ':';
+            staged += std::to_string(entry->mode);
+            staged += ':';
+            staged += git_oid_tostr_s(&entry->id);
+            staged += ';';
+        }
+    } else if (fs::exists(index_path)) {
+        throw Error("invalid_git_index");
+    }
+    return digest(lineage + ":" + digest(staged));
 }
 }
 
 GitScope::GitScope(const fs::path& root) {
-    identity = git_identity(root, lineage, head);
     static Library library;
+    identity = git_identity(root, lineage, head);
     // Borrow Git's ignore matcher, not its discovery, target config or worktree redirects.
     git_repository* raw = nullptr;
     if (git_repository_new(&raw) < 0) throw Error("git_unavailable");

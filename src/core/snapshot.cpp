@@ -9,6 +9,7 @@
 #include <unistd.h>
 #include <algorithm>
 #include <array>
+#include <cerrno>
 #include <cstdlib>
 #include <fstream>
 #include <set>
@@ -159,17 +160,28 @@ bool reference_value(string value) {
     auto lowered = lower(value);
     if (value.front() == '$' || value.find("${") != string::npos || value.find('(') != string::npos ||
         value.find("os.environ") != string::npos || value.find("getenv") != string::npos ||
-        value.find("environ") != string::npos)
+        value.find("environ") != string::npos || value.find("process.env") != string::npos)
         return true;
     if ((value.front() == '<' && value.back() == '>') || lowered == "changeme" || lowered == "placeholder" ||
         lowered == "example" || lowered == "password" || lowered == "secret" || lowered == "todo" ||
         lowered.starts_with("your_") || lowered.starts_with("xxx"))
         return true;
-    bool identifier = true;
+    bool identifier = true, dotted = false, snake = false, upper = false, digit = false;
     for (char c : value) {
-        if (!(name_char(c) || c == '_' || c == '.')) { identifier = false; break; }
+        if (c == '.') dotted = true;
+        else if (c == '_') snake = true;
+        else if (!name_char(c)) { identifier = false; break; }
+        if (c >= 'A' && c <= 'Z') upper = true;
+        if (c >= '0' && c <= '9') digit = true;
     }
-    return identifier;
+    if (!identifier) return false;
+    // Member access and snake_case names are references. Letter-only camelCase
+    // starting lowercase is also a reference. Alphanumeric literals, including
+    // PascalCase and values with digits, are treated as assigned secrets.
+    if (dotted || snake) return true;
+    if (!digit && !upper) return true;
+    if (!digit && value.front() >= 'a' && value.front() <= 'z' && upper) return true;
+    return false;
 }
 
 bool assigned_secret(const string& text) {
@@ -239,6 +251,14 @@ struct Descriptor {
     ~Descriptor() { if (fd >= 0) close(fd); }
 };
 
+ssize_t read_retry(int fd, void* buffer, size_t size) {
+    for (;;) {
+        auto n = read(fd, buffer, size);
+        if (n < 0 && errno == EINTR) continue;
+        return n;
+    }
+}
+
 string read_file(int fd, size_t limit) {
     struct stat st{};
     if (fstat(fd, &st) || !S_ISREG(st.st_mode) || st.st_nlink != 1)
@@ -247,12 +267,13 @@ string read_file(int fd, size_t limit) {
     string result(static_cast<size_t>(st.st_size), '\0');
     size_t offset = 0;
     while (offset < result.size()) {
-        auto n = read(fd, result.data() + offset, result.size() - offset);
+        auto n = read_retry(fd, result.data() + offset, result.size() - offset);
         if (n <= 0) throw Error("snapshot_changed");
-        offset += n;
+        offset += static_cast<size_t>(n);
     }
     char extra;
-    if (read(fd, &extra, 1) != 0) throw Error("snapshot_changed");
+    auto n = read_retry(fd, &extra, 1);
+    if (n != 0) throw Error("snapshot_changed");
     return result;
 }
 
