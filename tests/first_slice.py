@@ -407,6 +407,42 @@ class Slice(unittest.TestCase):
         self.assertGreaterEqual(sum(1 for text in texts if "budgetPacking token" in text), 3)
         self.assertTrue(any("extra-one" in text or "extra-two" in text for text in texts))
 
+    def test_caller_definition_stays_with_a_matching_body_line(self):
+        (self.root / "secret.cpp").write_text(
+            "bool scan_keys(const char* text) {\n"
+            "    for (auto key : {\"password\", \"secret\", \"token\"}) {\n"
+            "        if (text && key) return true;\n"
+            "    }\n"
+            "    return false;\n"
+            "}\n"
+            "bool accept_file(const char* text) {\n"
+            "    return scan_keys(text);\n"
+            "}\n")
+        pad = "x" * 60
+        for index in range(30):
+            (self.root / f"early-{index:02}.txt").write_text(
+                f"secret token later matching line {pad}\n")
+        raw = subprocess.check_output(self.command(
+            "context", "--task", "Where do the contents contain a secret token?",
+            "--compact", "--grouped", "--budget-bytes", "4096", "--json"))
+        self.assertLessEqual(len(raw), 4096)
+        packet = json.loads(raw)
+        cited = []
+        paths = []
+        path = None
+        for row in packet["rows"]:
+            if len(row) == 3:
+                path, line, text = row
+            else:
+                line, text = row
+            if path not in paths:
+                paths.append(path)
+            if path == "secret.cpp":
+                cited.append(text)
+        self.assertIn("secret.cpp", paths)
+        self.assertIn("early-29.txt", paths)
+        self.assertTrue(any("accept_file" in text for text in cited))
+
     def test_grouped_budget_cites_later_files_before_second_lines(self):
         pad = "x" * 60
         for index in range(30):

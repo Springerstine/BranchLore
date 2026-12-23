@@ -281,8 +281,9 @@ bool looks_like_definition(string_view trimmed) {
         trimmed.starts_with("fn "))
         return true;
     auto open = trimmed.find('(');
-    if (open == string_view::npos || defined_name(trimmed).empty()) return false;
+    if (open == string_view::npos) return false;
     if (trimmed.find('=') != string_view::npos && trimmed.find('=') < open) return false;
+    if (defined_name(trimmed).empty()) return false;
     if (trimmed.find("::") != string_view::npos && trimmed.find("::") < open &&
         trimmed.find('{') == string_view::npos)
         return false;
@@ -363,7 +364,8 @@ int line_score(const Span& span, const string& exact, const std::vector<string>&
 
 
 std::vector<const Span*> select(Index& index, const Request& req, const Inventory& inv, Database* deferred,
-                                const std::vector<float>& query, json::array& errors, const string& retrieval) {
+                                const std::vector<float>& query, json::array& errors, const string& retrieval,
+                                bool grouped = false) {
     std::vector<const Span*> selected;
     if (!req.handles.empty()) {
         for (const auto& handle : req.handles) {
@@ -416,15 +418,19 @@ std::vector<const Span*> select(Index& index, const Request& req, const Inventor
             if (named(it->first)) files.try_emplace(it->first);
         for (auto& [path, file] : files) {
             if (!inv.files.contains(path)) continue;
-            std::istringstream input(inv.files.at(path));
-            string line;
+            string_view rest = inv.files.at(path);
             int number = 0;
-            while (std::getline(input, line)) {
+            while (!rest.empty()) {
+                auto end = rest.find('\n');
+                auto piece = rest.substr(0, end);
+                if (piece.ends_with('\r')) piece.remove_suffix(1);
                 ++number;
-                if (line.ends_with('\r')) line.pop_back();
-                if (line.size() > max_line || line.find_first_not_of(" \t") == string::npos) continue;
-                auto& span = index.spans.emplace_back(Span{path, line, "", number, {}});
-                file.lines.push_back(&span);
+                if (piece.size() <= max_line && piece.find_first_not_of(" \t") != string_view::npos) {
+                    auto& span = index.spans.emplace_back(Span{path, string(piece), "", number, {}});
+                    file.lines.push_back(&span);
+                }
+                if (end == string_view::npos) break;
+                rest.remove_prefix(end + 1);
             }
         }
     }
@@ -463,6 +469,7 @@ std::vector<const Span*> select(Index& index, const Request& req, const Inventor
     });
     std::set<string> linked;
     std::vector<const Span*> extra;
+    std::map<string, const Span*> callers;
     std::map<string, int> df;
     int corpus_lines = 0;
     struct LineHit {
@@ -494,8 +501,9 @@ std::vector<const Span*> select(Index& index, const Request& req, const Inventor
                 if (line.find_first_of("ABCDEFGHIJKLMNOPQRSTUVWXYZ") != string::npos) fold_ascii(line);
                 auto trimmed = trimmed_view(line);
                 if (in_doc || prose_line(trimmed)) partial_prose[slot].insert(span);
+                int indent = indent_of(span->text);
                 while (!open_defs.empty() && span->text.find_first_not_of(" \t") != string::npos &&
-                       indent_of(span->text) <= indent_of(open_defs.back()->text))
+                       indent <= indent_of(open_defs.back()->text))
                     open_defs.pop_back();
                 if (!open_defs.empty()) partial_enclosing[slot][span] = open_defs.back();
                 bool maybe_def = trimmed.starts_with("def ") || trimmed.starts_with("class ") ||
@@ -681,6 +689,34 @@ std::vector<const Span*> select(Index& index, const Request& req, const Inventor
                 if (found != enclosing.end()) owner = found->second;
             }
             if (owner && owner != best) extra.push_back(owner);
+            if (owner) {
+                string owner_folded = owner->text;
+                fold_ascii(owner_folded);
+                auto owner_name = string(defined_name(trimmed_view(owner_folded)));
+                const Span* caller = nullptr;
+                int caller_score = 0;
+                if (owner_name.size() >= 4) {
+                    for (const auto* body : file.lines) {
+                        if (body->text.find(owner_name) == string::npos) {
+                            string body_folded = body->text;
+                            fold_ascii(body_folded);
+                            if (body_folded.find(owner_name) == string::npos) continue;
+                        }
+                        auto found = enclosing.find(body);
+                        if (found == enclosing.end() || found->second == owner) continue;
+                        int body_score = score_of(body);
+                        if (!caller || body_score > caller_score ||
+                            (body_score == caller_score && found->second->line < caller->line)) {
+                            caller = found->second;
+                            caller_score = body_score;
+                        }
+                    }
+                }
+                if (caller && caller != best && caller != owner) {
+                    extra.push_back(caller);
+                    callers[path] = caller;
+                }
+            }
             for (auto* span : matches)
                 if (span != best && span != owner) extra.push_back(span);
             continue;
@@ -707,6 +743,8 @@ std::vector<const Span*> select(Index& index, const Request& req, const Inventor
         for (auto* span : extra) extra_by_path[span->path].push_back(span);
         for (auto& [path, spans] : extra_by_path) std::ranges::stable_sort(spans, better);
         auto second_line = [&](const string& path) {
+            auto caller = callers.find(path);
+            if (caller != callers.end() && !placed.contains(caller->second)) return caller->second;
             auto extras = extra_by_path.find(path);
             if (extras == extra_by_path.end()) return static_cast<const Span*>(nullptr);
             for (auto* span : extras->second)
@@ -742,6 +780,21 @@ std::vector<const Span*> select(Index& index, const Request& req, const Inventor
             return fx == fy ? a < b : fx > fy;
         });
         take_best(0, order.size());
+        std::vector<const Span*> companions;
+        std::set<const Span*> companion_placed;
+        for (const auto& path : order) {
+            for (auto* span : ordered) {
+                if (span->path != path || !companion_placed.insert(span).second) continue;
+                companions.push_back(span);
+                auto* next = second_line(path);
+                if (next && looks_like_definition(trimmed_view(next->text)) &&
+                    companion_placed.insert(next).second)
+                    companions.push_back(next);
+                break;
+            }
+        }
+        ordered.swap(companions);
+        placed.swap(companion_placed);
         for (const auto& path : order) {
             auto* next = second_line(path);
             if (next && placed.insert(next).second) ordered.push_back(next);
@@ -792,9 +845,10 @@ std::vector<const Span*> select(Index& index, const Request& req, const Inventor
         for (auto* line : files.at(path).lines)
             if (line->line <= linked_lines && seen.insert(line).second) selected.push_back(line);
     }
-    if (deferred) {
+    if (deferred && !grouped) {
         Statement row(*deferred, "SELECT body,handle FROM spans WHERE path=? AND line=?");
         for (auto* span : selected) {
+            if (!span->handle.empty()) continue;
             row.bind(1, span->path);
             row.bind(2, span->line);
             if (!row.row()) throw Error("storage_corrupt");
@@ -995,7 +1049,8 @@ json::object answer(Database& db, const Project& project, const Request& req, co
         return packet;
     }
     json::array errors;
-    auto spans = select(index, req, inv, defer_spans ? &db : nullptr, query, errors, project.retrieval);
+    auto spans = select(index, req, inv, defer_spans ? &db : nullptr, query, errors, project.retrieval,
+                        project.grouped);
     if (project.compact) {
         if (!req.focus.empty()) {
             auto hit = std::ranges::find_if(spans, [&](const Span* s) {
