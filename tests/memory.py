@@ -99,6 +99,32 @@ class Memory(unittest.TestCase):
         self.assertFalse(self.context()["decisions"])
         self.assertEqual(self.call("inspect", "--id", pending["id"])["status"], "revoked")
 
+    def test_commit_withholds_and_marks_needs_review(self):
+        revision = self.approve()
+        self.assertEqual(self.context()["decisions"][0]["id"], revision)
+        env = {"PATH": os.environ["PATH"], "HOME": str(self.base),
+               "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull}
+        def git(*args):
+            subprocess.check_output(
+                ["git", "-c", "user.name=Fixture", "-c", "user.email=test@example.invalid",
+                 "-c", "core.hooksPath=/dev/null", *args], cwd=self.root, env=env)
+        git("init", "-q", "-b", "main")
+        git("add", ".")
+        git("commit", "-qm", "base")
+        # Re-approve on the committed lineage so the later commit is the only change.
+        pending = self.submit("propose", dict(self.note, lesson="Stay current"))
+        self.human("review", "--id", pending["id"], "--action", "approve")
+        (self.root / "unrelated.txt").write_text("unrelated\n")
+        git("add", "unrelated.txt")
+        git("commit", "-qm", "unrelated")
+        packet = self.context()
+        self.assertFalse(packet["decisions"])
+        self.assertTrue(any("commit" in item or "HEAD" in item or "branch" in item
+                            for item in packet["unknowns"]))
+        self.assertEqual(self.call("inspect", "--id", pending["id"])["status"], "needs_review")
+        self.assertGreaterEqual(self.call("status")["withheld_decisions"], 1)
+        self.call("review", "--id", pending["id"], "--action", "approve", error="invalid_transition")
+
     def test_supersession(self):
         original = self.approve()
         revised = self.submit("propose", dict(self.note, lesson="Read both sets", supersedes=original))

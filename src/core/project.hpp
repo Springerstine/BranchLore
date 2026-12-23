@@ -64,7 +64,12 @@ public:
     string reason, key;
     explicit Embeddings(const fs::path& path);
     ~Embeddings();
+    Embeddings(Embeddings&&) noexcept;
+    Embeddings& operator=(Embeddings&&) noexcept;
     std::vector<float> encode(const string& text, bool query);
+    std::vector<std::vector<float>> encode_many(const std::vector<string>& texts, bool query);
+    // One loaded model per process. Re-hash only when the file identity changes.
+    static Embeddings& shared(const fs::path& path);
 };
 
 struct Index {

@@ -44,6 +44,119 @@ void private_dir(const fs::path& dir) {
         (st.st_mode & 077)) throw Error("state_not_private");
 }
 
+bool pem_private_key(const string& text) {
+    // Require a line-leading PEM header so source that merely mentions the marker stays indexed.
+    size_t pos = 0;
+    while (pos < text.size()) {
+        auto end = text.find('\n', pos);
+        auto line = text.substr(pos, end == string::npos ? string::npos : end - pos);
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        size_t i = 0;
+        while (i < line.size() && (line[i] == ' ' || line[i] == '\t')) ++i;
+        if (line.compare(i, 11, "-----BEGIN ") == 0 && line.find("PRIVATE KEY-----", i) != string::npos)
+            return true;
+        if (end == string::npos) break;
+        pos = end + 1;
+    }
+    return false;
+}
+
+bool token_char(char c) {
+    return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c == '-';
+}
+
+bool bounded(const string& text, size_t pos, size_t len) {
+    if (pos && token_char(text[pos - 1])) return false;
+    if (pos + len < text.size() && token_char(text[pos + len])) return false;
+    return true;
+}
+
+bool aws_key(const string& text) {
+    for (size_t pos = 0; (pos = text.find("AKIA", pos)) != string::npos; ++pos) {
+        if (pos + 20 > text.size() || !bounded(text, pos, 20)) continue;
+        bool ok = true;
+        for (size_t i = 4; i < 20; ++i) {
+            char c = text[pos + i];
+            if (!((c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9'))) { ok = false; break; }
+        }
+        if (ok) return true;
+    }
+    return false;
+}
+
+bool prefixed_token(const string& text, string_view prefix, size_t min_len) {
+    for (size_t pos = 0; (pos = text.find(prefix, pos)) != string::npos; ++pos) {
+        size_t end = pos + prefix.size();
+        while (end < text.size() && token_char(text[end])) ++end;
+        if (end - pos >= min_len && bounded(text, pos, end - pos)) return true;
+        pos = end ? end - 1 : pos;
+    }
+    return false;
+}
+
+bool jwt_token(const string& text) {
+    for (size_t pos = 0; (pos = text.find("eyJ", pos)) != string::npos; ++pos) {
+        size_t end = pos;
+        int dots = 0;
+        while (end < text.size() && (token_char(text[end]) || text[end] == '.')) {
+            if (text[end] == '.') ++dots;
+            ++end;
+        }
+        if (dots == 2 && end - pos >= 20 && bounded(text, pos, end - pos)) return true;
+    }
+    return false;
+}
+
+bool url_password(const string& text) {
+    for (auto scheme : {"postgres://", "postgresql://", "mysql://", "mongodb://", "redis://", "amqp://"}) {
+        size_t pos = 0;
+        while ((pos = text.find(scheme, pos)) != string::npos) {
+            auto start = pos + string_view(scheme).size();
+            auto at = text.find('@', start);
+            auto slash = text.find('/', start);
+            if (at != string::npos && (slash == string::npos || at < slash)) {
+                auto colon = text.find(':', start);
+                if (colon != string::npos && colon < at && at - colon > 1) return true;
+            }
+            ++pos;
+        }
+    }
+    return false;
+}
+
+bool assigned_secret(const string& text) {
+    auto lower_text = lower(text);
+    for (auto key : {"password", "passwd", "pwd", "secret", "api_key", "apikey", "token"}) {
+        size_t pos = 0;
+        string needle = key;
+        while ((pos = lower_text.find(needle, pos)) != string::npos) {
+            size_t i = pos + needle.size();
+            while (i < lower_text.size() && (lower_text[i] == ' ' || lower_text[i] == '\t')) ++i;
+            if (i < lower_text.size() && (lower_text[i] == '=' || lower_text[i] == ':')) {
+                ++i;
+                while (i < text.size() && (text[i] == ' ' || text[i] == '\t')) ++i;
+                if (i < text.size() && (text[i] == '"' || text[i] == '\'')) {
+                    char quote = text[i++];
+                    size_t begin = i;
+                    while (i < text.size() && text[i] != quote && text[i] != '\n') ++i;
+                    if (i < text.size() && text[i] == quote && i - begin >= 8) return true;
+                }
+            }
+            ++pos;
+        }
+    }
+    return false;
+}
+
+bool sensitive(const string& text) {
+    return pem_private_key(text) || aws_key(text) ||
+           prefixed_token(text, "ghp_", 40) || prefixed_token(text, "gho_", 40) ||
+           prefixed_token(text, "ghu_", 40) || prefixed_token(text, "ghs_", 40) ||
+           prefixed_token(text, "ghr_", 40) || prefixed_token(text, "github_pat_", 20) ||
+           prefixed_token(text, "sk-proj-", 20) || prefixed_token(text, "sk-", 32) ||
+           jwt_token(text) || url_password(text) || assigned_secret(text);
+}
+
 bool blocked(const string& name) {
     static const std::set<string> names{
         "vendor", "node_modules", "build", "out", "target", "dist", "generated", "coverage",
@@ -156,8 +269,7 @@ void walk(Descriptor& owner, const string& base, const GitScope& git,
                 continue;
             }
         }
-        if (text->find('\0') != string::npos || !utf8(*text) ||
-            text->find("PRIVATE KEY-----") != string::npos) {
+        if (text->find('\0') != string::npos || !utf8(*text) || sensitive(*text)) {
             inv.unavailable.push_back(path);
             ++inv.excluded;
             continue;

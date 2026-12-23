@@ -190,6 +190,37 @@ class Slice(unittest.TestCase):
         self.cli("index", error="state_inside_root")
         self.assertFalse(self.state.exists())
 
+    def test_secret_filter_indexes_marker_source_and_hides_credentials(self):
+        marker = "PRIVATE" + " KEY-----"
+        (self.root / "scanner.cpp").write_text('auto blocked = text.find("' + marker + '");\n')
+        pem = "-----BEGIN " + "PRIVATE KEY-----\n" + ("A" * 32) + "\n-----END " + "PRIVATE KEY-----\n"
+        (self.root / "real.pem.txt").write_text(pem)
+        aws = "AKIA" + "IOSFODNN7EXAMPLE"
+        gh = "ghp_" + ("A" * 36)
+        openai = "sk-" + "proj-" + ("B" * 24)
+        jwt = "eyJ" + "hbGciOiJIUzI1NiJ9" + "." + "eyJmYWtlIjoxfQ" + "." + "sigvalue"
+        db = "postgres://fakeuser:" + "FakePass12345" + "@localhost/db"
+        password = "password = \"" + "FakePassword123!" + "\""
+        files = {
+            "aws_key.py": "KEY = '" + aws + "'\n",
+            "gh_token.py": "TOKEN = '" + gh + "'\n",
+            "openai_key.py": "KEY = '" + openai + "'\n",
+            "jwt_sample.py": "TOKEN = '" + jwt + "'\n",
+            "db_url.py": "URL = '" + db + "'\n",
+            "password_cfg.py": password + "\n",
+        }
+        for name, text in files.items():
+            (self.root / name).write_text(text)
+        packet = self.query("blocked")
+        self.assertEqual(packet["evidence"][0]["path"], "scanner.cpp")
+        self.assertEqual(self.query("forbiddenMarker")["evidence"], [])
+        self.assertEqual(self.query(aws)["evidence"], [])
+        self.assertEqual(self.query(gh)["evidence"], [])
+        self.assertEqual(self.query("FakePass12345")["evidence"], [])
+        self.assertEqual(self.query("FakePassword123")["evidence"], [])
+        status = self.cli("status")
+        self.assertGreaterEqual(status["excluded"], 7)
+
     def test_exclusions_are_visible_without_disclosing_paths(self):
         (self.root / ".hidden-file").write_text("privateMarker")
         (self.root / "build").mkdir()

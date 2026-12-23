@@ -160,6 +160,10 @@ class Roadmap(unittest.TestCase):
         self.assertTrue(explored["evidence"])
         self.assertIn("explanation", explored["explore"])
         self.assertNotIn("architecture", self.context())
+        compact = self.call("context", "--task", "read_store", "--budget-bytes", "8192",
+                            "--architecture", "on")
+        self.assertIn("architecture", compact)
+        self.assertLessEqual(len(json.dumps(compact).encode()), 8192)
         graph = self.base / "graph.html"
         review = self.base / "review.html"
         self.call("report", "--kind", "graph", "--output", str(graph), "--task", "read_store",

@@ -31,6 +31,23 @@ endif()
 if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
   target_compile_options(repomem PRIVATE -Wall -Wextra -Wpedantic)
 endif()
+# Make the Linux/macOS binary runnable without a manual LD_LIBRARY_PATH.
+set(_repomem_rpath "")
+foreach(_prefix IN LISTS CMAKE_PREFIX_PATH)
+  if(EXISTS "${_prefix}/lib")
+    list(APPEND _repomem_rpath "${_prefix}/lib")
+  endif()
+endforeach()
+if(DEFINED TREE_SITTER_LIBRARY_DIRS)
+  list(APPEND _repomem_rpath ${TREE_SITTER_LIBRARY_DIRS})
+endif()
+if(_repomem_rpath)
+  list(REMOVE_DUPLICATES _repomem_rpath)
+  set_target_properties(repomem PROPERTIES
+    BUILD_RPATH "${_repomem_rpath}"
+    INSTALL_RPATH "${_repomem_rpath}"
+    BUILD_RPATH_USE_ORIGIN TRUE)
+endif()
 
 include(CTest)
 if(BUILD_TESTING)

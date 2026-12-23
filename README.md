@@ -113,6 +113,8 @@ sh cmake/build-local-grammars.sh
 
 [Native setup](cmake/build-local-libs.sh) pins libgit2 v1.9.3 (SSH and HTTPS
 off) and llama.cpp b7987 (CPU, plus Metal on macOS; RPC and server off).
+The llama.cpp libraries are installed with an `$ORIGIN` / `@loader_path`
+runtime path so `repomem` can start without `LD_LIBRARY_PATH`.
 [Grammar setup](cmake/build-local-grammars.sh) builds C, C++, Ruby and
 JavaScript parsers. Install the Tree-sitter runtime separately. If the
 runtime or any archive is missing, BranchLore falls back to text analysis.
@@ -339,7 +341,13 @@ rebuild. Only a `.git` directory directly under the root counts. HEAD, loose
 or packed refs and index bytes are read directly; libgit2 evaluates ignore
 rules without opening project config. Linked worktrees are rejected, not followed.
 Hidden, ignored, vendor, generated, binary, linked and common secret-bearing
-files are filtered conservatively; this is not a general secret detector.
+files are filtered conservatively. A file is excluded when it contains a
+line-leading PEM private-key header, an AWS access-key id, a GitHub token, an
+OpenAI-style `sk-` key, a JWT, a URL with an embedded password, or a quoted
+password/token assignment of at least eight characters. Source that only
+mentions those marker strings stays indexed. This is still not a general
+secret detector: split, encoded, custom, or short credentials can be missed,
+and documentation that quotes a matching example shape is excluded.
 Files over 4 MiB and lines over 4,096 bytes reduce reported coverage.
 
 Compact lexical search loads indexed lines only for candidate files and
@@ -426,7 +434,10 @@ proposals; approval atomically replaces the named revision. A stale pending
 proposal cannot be approved. Decisions require a scope or relevant anchor
 match. Changes to defining sources withhold advice and mark it `needs_review`.
 Git scope conservatively includes both branch and HEAD commit: even a new
-commit on the same branch requires new review. Use `--memory off` for comparison.
+commit on the same branch withholds the lesson, reports the withhold in
+`unknowns`, marks the revision `needs_review`, and counts it in
+`status.withheld_decisions`. Re-approval of that same revision is refused;
+submit a new proposal for interactive review. Use `--memory off` for comparison.
 
 ## Imports and opt-in experiments
 
@@ -481,7 +492,11 @@ The following flags are local CLI options or fixed at MCP launch, off by default
   mentions, documented-reference constraints, snapshot drift, and checked
   violations such as a missing documented target. These remain observations,
   not a proof that the architecture is correct. Without Tree-sitter, C/C++
-  files still get a literal text fallback for definitions and calls.
+  files still get a literal text fallback for definitions and calls. On this
+  repository the architecture attachment is trimmed to fit the request budget;
+  omitted subsystem, documentation, constraint, or violation counts are
+  reported on the architecture object. On this repository the measured floor
+  is 2,048 bytes; 1,024 bytes still returns `budget_too_small`.
 - `explore --task ...`: return citations, a next step, and a symbol
   explanation for the task. It does not approve decisions.
 - `report --kind graph|architecture|changes|review --output FILE`: write a
@@ -509,8 +524,11 @@ Run `python3 tests/first_slice.py build/repomem --model /absolute/path/to/model.
 to include the real-model case (paraphrase ranking and stored L2 norms).
 Without usable weights, `mode=lexical_only` includes a reason and remediation.
 With weights, file BM25 and exhaustive normalized line-vector cosine ranks
-are fused with reciprocal rank (k=60). The model digest, query instruction,
-tokenization, dimensions, pooling and line policy identify compatible vectors.
+are fused with reciprocal rank (k=60). Document vectors include the relative
+path and the source line. The model digest, query instruction, tokenization,
+dimensions, pooling and path-line policy identify compatible vectors. The
+MCP server loads and hashes a model once per process and reloads only when
+the file identity changes.
 Exact source lines are rechecked before return. Literal filename mentions
 can add one hop of evidence; they do not prove behavior or a passing check.
 

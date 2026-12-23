@@ -84,13 +84,12 @@ array report_checks(Database& db, const Inventory& inv, bool current) {
 
 array report_decisions(Database& db, const Inventory& inv) {
     array out;
-    Statement rows(db, "SELECT id,proposal,fingerprints,status FROM decisions "
-                       "WHERE status IN ('approved','needs_review') AND lineage=? ORDER BY rowid");
-    rows.bind(1, inv.lineage);
+    Statement rows(db, "SELECT id,proposal,fingerprints,status,lineage FROM decisions "
+                       "WHERE status IN ('approved','needs_review') ORDER BY rowid");
     while (rows.row()) {
         auto proposal = object_from(rows.text(1));
         auto hashes = object_from(rows.text(2));
-        bool changed = rows.text(3) == "needs_review";
+        bool changed = rows.text(3) == "needs_review" || rows.text(4) != inv.lineage;
         for (const auto& entry : hashes) {
             auto file = inv.files.find(string(entry.key()));
             if (file == inv.files.end() || digest(file->second) != string(entry.value().as_string()))

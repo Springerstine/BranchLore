@@ -345,6 +345,26 @@ json::object answer(Database& db, const Project& project, const Request& req, co
         packet["changed_files"] = index.changed;
         packet["excluded"] = inv.excluded;
         packet["spans"] = index.spans.size();
+        int withheld = 0;
+        {
+            Statement rows(db, "SELECT status,lineage,fingerprints,proposal FROM decisions "
+                               "WHERE status IN ('approved','needs_review')");
+            while (rows.row()) {
+                bool stale = rows.text(0) == "needs_review" || rows.text(1) != inv.lineage;
+                auto hashes = object_from(rows.text(2));
+                auto proposal = object_from(rows.text(3));
+                for (const auto& entry : hashes) {
+                    auto file = inv.files.find(string(entry.key()));
+                    if (proposal.contains("guard") &&
+                        string(entry.key()) == field(proposal.at("guard").as_object(), "ledger") &&
+                        file != inv.files.end()) continue;
+                    if (file == inv.files.end() || digest(file->second) != string(entry.value().as_string()))
+                        stale = true;
+                }
+                if (stale) ++withheld;
+            }
+        }
+        packet["withheld_decisions"] = withheld;
         return packet;
     }
     json::array errors;
@@ -393,6 +413,9 @@ json::object answer(Database& db, const Project& project, const Request& req, co
 #ifdef BRANCHLORE_STRUCTURE
             packet["architecture"] = architecture_report(inv,index,load_bindings(db,inv,index.project),
                                                          &db, snapshot_changes(db,inv));
+            // Leave room for the surrounding packet and at least a little evidence.
+            if (req.budget > 1024)
+                trim_architecture(packet.at("architecture").as_object(), req.budget > 2048 ? req.budget - 2048 : req.budget / 2);
 #else
             packet["architecture"] = json::object{{"gaps", json::array{"structure_unavailable"}}};
 #endif
@@ -482,7 +505,8 @@ json::object run(const Project& project, string_view op, const json::object& arg
     }
     db.exec("SAVEPOINT inference");
     try {
-        Embeddings model(project.retrieval == "hybrid" || project.retrieval == "dense" ? project.model : fs::path{});
+        Embeddings& model = Embeddings::shared(
+            project.retrieval == "hybrid" || project.retrieval == "dense" ? project.model : fs::path{});
         return publish(answer(db, project, req, inv, model,args));
     } catch (const ModelError& e) {
         db.exec("ROLLBACK TO inference");
