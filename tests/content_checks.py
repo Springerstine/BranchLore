@@ -359,6 +359,12 @@ class ContentChecks(unittest.TestCase):
         self.assertEqual(seen, {"scan": (self.count + 4, self.count, 4), "verify": (self.count + 4, self.count, 4)})
         self.assertEqual(self.status(), self.status(full=True))
 
+    def test_own_sources_are_all_eligible(self):
+        # An assignment that looks like a secret would silently hide a source file from search.
+        shutil.copytree(HERE.parent / "src", self.root / "src")
+        self.assertIn('"excluded":0', self.status())
+        self.assertIn("src/core/context.cpp", self.stored())
+
     def test_other_rules_still_run_on_every_walk(self):
         self.repository()
         (self.root / "long.txt").write_text("y" * 5000 + "\n")
