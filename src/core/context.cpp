@@ -142,6 +142,10 @@ std::vector<string> tokens_of(string_view text) {
     return tokens;
 }
 
+void fold_ascii(string& text) {
+    for (char& c : text) if (c >= 'A' && c <= 'Z') c += 'a' - 'A';
+}
+
 bool stopword(const string& term) {
     static const std::unordered_set<string> words{
         "a", "an", "the", "and", "or", "of", "to", "in", "on", "for", "from", "with", "without",
@@ -266,7 +270,8 @@ int line_score_tokens(string_view line, const std::vector<string>& tokens, const
 
 int line_score(const Span& span, const string& exact, const std::vector<string>& terms,
                const std::map<string, int>* df = nullptr, int lines = 0) {
-    auto line = lower(span.text);
+    string line = span.text;
+    fold_ascii(line);
     bool maybe = !exact.empty() && line.find(exact) != string::npos;
     if (!maybe)
         maybe = std::ranges::any_of(terms, [&](const string& t) { return line.find(t) != string::npos; });
@@ -328,42 +333,7 @@ std::vector<const Span*> select(Index& index, const Request& req, const Inventor
         for (auto it = inv.files.lower_bound(req.prefix);
              it != inv.files.end() && it->first.starts_with(req.prefix); ++it)
             if (named(it->first)) files.try_emplace(it->first);
-        size_t loaded = 0;
-        for (const auto& path : index.lexical) {
-            if (!files.contains(path)) continue;
-            if (loaded++ >= 8 && !named(path)) continue;
-            load(path, files[path]);
-        }
-        for (auto& [path, file] : files) {
-            if (!file.lines.empty() || !inv.files.contains(path)) continue;
-            // Keep a citation for lower-ranked files without loading every span.
-            std::istringstream input(inv.files.at(path));
-            string line;
-            int number = 0, chosen = 0;
-            string chosen_text;
-            while (std::getline(input, line)) {
-                ++number;
-                if (line.ends_with('\r')) line.pop_back();
-                auto folded = lower(line);
-                if (!std::ranges::any_of(ranked_terms, [&](const string& term) {
-                        return folded.find(term) != string::npos;
-                    }))
-                    continue;
-                if (!chosen || (line.size() <= 96 && chosen_text.size() > 96) ||
-                    (line.size() <= 96 && chosen_text.size() <= 96 && line.size() < chosen_text.size())) {
-                    chosen = number;
-                    chosen_text = line;
-                }
-                if (chosen_text.size() <= 96 && line.size() > 96) break;
-            }
-            if (!chosen) continue;
-            Statement one(*deferred, "SELECT body,line,handle FROM spans WHERE path=? AND line=?");
-            one.bind(1, path);
-            one.bind(2, chosen);
-            if (!one.row()) continue;
-            auto& span = index.spans.emplace_back(Span{path, one.text(0), one.text(2), one.number(1), {}});
-            file.lines.push_back(&span);
-        }
+        for (auto& [path, file] : files) load(path, file);
     }
     std::vector<string> order;
     for (const auto& [path, file] : files) if (!file.lines.empty()) order.push_back(path);
@@ -402,16 +372,11 @@ std::vector<const Span*> select(Index& index, const Request& req, const Inventor
     std::vector<const Span*> extra;
     std::map<string, int> df;
     int corpus_lines = 0;
-    auto detailed_file = [&](const string& path) {
-        auto rank_it = std::ranges::find(index.lexical, path);
-        return rank_it == index.lexical.end() ||
-               static_cast<size_t>(rank_it - index.lexical.begin()) < 8;
-    };
     for (const auto& [path, file] : files) {
-        if (!detailed_file(path)) continue;
         corpus_lines += static_cast<int>(file.lines.size());
         for (const auto* span : file.lines) {
-            auto line = lower(span->text);
+            string line = span->text;
+            fold_ascii(line);
             bool maybe = std::ranges::any_of(ranked_terms, [&](const string& t) {
                 return line.find(t) != string::npos;
             });
@@ -447,32 +412,24 @@ std::vector<const Span*> select(Index& index, const Request& req, const Inventor
             continue;
         }
         std::vector<const Span*> matches;
-        bool detailed = detailed_file(path);
         for (const auto* span : file.lines) {
             if (span == file.best) {
                 matches.push_back(span);
                 continue;
             }
-            auto line = lower(span->text);
-            bool maybe = !exact.empty() && line.find(exact) != string::npos;
-            if (!maybe)
-                maybe = std::ranges::any_of(ranked_terms, [&](const string& t) {
-                    return line.find(t) != string::npos;
-                });
-            if (!maybe) continue;
-            if (!detailed || score_of(span) > 0) matches.push_back(span);
+            if (score_of(span) > 0) matches.push_back(span);
         }
         if (matches.empty()) matches.push_back(file.lines.front());
-        if (detailed) std::ranges::sort(matches, better);
+        std::ranges::sort(matches, better);
         if (retrieval == "hybrid") {
             // Keep one strong line per file first so a long matching document cannot
             // fill the byte budget before later files are cited. Remaining matches
             // follow, which preserves identifier precision when the budget allows.
-            auto* best = detailed ? best_match(file, matches) : matches.front();
+            auto* best = best_match(file, matches);
             const Span* defined = nullptr;
             for (const auto* span : matches) {
-                if (!detailed) break;
-                auto trimmed = lower(span->text);
+                string trimmed = span->text;
+                fold_ascii(trimmed);
                 while (!trimmed.empty() && (trimmed.front() == ' ' || trimmed.front() == '\t'))
                     trimmed.erase(trimmed.begin());
                 auto tokens = tokens_of(trimmed);
@@ -488,23 +445,9 @@ std::vector<const Span*> select(Index& index, const Request& req, const Inventor
                 if (!defined || better(span, defined)) defined = span;
             }
             if (defined) best = defined;
-            // A long best line crowds later files out of a 4 KiB packet. For the
-            // breadth citation, keep a shorter matching line when the best line is long.
-            if (best->text.size() > 96) {
-                const Span* shorter = nullptr;
-                for (const auto* span : matches) {
-                    if (span->text.size() > 96) continue;
-                    if (!shorter || span->text.size() < shorter->text.size() ||
-                        (span->text.size() == shorter->text.size() && span->line < shorter->line))
-                        shorter = span;
-                }
-                if (shorter) best = shorter;
-            }
             selected.push_back(best);
-            if (detailed) {
-                for (auto* span : matches)
-                    if (span != best) extra.push_back(span);
-            }
+            for (auto* span : matches)
+                if (span != best) extra.push_back(span);
             continue;
         }
         selected.insert(selected.end(), matches.begin(), matches.end());
@@ -860,27 +803,11 @@ json::object run(const Project& project, string_view op, const json::object& arg
     auto t0 = clock::now();
     Database db(project.database);
     auto t_db = clock::now();
-    auto cache = load_stat_cache(db);
-    auto inv = scan(project.root, cache.indexed_at_sec ? &cache : nullptr);
-    for (const auto& path : inv.deferred) {
-        Statement body(db, "SELECT body FROM docs WHERE path=?");
-        body.bind(1, path);
-            if (body.row() && digest(body.text(0)) == inv.stats.at(path).sha256) inv.files[path] = body.text(0);
-            else if (body.row() && inv.stats.at(path).sha256.empty()) inv.files[path] = body.text(0);
-        else {
-            auto text = read_local(project.root, path, 4 * 1024 * 1024);
-            if (!text) throw Error("snapshot_changed");
-            inv.files[path] = std::move(*text);
-            inv.stats[path].sha256 = digest(inv.files[path]);
-        }
-    }
-    inv.deferred.clear();
-    if (inv.snapshot.empty()) seal_inventory(inv);
+    auto inv = scan(project.root);
     auto t_scan = clock::now();
     auto publish = [&](json::object packet) {
         auto t_answer = clock::now();
         verify_snapshot(project.root, inv);
-        save_stat_cache(db, inv);
         db.exec("COMMIT");
         if (profile) {
             auto ms = [](clock::time_point a, clock::time_point b) {

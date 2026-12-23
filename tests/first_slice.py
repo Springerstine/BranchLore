@@ -890,7 +890,7 @@ class Slice(unittest.TestCase):
         self.assertTrue(any(span["path"] == "fresh-untracked.txt" for span in untracked["evidence"]))
         self.assertNotEqual(staged["snapshot"], self.cli("status")["snapshot"])
 
-    def test_stat_cache_detects_racy_and_same_size_edits(self):
+    def test_same_size_restored_mtime_and_same_tick_edits_are_detected(self):
         self.revisions()
         self.cli("index")
         path = self.root / "check.txt"

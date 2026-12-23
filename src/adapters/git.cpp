@@ -81,18 +81,7 @@ void write_private(const string& path, const string& data) {
     }
 }
 
-bool same_stat(const FileStat& a, const struct stat& st) {
-    return a.dev == static_cast<uint64_t>(st.st_dev) && a.ino == static_cast<uint64_t>(st.st_ino) &&
-           a.size == static_cast<uint64_t>(st.st_size) && a.mtime_sec == st.st_mtim.tv_sec &&
-           a.mtime_nsec == st.st_mtim.tv_nsec && a.ctime_sec == st.st_ctim.tv_sec &&
-           a.ctime_nsec == st.st_ctim.tv_nsec;
-}
-
-bool older_than(const struct stat& st, int64_t sec, int64_t nsec) {
-    return st.st_mtim.tv_sec < sec || (st.st_mtim.tv_sec == sec && st.st_mtim.tv_nsec < nsec);
-}
-
-string git_identity(const fs::path& root, string& lineage, string& revision, const StatCache* cache,
+string git_identity(const fs::path& root, string& lineage, string& revision, const StatCache*,
                     FileStat* index_stat, bool* have_index, string* staged_digest) {
     auto type = fs::symlink_status(root / ".git").type();
     if (type == fs::file_type::not_found) return {};
@@ -150,14 +139,6 @@ string git_identity(const fs::path& root, string& lineage, string& revision, con
             index_stat->ctime_nsec = st.st_ctim.tv_nsec;
         }
         if (have_index) *have_index = true;
-        if (cache && cache->have_index && cache->indexed_at_sec && same_stat(cache->index, st) &&
-            older_than(st, cache->indexed_at_sec, cache->indexed_at_nsec) && !cache->staged_digest.empty()) {
-            // HEAD is still read above. Reuse the staged digest only when the index
-            // stat matches and the index mtime is strictly older than the cache time.
-            lineage = digest(*head + ":" + revision);
-            if (staged_digest) *staged_digest = cache->staged_digest;
-            return digest(lineage + ":" + cache->staged_digest);
-        }
         auto bytes = read_verified(index_fd.fd, static_cast<size_t>(st.st_size));
         TempIndex copy;
         write_private(copy.path, bytes);

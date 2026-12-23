@@ -457,15 +457,6 @@ FileStat stat_of(const struct stat& st) {
     return out;
 }
 
-bool same_file_stat(const FileStat& a, const FileStat& b) {
-    return a.dev == b.dev && a.ino == b.ino && a.size == b.size && a.mtime_sec == b.mtime_sec &&
-           a.mtime_nsec == b.mtime_nsec && a.ctime_sec == b.ctime_sec && a.ctime_nsec == b.ctime_nsec;
-}
-
-bool mtime_before(const FileStat& st, int64_t sec, int64_t nsec) {
-    return st.mtime_sec < sec || (st.mtime_sec == sec && st.mtime_nsec < nsec);
-}
-
 void walk(Descriptor& owner, const string& base, const GitScope& git,
           Inventory& inv, const Inventory* expected, const StatCache* cache) {
     const int directory = owner.fd;
@@ -519,18 +510,6 @@ void walk(Descriptor& owner, const string& base, const GitScope& git,
             continue;
         }
         auto observed = stat_of(st);
-        if (!expected && cache && cache->indexed_at_sec) {
-            auto prior = cache->files.find(path);
-            if (prior != cache->files.end() && same_file_stat(prior->second, observed) &&
-                mtime_before(observed, cache->indexed_at_sec, cache->indexed_at_nsec) &&
-                !prior->second.sha256.empty()) {
-                observed.sha256 = prior->second.sha256;
-                inv.stats.emplace(path, observed);
-                inv.files.emplace(path, string{});
-                inv.deferred.push_back(path);
-                continue;
-            }
-        }
         auto text = read_entry(directory, name, limit);
         if (!text) throw Error("snapshot_changed");
         observed.sha256 = digest(*text);
@@ -686,29 +665,14 @@ void seal_inventory(Inventory& inv) {
 
 Inventory scan(const fs::path& root, const StatCache* cache) {
     auto inv = inventory(root, nullptr, cache);
-    if (inv.deferred.empty()) seal_inventory(inv);
+    seal_inventory(inv);
     return inv;
 }
 
 void verify_snapshot(const fs::path& root, const Inventory& expected) {
-    StatCache cache;
-    cache.indexed_at_sec = expected.scanned_at_sec;
-    cache.indexed_at_nsec = expected.scanned_at_nsec;
-    cache.files = expected.stats;
-    cache.have_index = expected.have_index_stat;
-    cache.index = expected.index_stat;
-    cache.staged_digest = expected.staged_digest;
-    cache.git_identity = expected.git_identity;
-    auto observed = inventory(root, nullptr, &cache);
+    auto observed = inventory(root, &expected, nullptr);
     if (observed.git_identity != expected.git_identity || observed.partial_entries != expected.partial_entries ||
-        observed.unavailable != expected.unavailable || observed.files.size() != expected.files.size())
+        observed.files.size() != expected.files.size() || observed.unavailable != expected.unavailable)
         throw Error("snapshot_changed");
-    for (const auto& [path, text] : expected.files) {
-        auto it = observed.files.find(path);
-        if (it == observed.files.end()) throw Error("snapshot_changed");
-        if (!it->second.empty() || std::ranges::find(observed.deferred, path) == observed.deferred.end()) {
-            if (it->second != text) throw Error("snapshot_changed");
-        }
-    }
 }
 }
