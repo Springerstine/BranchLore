@@ -8,7 +8,6 @@ namespace lore {
 class Database {
     std::unique_ptr<sqlite3, decltype(&sqlite3_close)> db{nullptr, sqlite3_close};
     PassedChecks passed;
-    ChecksOffer offer{passed};
     void load_passed();
 public:
     explicit Database(const fs::path& path) {
@@ -27,6 +26,7 @@ public:
         load_passed();
     }
     void migrate();
+    const PassedChecks& passed_checks() const { return passed; }
     // Keeps the hashes of files this scan found eligible, and forgets all others.
     void store_passed(const Inventory&);
     void forget_passed();

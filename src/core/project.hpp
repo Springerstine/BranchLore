@@ -30,21 +30,11 @@ struct Project {
 
 // SHA-256 by path of content that passed the secret and content checks under the current rules.
 struct PassedChecks {
+    // digest() of the root these belong to.
     string project;
     std::map<string, string> hashes;
     // False when nothing stored can be used, so the next store starts over.
     bool current = false;
-};
-
-// Scans are given only a root. While an offer lives, scans of its project on the same thread may
-// use these hashes, so the open Database owns one and nothing outlives its transaction.
-class ChecksOffer {
-    const PassedChecks* previous;
-public:
-    explicit ChecksOffer(const PassedChecks&);
-    ~ChecksOffer();
-    ChecksOffer(const ChecksOffer&) = delete;
-    ChecksOffer& operator=(const ChecksOffer&) = delete;
 };
 
 struct Inventory {
@@ -77,7 +67,9 @@ string digest_file(const fs::path& path);
 string lower(string text);
 // Identifies the source that decides which content is eligible.
 string content_rules();
-Inventory scan(const fs::path& root);
+// `passed` is read only during the call, and ignored if it is null, not current or for another root.
+// It has no default, so a caller that wants every check to run has to say so.
+Inventory scan(const fs::path& root, const PassedChecks* passed);
 void verify_snapshot(const fs::path& root, const Inventory& expected);
 std::optional<string> read_local(const fs::path& root, const fs::path& relative, size_t limit);
 

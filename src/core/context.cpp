@@ -208,15 +208,15 @@ bool token_hit(string_view token, string_view term) {
 
 bool term_on_line(string_view line, const std::vector<Piece>& tokens, const string& term) {
     for (auto span : tokens) {
-        auto token = piece_of(line, span);
-        if (token == term) return true;
-        if (!generic_affix(term) && token_hit(token, term)) return true;
+        auto word = piece_of(line, span);
+        if (word == term) return true;
+        if (!generic_affix(term) && token_hit(word, term)) return true;
         size_t start = 0;
-        while (start <= token.size()) {
-            auto sep = token.find('_', start);
-            auto part = token.substr(start, sep == string::npos ? token.size() - start : sep - start);
+        while (start <= word.size()) {
+            auto sep = word.find('_', start);
+            auto part = word.substr(start, sep == string::npos ? word.size() - start : sep - start);
             if (part == term) return true;
-            start = sep == string::npos ? token.size() + 1 : sep + 1;
+            start = sep == string::npos ? word.size() + 1 : sep + 1;
         }
     }
     return false;
@@ -329,11 +329,11 @@ bool defines_term(string_view trimmed, const std::vector<Piece>& tokens, const s
         return false;
     for (const auto& term : terms) {
         for (auto span : tokens) {
-            auto token = piece_of(trimmed, span);
-            if (token != term && !token_hit(token, term)) continue;
-            auto pos = trimmed.find(token);
+            auto word = piece_of(trimmed, span);
+            if (word != term && !token_hit(word, term)) continue;
+            auto pos = trimmed.find(word);
             if (pos == string_view::npos) continue;
-            pos += token.size();
+            pos += word.size();
             while (pos < trimmed.size() && (trimmed[pos] == ' ' || trimmed[pos] == '\t')) ++pos;
             if (pos < trimmed.size() && trimmed[pos] == '(') return true;
         }
@@ -633,12 +633,12 @@ std::vector<const Span*> select(Index& index, const Request& req, const Inventor
             bool token_exact = false;
             bool outside_quote = false;
             for (size_t t = 0; t < hit.tokens.size(); ++t) {
-                auto token = piece_of(hit.folded, hit.tokens[t]);
-                if (token != ranked_terms[i] && !(token.size() > ranked_terms[i].size() &&
-                    (token.starts_with(ranked_terms[i]) || token.ends_with(ranked_terms[i]))))
+                auto word = piece_of(hit.folded, hit.tokens[t]);
+                if (word != ranked_terms[i] && !(word.size() > ranked_terms[i].size() &&
+                    (word.starts_with(ranked_terms[i]) || word.ends_with(ranked_terms[i]))))
                     continue;
-                if (token == ranked_terms[i]) token_exact = true;
-                else if (token.size() > ranked_terms[i].size()) identifier_hit = true;
+                if (word == ranked_terms[i]) token_exact = true;
+                else if (word.size() > ranked_terms[i].size()) identifier_hit = true;
                 outside_quote = outside[t] != 0;
             }
             if (token_exact) exact_token = true;
@@ -1213,7 +1213,7 @@ json::object run(const Project& project, string_view op, const json::object& arg
     auto t0 = clock::now();
     Database db(project.database);
     auto t_db = clock::now();
-    auto inv = scan(project.root);
+    auto inv = scan(project.root, &db.passed_checks());
     auto t_scan = clock::now();
     auto publish = [&](json::object packet) {
         auto t_answer = clock::now();
