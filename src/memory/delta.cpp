@@ -69,7 +69,7 @@ array changes(const object& before, const object& after, const object& packet) {
 }
 }
 
-json::object continuation(Database& db, const Project& project, const object& args, object packet) {
+json::object continuation(Database& db, const Project& project, const object& args, object packet, size_t limit) {
     object query;
     for (auto key : {"task","view","to","anchors","budget","phase","proposed_changes"})
         if (auto* value = args.if_contains(key)) query[key] = *value;
@@ -81,7 +81,7 @@ json::object continuation(Database& db, const Project& project, const object& ar
     auto id = scalar(db,"SELECT lower(hex(randomblob(16)))");
     packet["receipt"] = id;
     auto encoded = json::serialize(packet);
-    if (encoded.size() > static_cast<size_t>(args.at("budget").as_object().at("bytes").as_int64()))
+    if (encoded.size() > limit)
         throw Error("budget_too_small");
     if (args.contains("prior_receipt")) {
         Statement find(db,"SELECT projection FROM receipts WHERE id=? AND policy=?");
@@ -90,7 +90,7 @@ json::object continuation(Database& db, const Project& project, const object& ar
         if (find.row()) {
             object delta{{"type","delta"}, {"schema_version",1}, {"receipt",id}, {"cost",packet.at("cost")},
                          {"operations",changes(object_from(find.text(0)),current,packet)}};
-            if (json::serialize(delta).size() <= static_cast<size_t>(args.at("budget").as_object().at("bytes").as_int64()))
+            if (json::serialize(delta).size() <= limit)
                 packet = std::move(delta);
         }
     }

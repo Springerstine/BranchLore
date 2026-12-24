@@ -11,6 +11,7 @@
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
+#include <initializer_list>
 #include <set>
 #include <sstream>
 
@@ -146,10 +147,14 @@ Request validate(string_view op, const json::object& args, const Project& projec
     return r;
 }
 
+constexpr size_t slack = 64; // how close to the limit a size is counted exactly
+
 // Adds every span that fits. `measure` gives the serialized size of the next item, 0 to add nothing,
 // or any number of at least `room` when it cannot fit. `make` builds the item last measured.
+// `strict` counts the rows already left out, so a row that is added never has to be dropped again.
 void pack(json::object& packet, json::array& evidence, json::value& omitted,
-          const std::vector<const Span*>& spans, size_t limit, auto measure, auto make, bool grouped = false) {
+          const std::vector<const Span*>& spans, size_t limit, auto measure, auto make, bool grouped = false,
+          bool strict = false) {
     // CLI and MCP append a trailing newline, so the serialized packet must leave one byte.
     size_t bytes = json_size(packet) + 1;
     const size_t frame = bytes - digits(spans.size());
@@ -158,11 +163,12 @@ void pack(json::object& packet, json::array& evidence, json::value& omitted,
     for (auto* s : spans) {
         size_t before = remaining;
         --remaining;
-        const size_t room = limit + 64 > bytes ? limit + 64 - bytes : 0;
+        if (strict) bytes = frame + digits(skipped + remaining) + used;
+        const size_t room = limit + slack > bytes ? limit + slack - bytes : 0;
         const size_t size = measure(*s, room);
         const size_t add = size ? size + !evidence.empty() : 0;
-        if (digits(remaining) < digits(before)) --bytes;
-        bool exact = bytes + add + 64 > limit && bytes + add < limit + 64;
+        if (!strict && digits(remaining) < digits(before)) --bytes;
+        bool exact = !strict && bytes + add + slack > limit && bytes + add < limit + slack;
         const size_t total = exact ? frame + digits(remaining) + used + add : bytes + add;
         if (total <= limit) {
             if (size) evidence.emplace_back(make(*s));
@@ -198,6 +204,24 @@ void pack(json::object& packet, json::array& evidence, json::value& omitted,
     }
     if ((!spans.empty() && evidence.empty()) || json_size(packet) + 1 > limit)
         throw Error("budget_too_small");
+}
+
+// Drops items from the end of a list until `over` bytes are saved, and says how many were dropped.
+void cut(json::object& report, string_view key, size_t keep, size_t& over) {
+    auto& items = report.at(key).as_array();
+    const auto note = string(key) + "_omitted";
+    const auto* earlier = report.if_contains(note);
+    const size_t before = json_size(report), start = earlier ? earlier->to_number<size_t>() : 0;
+    size_t size = before, dropped = start;
+    while (items.size() > keep && size + over > before) {
+        size -= json_size(items.back()) + (items.size() > 1);
+        items.pop_back();
+        size += dropped ? digits(dropped + 1) - digits(dropped) : json_size(note) + 3;
+        ++dropped;
+    }
+    if (dropped == start) return;
+    report[note] = dropped;
+    over = size + over > before ? size + over - before : 0;
 }
 
 // The lines of the files being cited.
@@ -353,6 +377,28 @@ json::object answer(Database& db, const Project& project, const Request& req, co
     const auto budget = static_cast<size_t>(req.budget);
     Room room{budget, project.compact ? string_view(R"([,"","",])").size() : frame};
     json::object changes, architecture;
+    // Leave room for the surrounding packet and at least a little evidence.
+    const size_t share = budget > 2048 ? budget - 2048 : budget / 2;
+    size_t reported = 0;
+    // Explore gives its steps, a next step and the first link of the explanation in full before anything else.
+    json::object explanation, brief, plan;
+    if (req.explore) {
+        plan = explore_plan(req.task);
+#ifdef BRANCHLORE_STRUCTURE
+        std::vector<const Span*> explained;
+        explanation = structure(inv, index, "explain", req.task, {}, explained,
+                                load_bindings(db, inv, index.project), &db);
+        brief = explanation;
+        size_t all = json_size(brief);
+        cut(brief, "relationships", 1, all);
+        plan["explanation"] = brief;
+#endif
+        reported = json_size(plan);
+    }
+    // Only explore shortens its attachments, down to one item a list. Elsewhere one that is too long is an error.
+    auto shorten = [](json::object& report, std::initializer_list<string_view> lists, size_t& over) {
+        for (auto key : lists) if (over && report.contains(key)) cut(report, key, 1, over);
+    };
 #ifdef BRANCHLORE_STRUCTURE
     const bool structured = req.view != "find_code" || project.graph || project.retrieval.starts_with("graph") ||
                             project.task_map || project.impact_hops > 1;
@@ -360,20 +406,28 @@ json::object answer(Database& db, const Project& project, const Request& req, co
     constexpr bool structured = false;
 #endif
     if (!project.compact && !req.task.empty()) {
-        size_t used = json_size(packet) + closing, reported = 0;
-        if (project.changes) used += reported = json_size(changes = change_report(db,inv,project,index));
+        if (project.changes) {
+            changes = change_report(db,inv,project,index);
+            if (req.explore) {
+                const size_t size = reported + json_size(changes);
+                // An architecture report gets the other half.
+                const size_t most = project.architecture ? share / 2 : share;
+                size_t over = size > most ? size - most : 0;
+                shorten(changes, {"impact", "files"}, over);
+            }
+            reported += json_size(changes);
+        }
         if (project.architecture) {
 #ifdef BRANCHLORE_STRUCTURE
             architecture = architecture_report(inv,index,load_bindings(db,inv,index.project),
                                                &db, snapshot_changes(db,inv));
-            // Leave room for the surrounding packet, a change report and at least a little evidence.
-            const size_t limit = budget > 2048 ? budget - 2048 : budget / 2;
-            if (budget > 1024) trim_architecture(architecture, limit - std::min(reported, limit));
+            if (budget > 1024) trim_architecture(architecture, share - std::min(reported, share));
 #else
             architecture = {{"gaps", json::array{"structure_unavailable"}}};
 #endif
-            used += json_size(architecture);
+            reported += json_size(architecture);
         }
+        const size_t used = json_size(packet) + closing + reported;
         // The structure report starts from the leading files and leaves an unknown amount of room.
         room.bytes = structured || used > budget ? 0 : budget - used;
     }
@@ -442,13 +496,39 @@ json::object answer(Database& db, const Project& project, const Request& req, co
     packet["omitted"] = json::object{{"spans", spans.size()}};
     packet["cost"] = json::object{{"unit", "bytes"}, {"limit", req.budget}};
     packet["evidence"] = json::array{};
+    if (req.explore) {
+        packet["explore"] = spans.empty() ? explore_plan(req.task, {}, brief) : plan;
+        const size_t size = json_size(packet), most = share + 512; // the fields every packet has
+        size_t over = size > most ? size - most : 0;
+        if (packet.contains("structure"))
+            shorten(packet.at("structure").as_object(), {"impact", "relationships"}, over);
+        if (packet.contains("git_history"))
+            shorten(packet.at("git_history").as_object(), {"revisions"}, over);
+        shorten(packet, {"history"}, over);
+        if (packet.contains("changes"))
+            shorten(packet.at("changes").as_object(), {"impact", "files"}, over);
+    }
     auto& evidence = packet.at("evidence").as_array();
     auto& omitted = packet.at("omitted").as_object().at("spans");
     Source source(inv);
+    // Explore repeats the first row in its next step and its citations. It leaves out the copy in the citations
+    // if the row does not fit otherwise.
+    bool copied = false;
+    auto repeated = [&](const Span& s, size_t size, size_t room) {
+        if (evidence.size() == 1 && copied) return json_size(string_view("citations_omitted")) + 3;
+        if (!evidence.empty()) return size_t{0};
+        auto full = explore_plan(req.task, {json::object{{"path", s.path}, {"start", s.line}, {"text", s.text}}}, brief);
+        const size_t before = json_size(plan);
+        copied = size + json_size(full) - before + slack <= room;
+        size_t all = json_size(full);
+        if (!copied) cut(full, "citations", 0, all);
+        return json_size(full) - before;
+    };
     pack(packet, evidence, omitted, spans, req.budget, [&](const Span& s, size_t room) {
         if (s.text.size() >= room) return s.text.size();
-        return frame + digits(evidence.size() + 1) + json_size(s.path) + 2 * digits(static_cast<size_t>(s.line)) +
-               json_size(s.text);
+        const size_t size = frame + digits(evidence.size() + 1) + json_size(s.path) +
+                            2 * digits(static_cast<size_t>(s.line)) + json_size(s.text);
+        return req.explore ? size + repeated(s, size, room) : size;
     }, [&](const Span& s) {
         source.check(s);
         return json::object{
@@ -456,16 +536,21 @@ json::object answer(Database& db, const Project& project, const Request& req, co
             {"path", s.path}, {"start", s.line}, {"end", s.line},
             {"text", s.text}, {"handle", s.source ? stored_handle(s) : s.handle}
         };
-    });
+    }, false, req.explore);
     if (req.explore) {
-        packet["explore"] = explore_plan(req.task, packet);
-#ifdef BRANCHLORE_STRUCTURE
-        std::vector<const Span*> explained;
-        packet.at("explore").as_object()["explanation"] = structure(
-            inv, index, "explain", req.task, {}, explained, load_bindings(db, inv, index.project), &db);
-#endif
+        // Whatever space the evidence left goes to the rest of the explanation, then to more copies.
+        auto& full = packet["explore"] = explore_plan(req.task, evidence, std::move(explanation));
+        const size_t size = json_size(packet) + 1;
+        size_t over = size > budget ? size - budget : 0;
+        auto& parts = full.as_object();
+        if (parts.contains("citations")) cut(parts, "citations", copied, over);
+        if (parts.contains("explanation")) cut(parts.at("explanation").as_object(), "relationships", 1, over);
+        if (over) throw Error("budget_too_small");
     }
-    if (project.delta && !req.task.empty()) return continuation(db,project,args,std::move(packet));
+    if (project.delta && !req.task.empty()) {
+        // The other views do not count the trailing newline of a delta.
+        return continuation(db,project,args,std::move(packet),budget - req.explore);
+    }
     return packet;
 }
 }
