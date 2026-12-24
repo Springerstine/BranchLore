@@ -868,6 +868,47 @@ class Slice(unittest.TestCase):
             cited.append((path, row[0]))
         return cited
 
+    def test_question_finds_a_definition_in_braces(self):
+        """The closing brace ends the definition, and the end of a wrapped signature does not."""
+        inner = ("    // Close idle sockets.\n    for (const item of source) {\n        item.expire();\n    }\n"
+                 "    // Oldest first.\n    pool.trim(limit);\n}\n\n")
+        engines = {"engine.cpp": ("int other() {\n    return 0;\n}\n\nvoid drain(Source& source,\n           int limit) {\n"
+                                  + inner + "int trimmed() {\n    return idle;\n}\n", range(7, 13)),
+                   "engine.js": ("function other() {\n    return 0;\n}\n\nfunction drain(\n    source,\n    limit\n) {\n"
+                                 + inner + "function trimmed() {\n    return idle;\n}\n", range(9, 15))}
+        for i in range(12):
+            (self.root / f"note{i:02}.txt").write_text(f"idle sockets expire in chapter {i}\n")
+        for name, (text, body) in engines.items():
+            with self.subTest(name=name):
+                (self.root / name).write_text(text)
+                cited = self.cited("where are idle sockets closed so the oldest expire and the pool is trimmed",
+                                   "--compact", "--grouped")
+                self.assertEqual(cited[0], (name, 5), cited)
+                self.assertTrue(all(path == name and line in body for path, line in cited[1:3]), cited)
+                (self.root / name).unlink()
+
+    def test_equal_definitions_keep_a_fixed_order(self):
+        body = "def drain{}(source):\n    idle = source\n    sockets = idle\n    expire = sockets\n\n\n"
+        for name in ("c.py", "a.py", "b.py"):
+            (self.root / name).write_text(body.format(1) + body.format(2))
+        for i in range(12):
+            (self.root / f"note{i:02}.txt").write_text(f"idle sockets expire in chapter {i}\n")
+        for _ in range(3):
+            cited = self.cited("idle sockets expire", "--compact", "--grouped")
+            # The best four definitions are equal: by path, then by line.
+            leading = [row for row in cited if row[0].endswith(".py") and row[1] in (1, 7)][:4]
+            self.assertEqual(leading, [("a.py", 1), ("a.py", 7), ("b.py", 1), ("b.py", 7)], cited)
+            self.assertEqual(cited[0], ("a.py", 1))
+            shutil.rmtree(self.state)
+
+    def test_two_terms_do_not_rank_definitions(self):
+        (self.root / "engine.py").write_text(
+            "def drain(source):\n    a = 'x idle'\n    b = 'x sockets'\n    c = 'x expire'\n    return a, b, c\n")
+        for i in range(4):
+            (self.root / f"note{i:02}.txt").write_text(f"idle sockets expire in chapter {i}\n")
+        self.assertEqual(self.cited("idle sockets expire", "--compact", "--grouped")[0], ("engine.py", 1))
+        self.assertNotEqual(self.cited("idle sockets", "--compact", "--grouped")[0][0], "engine.py")
+
     def test_definitions_leave_room_for_files(self):
         """A report can fill half of the packet. The definitions must not take the rest from the leading files."""
         for i in range(40):

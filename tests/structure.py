@@ -381,6 +381,15 @@ class Structure(unittest.TestCase):
                 for span in packet["evidence"]:
                     span.pop("handle", None)
                 packets[retrieval].append(packet)
+        for packet in packets["graph"]:
+            self.assertEqual(packet["evidence"], [])
+            self.assertEqual(packet["omitted"]["spans"], 0)
+        for packet in packets["graph"] + packets["graph_spans"]:
+            if "grammar_unavailable" not in packet["structure"]["gaps"]:
+                self.assertIn("send.js", {item["path"] for item in packet["structure"]["relationships"]})
+        for packet in packets["graph_spans"]:
+            if "grammar_unavailable" not in packet["structure"]["gaps"]:
+                self.assertIn(("send.js", 1), {(span["path"], span["start"]) for span in packet["evidence"]})
         for retrieval, runs in packets.items():
             for packet in runs[1:]:
                 self.assertEqual(packet, runs[0], retrieval)
