@@ -347,7 +347,37 @@ json::object answer(Database& db, const Project& project, const Request& req, co
         return packet;
     }
     json::array errors;
-    auto spans = select(index, req, inv, query, errors, project.retrieval);
+    // The reports do not depend on the ranking, so they come first and show how much room it has.
+    constexpr size_t frame = string_view(R"({"id":"e","kind":"source","path":,"start":,"end":,"text":,"handle":""})").size() + 32;
+    constexpr size_t closing = 256; // the fields that follow the ranking: checks, unknowns, omitted, cost
+    const auto budget = static_cast<size_t>(req.budget);
+    Room room{budget, project.compact ? string_view(R"([,"","",])").size() : frame};
+    json::object changes, architecture;
+#ifdef BRANCHLORE_STRUCTURE
+    const bool structured = req.view != "find_code" || project.graph || project.retrieval.starts_with("graph") ||
+                            project.task_map || project.impact_hops > 1;
+#else
+    constexpr bool structured = false;
+#endif
+    if (!project.compact && !req.task.empty()) {
+        size_t used = json_size(packet) + closing, reported = 0;
+        if (project.changes) used += reported = json_size(changes = change_report(db,inv,project,index));
+        if (project.architecture) {
+#ifdef BRANCHLORE_STRUCTURE
+            architecture = architecture_report(inv,index,load_bindings(db,inv,index.project),
+                                               &db, snapshot_changes(db,inv));
+            // Leave room for the surrounding packet, a change report and at least a little evidence.
+            const size_t limit = budget > 2048 ? budget - 2048 : budget / 2;
+            if (budget > 1024) trim_architecture(architecture, limit - std::min(reported, limit));
+#else
+            architecture = {{"gaps", json::array{"structure_unavailable"}}};
+#endif
+            used += json_size(architecture);
+        }
+        // The structure report starts from the leading files and leaves an unknown amount of room.
+        room.bytes = structured || used > budget ? 0 : budget - used;
+    }
+    auto spans = select(index, req, inv, query, errors, project.retrieval, room);
     Statement row(db, "SELECT body,handle FROM spans WHERE path=? AND line=?");
     // The stored row of a cited line gives its handle, and must hold what the file says.
     auto stored_handle = [&](const Span& s) {
@@ -387,8 +417,7 @@ json::object answer(Database& db, const Project& project, const Request& req, co
                 spans.push_back(&*it);
         }
 #ifdef BRANCHLORE_STRUCTURE
-        if (req.view != "find_code" || project.graph || project.retrieval.starts_with("graph") ||
-            project.task_map || project.impact_hops > 1)
+        if (structured)
             packet["structure"] = structure(inv,index,req.view,req.task,req.anchors,spans,
                                             load_bindings(db,inv,index.project), &db,req.to,
                                             project.impact_hops, project.task_map);
@@ -400,18 +429,8 @@ json::object answer(Database& db, const Project& project, const Request& req, co
         }
         lessons(db,inv,project,req.task,args,spans,index,packet);
         checks(db,inv,packet,project.traces,spans,index);
-        if (project.changes) packet["changes"] = change_report(db,inv,project,index);
-        if (project.architecture) {
-#ifdef BRANCHLORE_STRUCTURE
-            packet["architecture"] = architecture_report(inv,index,load_bindings(db,inv,index.project),
-                                                         &db, snapshot_changes(db,inv));
-            // Leave room for the surrounding packet and at least a little evidence.
-            if (req.budget > 1024)
-                trim_architecture(packet.at("architecture").as_object(), req.budget > 2048 ? req.budget - 2048 : req.budget / 2);
-#else
-            packet["architecture"] = json::object{{"gaps", json::array{"structure_unavailable"}}};
-#endif
-        }
+        if (project.changes) packet["changes"] = std::move(changes);
+        if (project.architecture) packet["architecture"] = std::move(architecture);
         if (project.retrieval == "graph") spans.clear();
         if (project.delta) packet["receipt"] = string(32,'0');
     }
@@ -426,7 +445,6 @@ json::object answer(Database& db, const Project& project, const Request& req, co
     auto& evidence = packet.at("evidence").as_array();
     auto& omitted = packet.at("omitted").as_object().at("spans");
     Source source(inv);
-    constexpr size_t frame = string_view(R"({"id":"e","kind":"source","path":,"start":,"end":,"text":,"handle":""})").size() + 32;
     pack(packet, evidence, omitted, spans, req.budget, [&](const Span& s, size_t room) {
         if (s.text.size() >= room) return s.text.size();
         return frame + digits(evidence.size() + 1) + json_size(s.path) + 2 * digits(static_cast<size_t>(s.line)) +

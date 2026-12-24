@@ -18,6 +18,8 @@ expected file, exact one-based line, bytes and a plausible distractor.
    Keep graph-only locations separate from returned inline text.
 3. Compare exact source bytes, rank, omissions and negative-case noise.
    Preserve stable ordering on ties and visibly fail an impossible budget.
+   A ranking change also needs a run with each report on (`--architecture`,
+   `--changes`, `--graph`): they leave little room, and order decides what fits.
 
 ```sh
 python3 tests/first_slice.py build/repomem Slice.test_01_cross_file_lookup Slice.test_budget_and_unknowns Slice.test_anchor_integrity

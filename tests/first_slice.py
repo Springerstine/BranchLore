@@ -857,6 +857,38 @@ class Slice(unittest.TestCase):
                     self.assertEqual({p for p, _ in cited[:3]}, {"engine.py"})
                     self.assertTrue(all(9 <= line <= 14 for _, line in cited[1:3]), cited)
 
+    def cited(self, task, *flags, budget="4096"):
+        packet = self.cli("context", "--task", task, *flags, "--budget-bytes", budget)
+        if "evidence" in packet:
+            return [(span["path"], span["start"]) for span in packet["evidence"]]
+        path, cited = None, []
+        for row in packet["rows"]:
+            if len(row) == 3:
+                path, *row = row
+            cited.append((path, row[0]))
+        return cited
+
+    def test_definitions_leave_room_for_files(self):
+        """A report can fill half of the packet. The definitions must not take the rest from the leading files."""
+        for i in range(40):
+            (self.root / f"part{i:02}").mkdir()
+            (self.root / f"part{i:02}/unit.cpp").write_text(
+                f"int helper{i}() {{ return 0; }}\nint entry{i}() {{ return helper{i}(); }}\n")
+        for i in range(4):
+            (self.root / f"engine{i}.py").write_text(
+                f"def drain{i}(source):\n    idle = source\n    sockets = idle\n    expire = sockets\n    return expire\n")
+        wanted = {f"note{i}.txt" for i in range(5)}
+        for name in wanted:
+            (self.root / name).write_text("idle sockets expire oldest\n")
+        task = "idle sockets expire oldest"
+        roomy = self.cited(task, "--compact", "--grouped")
+        self.assertEqual(roomy[0], ("engine0.py", 1))
+        self.assertLessEqual(wanted, {path for path, _ in roomy})
+        for flags, budget in ((("--architecture", "on"), "4096"), (("--architecture", "on", "--changes", "on"), "4096"),
+                              ((), "2048")):
+            with self.subTest(flags=flags, budget=budget):
+                self.assertLessEqual(wanted, {path for path, _ in self.cited(task, *flags, budget=budget)})
+
     def test_newer_schema(self):
         self.cli("index")
         with sqlite3.connect(next(self.state.glob("*/index.sqlite"))) as db:

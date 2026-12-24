@@ -564,7 +564,7 @@ std::vector<std::pair<File*, const Passage*>> passages(std::deque<File>& files, 
 }
 
 std::vector<const Span*> select(Index& index, const Request& req, const Inventory& inv,
-                                const std::vector<float>& query, json::array& errors, const string& retrieval) {
+                                const std::vector<float>& query, json::array& errors, const string& retrieval, Room room) {
     std::vector<const Span*> selected;
     if (!req.handles.empty()) {
         for (const auto& handle : req.handles) {
@@ -698,16 +698,38 @@ std::vector<const Span*> select(Index& index, const Request& req, const Inventor
             for (int line : file->extras) if (!file->lines[line].placed) return line;
             return -1;
         };
+        auto inside = [](const File& file, const Passage& passage) {
+            std::vector<int> lines;
+            for (int line : file.matches)
+                if (!file.lines[line].prose && line != passage.definition &&
+                    Ranker::passage_of(file, line) == passage.definition) lines.push_back(line);
+            return lines;
+        };
+        // Definitions only get the space left over by the best lines of the leading files, so a small packet
+        // still cites as many files.
+        constexpr size_t leading_files = 8, inner_lines = 2;
+        auto cost = [&](const File* file, int line) {
+            return room.row + file->path.size() + file->lines[line].size;
+        };
+        size_t spent = 0, fitting = 0;
+        for (size_t i = 0; i < std::min(order.size(), leading_files); ++i)
+            if (order[i]->best >= 0) spent += cost(order[i], order[i]->best);
+        for (auto [file, passage] : best) {
+            spent += cost(file, passage->definition);
+            auto lines = inside(*file, *passage);
+            for (size_t i = 0; i < std::min(lines.size(), inner_lines); ++i) spent += cost(file, lines[i]);
+            if (spent > room.bytes) break;
+            ++fitting;
+        }
+        best.resize(fitting);
         // One strong line per file first, so a long matching document cannot fill the byte
         // budget before later files are cited. The best definitions take turns with the best files.
         for (size_t i = 0; i < std::max(order.size(), best.size()); ++i) {
             if (i < best.size()) {
                 auto [file, passage] = best[i];
                 pick(file, passage->definition);
-                int left = 2;
-                for (int line : file->matches)
-                    if (left && !file->lines[line].prose && line != passage->definition &&
-                        Ranker::passage_of(*file, line) == passage->definition && pick(file, line)) --left;
+                size_t left = inner_lines;
+                for (int line : inside(*file, *passage)) if (left && pick(file, line)) --left;
             }
             if (i >= order.size() || order[i]->best < 0) continue;
             auto* file = order[i];

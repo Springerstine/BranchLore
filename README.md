@@ -211,12 +211,17 @@ Line ranking prefers a query-matching definition or code line over a
 docstring, comment, import, or file header. An exact token match ranks
 ahead of a prefix match, a match found only inside a string literal ranks
 lower, and a definition bonus applies only when the defined name itself
-matches a query term. For a query of three or more terms, definitions are also
-ranked as a whole, with the lines directly inside them. The best four that
-match a third of the terms take turns with the best files, each with its
-first line and up to two more. `--budget-bytes` is a hard ceiling on the
-serialized packet plus the trailing newline written by the CLI and MCP
-server.
+matches a query term. For a query of three or more terms, `hybrid` retrieval,
+the default, also ranks definitions as a whole, with the lines directly inside
+them. The other retrieval modes do not. The best
+four that match a third of the terms, and at least three of them, take turns
+with the best files, each with its first line and up to two more. They only use
+the space that is left after the best line of each of the first eight files, so
+a small budget or a long report does not cost those files their place. This
+space cannot be known in advance for structural views, `--graph on` or
+`--task-map on`, and no definitions go first there. `--budget-bytes` is a hard
+ceiling on the serialized packet plus the trailing newline written by the CLI
+and MCP server.
 
 ### Grouped results and focused reads
 
