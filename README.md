@@ -121,9 +121,11 @@ must not carry the build host's library directories. Empty or relative
 RPATH entries are rejected at configure time.
 [Grammar setup](cmake/build-local-grammars.sh) builds C, C++, Ruby,
 JavaScript and Python parsers from pinned revisions with checked sources, and
-copies their MIT licenses next to them. Run it again after updating a checkout
-that had four. Install the Tree-sitter runtime separately. If the
-runtime or any archive is missing, BranchLore falls back to text analysis.
+copies their MIT licenses next to them. It fixes an overflow in the Python and
+Ruby scanners, and checks the source before and after. Run it again after
+updating a checkout: CMake does not use archives built before a fix. Install
+the Tree-sitter runtime separately. If the runtime or any archive is missing,
+BranchLore falls back to text analysis.
 
 To enable both options, including after the minimal quick start:
 

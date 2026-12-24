@@ -6,11 +6,13 @@ if(BRANCHLORE_TREE_SITTER)
   if(PkgConfig_FOUND)
     pkg_check_modules(TREE_SITTER QUIET IMPORTED_TARGET tree-sitter>=0.25)
   endif()
-  set(grammars "${PROJECT_SOURCE_DIR}/build-deps/grammars")
+  set(BRANCHLORE_GRAMMARS "${PROJECT_SOURCE_DIR}/build-deps/grammars" CACHE PATH
+    "Where cmake/build-local-grammars.sh put the grammars")
+  set(grammars "${BRANCHLORE_GRAMMARS}")
   set(archives
     "${grammars}/c-v0.24.1.a" "${grammars}/cpp-v0.23.4.a"
-    "${grammars}/ruby-v0.23.1.a" "${grammars}/javascript-v0.25.0.a"
-    "${grammars}/python-v0.25.0.a")
+    "${grammars}/ruby-v0.23.1-p1.a" "${grammars}/javascript-v0.25.0.a"
+    "${grammars}/python-v0.25.0-p1.a")
   foreach(archive IN LISTS archives)
     if(NOT EXISTS "${archive}")
       message(STATUS "Missing ${archive}: run cmake/build-local-grammars.sh")

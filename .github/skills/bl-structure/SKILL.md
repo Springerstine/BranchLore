@@ -24,5 +24,9 @@ under study write down its path, line, symbol, basis, possible target and gap.
 ctest --test-dir build -C Release -R '^structure$' --output-on-failure
 ```
 
+The [grammar script](../../../cmake/build-local-grammars.sh) patches two
+scanners. For parser memory work, build the grammars with the sanitizers too,
+as described there: without that an overflow in a grammar can go unseen.
+
 Report parsed versus eligible counts and gaps. A passing fallback suite
 alone does not demonstrate a grammar was loaded.

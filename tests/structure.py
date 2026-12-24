@@ -288,6 +288,7 @@ class Structure(unittest.TestCase):
 
     def test_hostile_source(self):
         self.write("fine.js", "function fine() { return helper(); }\nfunction helper() {}\n")
+        names = [c * 250 for c in "ABCD"] + ["EEE"]
         hostile = {  # Text, and the gap it has to leave, if any.
             "a.py": ("x = " + "(\n" * 60000 + ")\n" * 60000, None),
             "b.py": ("".join(" " * i + f"def f{i}():\n" for i in range(900)) + " " * 900 + "pass\n", "parse_error"),
@@ -301,6 +302,10 @@ class Structure(unittest.TestCase):
             "i.py": ("\\\n" * 100000, "parse_limit"),
             "j.rb": ("| '\n    " * 8000, "parse_limit"),
             "k.cpp": ("< < #if\n" * 20000, "parse_limit"),
+            # The state of these does not fit the scanners' buffer. The first and the last overflowed it by a byte.
+            "l.py": ("".join(" " * i + "if x:\n" for i in range(600)) + " " * 600 + 'f"{a}"\n', "parse_error"),
+            "m.rb": (f"x = <<{'A' * 300}\nhi\n{'A' * 300}\n", None),
+            "n.rb": (f"f({', '.join('<<' + name for name in names)})\n" + "".join(f"hi\n{name}\n" for name in names), None),
         }
         base = self.query("fine", "fine.js")["structure"]
         if "grammar_unavailable" in base["gaps"]:
