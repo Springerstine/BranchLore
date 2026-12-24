@@ -256,6 +256,7 @@ struct Line {
     int enclosing = -1;           // index of the definition this line sits in
     int score = 0;
     bool prose = false, placed = false;
+    bool definition = false;
 };
 
 struct Hit {
@@ -263,10 +264,18 @@ struct Hit {
     Terms terms;
 };
 
+// A definition with the lines directly inside it, scored as a document of its own.
+struct Passage {
+    int definition = 0, lines = 0;
+    std::vector<uint16_t> counts; // lines matching each term
+    double score = 0;
+};
+
 struct File {
     string_view path;
     string_view text;
     const string* source = nullptr;
+    std::vector<Passage> passages; // the definitions that match, in line order
     double score = 0, cosine = -2;
     int dense = -1;               // the line closest to the query vector
     bool named = false, identifier = false;
@@ -390,10 +399,15 @@ public:
             line.prose = delimiter || prose_line(trimmed);
             if (!open.empty()) {
                 int indent = indent_of(text);
-                while (!open.empty() && indent <= indent_of(file.low(open.back()))) open.pop_back();
+                // The bracket that ends a signature written over several lines does not end the definition.
+                const bool closes = !trimmed.empty() && trimmed.front() == ')';
+                while (!open.empty() && indent + closes <= indent_of(file.low(open.back()))) open.pop_back();
                 if (!open.empty()) line.enclosing = open.back();
             }
-            if (!line.prose && looks_like_definition(trimmed)) open.push_back(i);
+            if (!line.prose && looks_like_definition(trimmed)) {
+                line.definition = true;
+                open.push_back(i);
+            }
             Terms found;
             bool has_exact = false, doc = false;
             matcher.find(text, [&](size_t at) {
@@ -424,6 +438,24 @@ public:
             });
             file.hits.push_back(hit);
         }
+    }
+
+    static int passage_of(const File& file, int line) {
+        return file.lines[line].definition ? line : file.lines[line].enclosing;
+    }
+
+    void group(File& file) const {
+        std::unordered_map<int, size_t> known;
+        for (const auto& hit : file.hits) {
+            int owner = passage_of(file, hit.line);
+            if (owner < 0 || !hit.terms.any()) continue;
+            auto [at, added] = known.try_emplace(owner, file.passages.size());
+            if (added) file.passages.push_back({owner, 0, std::vector<uint16_t>(terms.size())});
+            hit.terms.each([&](size_t t) { ++file.passages[at->second].counts[t]; });
+        }
+        if (known.empty()) return;
+        for (int i = 0; i < static_cast<int>(file.lines.size()); ++i)
+            if (auto at = known.find(passage_of(file, i)); at != known.end()) ++file.passages[at->second].lines;
     }
 
     void weigh(const std::vector<int>& df, int corpus_lines) {
@@ -493,6 +525,42 @@ public:
         if (found >= 0 && found != file.best) file.caller = found;
     }
 };
+
+// The definitions that match best as a whole, by BM25. A question about what some code does shares words
+// with its name, comments and body, but often no single line has many of them.
+std::vector<std::pair<File*, const Passage*>> passages(std::deque<File>& files, size_t terms) {
+    constexpr double k1 = 1.2, b = 0.75;
+    // Fewer than a third of the terms is the kind of overlap any long function has.
+    const size_t enough = std::max<size_t>(3, (terms + 2) / 3);
+    std::vector<int> df(terms);
+    double total = 0, count = 0;
+    for (auto& file : files)
+        for (auto& p : file.passages) {
+            total += p.lines;
+            ++count;
+            for (size_t t = 0; t < terms; ++t) df[t] += p.counts[t] > 0;
+        }
+    std::vector<std::pair<File*, const Passage*>> out;
+    for (auto& file : files)
+        for (auto& p : file.passages) {
+            size_t distinct = 0;
+            for (size_t t = 0; t < terms; ++t) {
+                if (!p.counts[t]) continue;
+                ++distinct;
+                double tf = p.counts[t];
+                p.score += std::log(1 + (count - df[t] + 0.5) / (df[t] + 0.5)) * tf * (k1 + 1) /
+                           (tf + k1 * (1 - b + b * p.lines * count / total));
+            }
+            if (distinct >= enough && file.score) out.emplace_back(&file, &p);
+        }
+    std::ranges::sort(out, [](const auto& x, const auto& y) {
+        return x.second->score != y.second->score ? x.second->score > y.second->score
+             : x.first->path != y.first->path ? x.first->path < y.first->path
+                                              : x.second->definition < y.second->definition;
+    });
+    if (out.size() > 4) out.resize(4);
+    return out;
+}
 }
 
 std::vector<const Span*> select(Index& index, const Request& req, const Inventory& inv,
@@ -568,7 +636,10 @@ std::vector<const Span*> select(Index& index, const Request& req, const Inventor
     for (const auto& file : files) bytes += file.source ? file.source->size() : 0;
     unsigned workers = files.size() < 8 || (!loaded && bytes < 65536) ? 1 : worker_limit();
     std::vector<std::vector<int>> partial(workers, std::vector<int>(terms.size()));
-    parallel(files.size(), workers, [&](unsigned slot, size_t i) { ranker.read(files[i], index, partial[slot]); });
+    parallel(files.size(), workers, [&](unsigned slot, size_t i) {
+        ranker.read(files[i], index, partial[slot]);
+        if (hybrid) ranker.group(files[i]);
+    });
     for (size_t slot = 1; slot < workers; ++slot)
         std::ranges::transform(partial[0], partial[slot], partial[0].begin(), std::plus{});
     int corpus_lines = 0;
@@ -597,6 +668,8 @@ std::vector<const Span*> select(Index& index, const Request& req, const Inventor
         if (peak < min_dense && !any_lexical && order.empty()) return selected;
     }
     if (hybrid) for (auto& file : files) if (file.named) file.score += 1;
+    std::vector<std::pair<File*, const Passage*>> best;
+    if (hybrid && terms.size() >= 3) best = passages(files, terms.size());
     parallel(files.size(), workers, [&](unsigned, size_t i) { ranker.rank(files[i]); });
 
     std::vector<std::pair<File*, int>> picked;
@@ -626,9 +699,18 @@ std::vector<const Span*> select(Index& index, const Request& req, const Inventor
             return -1;
         };
         // One strong line per file first, so a long matching document cannot fill the byte
-        // budget before later files are cited.
-        for (auto* file : order) {
-            if (file->best < 0) continue;
+        // budget before later files are cited. The best definitions take turns with the best files.
+        for (size_t i = 0; i < std::max(order.size(), best.size()); ++i) {
+            if (i < best.size()) {
+                auto [file, passage] = best[i];
+                pick(file, passage->definition);
+                int left = 2;
+                for (int line : file->matches)
+                    if (left && !file->lines[line].prose && line != passage->definition &&
+                        Ranker::passage_of(*file, line) == passage->definition && pick(file, line)) --left;
+            }
+            if (i >= order.size() || order[i]->best < 0) continue;
+            auto* file = order[i];
             pick(file, file->best);
             int next = second_line(file);
             if (next >= 0 && looks_like_definition(trimmed_view(file->raw(next)))) pick(file, next);

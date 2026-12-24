@@ -209,7 +209,10 @@ Line ranking prefers a query-matching definition or code line over a
 docstring, comment, import, or file header. An exact token match ranks
 ahead of a prefix match, a match found only inside a string literal ranks
 lower, and a definition bonus applies only when the defined name itself
-matches a query term. `--budget-bytes` is a hard ceiling on the
+matches a query term. For a query of three or more terms, definitions are also
+ranked as a whole, with the lines directly inside them. The best four that
+match a third of the terms take turns with the best files, each with its
+first line and up to two more. `--budget-bytes` is a hard ceiling on the
 serialized packet plus the trailing newline written by the CLI and MCP
 server.
 

@@ -834,6 +834,29 @@ class Slice(unittest.TestCase):
                     self.assertFalse(cited & seen)
                     seen |= cited
 
+    def test_question_finds_the_definition_it_describes(self):
+        """No line of the function has many of the words, but together its lines have most of them."""
+        (self.root / "engine.py").write_text(
+            "def other():\n    pass\n\n\ndef drain(\n    source,\n    limit=5,\n):\n"
+            "    # Close idle sockets.\n    for item in source:\n        item.expire()\n"
+            "    # Oldest first.\n    pool.trim(limit)\n    return source\n")
+        for i in range(12):
+            (self.root / f"note{i:02}.txt").write_text(f"idle sockets expire in chapter {i}\n")
+        for task, wanted in (("where are idle sockets closed so the oldest expire and the pool is trimmed", True),
+                             ("idle sockets", False)):
+            for _ in range(2):
+                rows = self.cli("context", "--task", task, "--compact", "--grouped", "--budget-bytes", "700")["rows"]
+                path, cited = None, []
+                for row in rows:
+                    if len(row) == 3:
+                        path, *row = row
+                    cited.append((path, row[0]))
+                self.assertEqual(cited[0] == ("engine.py", 5), wanted, (task, rows))
+                if wanted:
+                    # Its lines after the signature belong to it, and the best two come with it.
+                    self.assertEqual({p for p, _ in cited[:3]}, {"engine.py"})
+                    self.assertTrue(all(9 <= line <= 14 for _, line in cited[1:3]), cited)
+
     def test_newer_schema(self):
         self.cli("index")
         with sqlite3.connect(next(self.state.glob("*/index.sqlite"))) as db:
