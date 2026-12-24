@@ -577,7 +577,8 @@ The following flags are local CLI options or fixed at MCP launch, off by default
   `prior_receipt`. Keep the acknowledged full packet. Apply operations in
   order by `field` and optional zero-based array `index`: retract removes,
   add inserts, replace overwrites, citation merges location/handle fields.
-  Replace the receipt afterwards. A full packet resets the base. The last 64
+  Replace the receipt afterwards. A full packet resets the base, and is
+  returned when the delta and its trailing newline exceed the budget. The last 64
   projections expire after 15 minutes; missing, incompatible or foreign IDs
   yield fresh responses. See [replay tests](tests/memory.py).
 - `--changes on`: attach a snapshot-to-snapshot change report to ordinary

@@ -547,10 +547,7 @@ json::object answer(Database& db, const Project& project, const Request& req, co
         if (parts.contains("explanation")) cut(parts.at("explanation").as_object(), "relationships", 1, over);
         if (over) throw Error("budget_too_small");
     }
-    if (project.delta && !req.task.empty()) {
-        // The other views do not count the trailing newline of a delta.
-        return continuation(db,project,args,std::move(packet),budget - req.explore);
-    }
+    if (project.delta && !req.task.empty()) return continuation(db,project,args,std::move(packet));
     return packet;
 }
 }

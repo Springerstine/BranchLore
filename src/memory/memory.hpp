@@ -30,5 +30,5 @@ Staleness decision_staleness(const Inventory&, const string& lineage, const json
                              const json::object& proposal);
 void validate_guard(const json::object&, const Inventory&);
 bool contrast(Database&, const json::object&, const Inventory&, const json::object&, json::object&, json::object&);
-json::object continuation(Database&, const Project&, const json::object& args, json::object packet, size_t limit);
+json::object continuation(Database&, const Project&, const json::object& args, json::object packet);
 }
