@@ -100,9 +100,16 @@ string_view format(string_view path) {
     return "text";
 }
 
+constexpr auto identifiers = [] {
+    std::array<bool, 256> table{};
+    for (int c = 0; c < 256; ++c)
+        table[c] = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' ||
+                   c == '$' || c >= 128;
+    return table;
+}();
+
 bool identifier(char c) {
-    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '$' ||
-           static_cast<unsigned char>(c) >= 128;
+    return identifiers[static_cast<unsigned char>(c)];
 }
 
 template<class Visit>
@@ -796,8 +803,12 @@ string trace(Report& report, const string& start, const string& end) {
 void mentions(Graph& graph, const Index& index, const Inventory& inv, const std::set<string, std::less<>>& seeds,
               const std::set<string, std::less<>>& names) {
     std::unordered_set<string_view> symbols(names.begin(), names.end());
-    std::array<bool, 193> lengths{};
-    for (auto name : symbols) if (name.size() < lengths.size()) lengths[name.size()] = true;
+    // Most words differ from every name in length, first byte or last byte, which is cheaper than a lookup.
+    std::array<uint64_t, 256> shapes{};
+    auto shape = [](string_view word) {
+        return uint64_t{1} << ((word.size() * 7 + static_cast<unsigned char>(word.back())) % 64);
+    };
+    for (auto name : symbols) if (!name.empty()) shapes[static_cast<unsigned char>(name.front())] |= shape(name);
     std::set<std::pair<const Span*, string_view>> covered;
     for (const auto& f : graph.facts)
         if (!f.symbol.empty() && symbols.contains(f.symbol)) covered.emplace(f.source, f.symbol);
@@ -822,7 +833,7 @@ void mentions(Graph& graph, const Index& index, const Inventory& inv, const std:
         }
         if (!known) continue;
         words(span.text, [&](string_view word) {
-            if (!lengths[word.size()]) return;
+            if (!(shapes[static_cast<unsigned char>(word.front())] & shape(word))) return;
             auto symbol = symbols.find(word);
             if (symbol != symbols.end() && covered.emplace(&span, *symbol).second)
                 graph.add(&span, "mentions", word, "textual");
