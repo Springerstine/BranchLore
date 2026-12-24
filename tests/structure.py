@@ -1,4 +1,5 @@
 import json
+import os
 from pathlib import Path
 import sqlite3
 import subprocess
@@ -17,6 +18,7 @@ class Structure(unittest.TestCase):
         self.base = Path(private.name)
         self.root = self.base / "source"
         self.root.mkdir()
+        self.env = None
 
     def write(self, path, text):
         dest = self.root / path
@@ -32,7 +34,7 @@ class Structure(unittest.TestCase):
             command.extend(["--graph", graph])
         if to:
             command.extend(["--to", to])
-        result = subprocess.run(command, capture_output=True, timeout=15)
+        result = subprocess.run(command, capture_output=True, timeout=30 if self.env else 15, env=self.env)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertLessEqual(len(result.stdout.rstrip(b"\n")), 16384)
         packet = json.loads(result.stdout)
@@ -204,6 +206,46 @@ class Structure(unittest.TestCase):
                 self.assertNotEqual(result.returncode, 0)
                 self.assertFalse(result.stdout)
                 self.assertIn(b"storage_corrupt", result.stderr)
+
+    def test_hostile_source(self):
+        self.write("fine.js", "function fine() { return helper(); }\nfunction helper() {}\n")
+        hostile = {  # Text, and the gap it has to leave, if any.
+            # These took from a minute to forever, or all memory, when only parsing steps were counted.
+            "j.rb": ("| '\n    " * 8000, "parse_limit"),
+            "k.cpp": ("< < #if\n" * 20000, "parse_limit"),
+        }
+        base = self.query("fine", "fine.js")["structure"]
+        if "grammar_unavailable" in base["gaps"]:
+            return
+        # A parser stopped halfway cannot free its scanner's few bytes. That is all a leak check may find.
+        known = self.base / "leaks"
+        known.write_text("leak:external_scanner\nleak:^ts_parser_parse$\n")
+        self.env = dict(os.environ, LSAN_OPTIONS=f"suppressions={known}:print_suppressions=0")
+        for name, (text, gap) in hostile.items():
+            with self.subTest(name=name):
+                for other in hostile:
+                    (self.root / other).unlink(missing_ok=True)
+                self.write(name, text)
+                data = self.query("fine", "fine.js", state=name)["structure"]
+                self.assertEqual([r for r in data["relationships"] if r["path"] == "fine.js"], base["relationships"])
+                self.assertEqual(data["coverage"]["parsed"], 1 + (gap is None))
+                self.assertEqual({g for g in data["gaps"] if g.startswith("parse_") or g == "extraction_limit"},
+                                 {gap} - {None})
+                rows = "SELECT facts FROM syntax_outputs WHERE path=?"
+                stored = self.sql(rows, name, state=name)
+                self.assertEqual(len(stored), 1)
+                self.assertEqual(self.query("fine", "fine.js", state=name)["structure"], data)
+                self.assertEqual(self.sql(rows, name, state=name), stored)
+
+    def test_time_limit_is_not_stored(self):
+        self.write("fine.js", "function fine() {}\n")
+        self.write("slow.js", "class#)\x01asyncasyncexport\n" * 36000)
+        data = self.query("fine", "fine.js")["structure"]
+        if "grammar_unavailable" in data["gaps"]:
+            return
+        self.assertIn("parse_timeout", data["gaps"])
+        self.assertEqual(data["coverage"]["formats"]["javascript"], {"eligible": 2, "parsed": 1})
+        self.assertEqual(self.sql("SELECT path FROM syntax_outputs"), [("fine.js",)])
 
     def test_graph_and_graph_spans_are_deterministic(self):
         self.write("route.js", "function dispatch() {\n  return sendParcel();\n}\n")

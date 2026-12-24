@@ -7,12 +7,16 @@
 #include <cctype>
 #include <charconv>
 #include <climits>
+#include <csetjmp>
+#include <cstddef>
+#include <cstdlib>
 #include <cstring>
 #include <iterator>
 #include <set>
 #include <sstream>
 #include <unordered_map>
 #include <unordered_set>
+#include <time.h>
 
 #ifdef BRANCHLORE_TREE_SITTER
 #include "syntax_rules.hpp"
@@ -264,30 +268,126 @@ void extract(Parsed& out, string_view text, string_view lang, TSNode node) {
     }
 }
 
+// Tree-sitter's memory, and a limit on its work in bytes allocated or read. Broken input can make one step
+// copy gigabytes or read the rest of the file again for every token, and Tree-sitter does not ask the caller
+// in between. Going over the limit leaves it by longjmp, which C code allows, and frees all of its memory.
+// Only the state of the grammar's scanner, under a kilobyte, is not in its hands and stays behind. The
+// result is stored, so that happens once for each such text. A thread works on one file at a time.
+struct Heap {
+    struct alignas(std::max_align_t) Block { Block *before, *after; };
+    Block all{&all, &all};
+    uint64_t left = 0;
+    std::jmp_buf* escape = nullptr;
+
+    static Block* block(void* memory) { return static_cast<Block*>(memory) - 1; }
+
+    void link(Block* b) {
+        *b = {&all, all.after};
+        b->before->after = b->after->before = b;
+    }
+
+    static void unlink(Block* b) {
+        b->before->after = b->after;
+        b->after->before = b->before;
+    }
+
+    void spend(size_t bytes) {
+        if (escape && bytes > left) std::longjmp(*escape, 1);
+        left -= std::min<uint64_t>(bytes, left);
+    }
+
+    void* take(void* old, size_t size) {
+        spend(size);
+        if (old) unlink(block(old));
+        auto* b = static_cast<Block*>(std::realloc(old ? block(old) : nullptr, sizeof(Block) + size));
+        if (!b) {
+            if (old) link(block(old));
+            if (escape) std::longjmp(*escape, 1);
+            std::abort(); // As Tree-sitter's own allocator does. It cannot report this.
+        }
+        link(b);
+        return b + 1;
+    }
+
+    static void release(void* memory) {
+        if (!memory) return;
+        unlink(block(memory));
+        std::free(block(memory));
+    }
+
+    void clear() { while (all.after != &all) release(all.after + 1); }
+};
+thread_local Heap heap;
+
+double cpu_seconds() {
+    timespec now{};
+    clock_gettime(CLOCK_THREAD_CPUTIME_ID, &now);
+    return static_cast<double>(now.tv_sec) + static_cast<double>(now.tv_nsec) / 1e9;
+}
+
+// Returns nothing if the text has an error or takes too much work. A file with an error is not used, and
+// recovering from many can take long, so this stops at the first that it is told of. Work is counted in steps
+// and bytes, so the same text gives the same facts on any machine. Some recovery work shows in neither, and for
+// that there is a limit on time, far above what a file that parses needs. Everything here has to be safe to jump over.
+TSTree* parse_tree(const string& text, const TSLanguage* language, const char*& gap) {
+    static const bool counted = [] {
+        ts_set_allocator([](size_t n) { return heap.take(nullptr, n); },
+                         [](size_t n, size_t each) { return std::memset(heap.take(nullptr, n * each), 0, n * each); },
+                         [](void* old, size_t n) { return heap.take(old, n); }, Heap::release);
+        return true;
+    }();
+    (void)counted;
+    std::jmp_buf escape;
+    // Real code takes about 100 bytes for each of its own.
+    heap.left = (16u << 20) + 512 * uint64_t{text.size()};
+    heap.escape = &escape;
+    if (setjmp(escape)) {
+        heap.escape = nullptr;
+        heap.clear();
+        gap = "parse_limit";
+        return nullptr;
+    }
+    auto* parser = ts_parser_new();
+    TSTree* tree = nullptr;
+    if (!ts_parser_set_language(parser, language)) {
+        gap = "grammar_unavailable";
+    } else {
+        TSInput input{};
+        input.payload = const_cast<string*>(&text);
+        input.read = [](void* data, uint32_t offset, TSPoint, uint32_t* bytes) -> const char* {
+            const auto& s = *static_cast<const string*>(data);
+            // In short pieces, because only asking for another one shows that text is read again.
+            *bytes = offset < s.size() ? static_cast<uint32_t>(std::min<size_t>(s.size() - offset, 256)) : 0;
+            heap.spend(*bytes);
+            return *bytes ? s.data() + offset : nullptr;
+        };
+        struct Progress {
+            unsigned steps = 50000;
+            bool error = false, late = false;
+            double end = cpu_seconds() + 5;
+        } progress;
+        TSParseOptions options{&progress, [](TSParseState* state) {
+            auto& p = *static_cast<Progress*>(state->payload);
+            p.error |= state->has_error;
+            p.late = cpu_seconds() > p.end;
+            return p.error || p.late || --p.steps == 0;
+        }};
+        tree = ts_parser_parse_with_options(parser, nullptr, input, options);
+        if (!tree) gap = progress.error ? "parse_error" : progress.late ? "parse_timeout" : "parse_limit";
+    }
+    ts_parser_delete(parser);
+    heap.escape = nullptr;
+    return tree;
+}
+
 Parsed parse(const string& text, string_view lang) {
     Parsed out;
     auto* language = lang == "c" ? tree_sitter_c() : lang == "cpp" ? tree_sitter_cpp() :
                      lang == "ruby" ? tree_sitter_ruby() : tree_sitter_javascript();
-    std::unique_ptr<TSParser, decltype(&ts_parser_delete)> parser(ts_parser_new(), ts_parser_delete);
-    if (!parser || !ts_parser_set_language(parser.get(), language)) {
-        out.gap("grammar_unavailable");
-        return out;
-    }
-    TSInput input{};
-    input.payload = const_cast<string*>(&text);
-    input.read = [](void* data, uint32_t offset, TSPoint, uint32_t* bytes) -> const char* {
-        const auto& s = *static_cast<const string*>(data);
-        *bytes = offset < s.size() ? static_cast<uint32_t>(s.size() - offset) : 0;
-        return *bytes ? s.data() + offset : nullptr;
-    };
-    unsigned remaining = 50000;
-    TSParseOptions options{&remaining, [](TSParseState* state) {
-        return --*static_cast<unsigned*>(state->payload) == 0;
-    }};
-    std::unique_ptr<TSTree, decltype(&ts_tree_delete)> tree(
-        ts_parser_parse_with_options(parser.get(), nullptr, input, options), ts_tree_delete);
+    const char* gap = nullptr;
+    std::unique_ptr<TSTree, decltype(&ts_tree_delete)> tree(parse_tree(text, language, gap), ts_tree_delete);
     if (!tree) {
-        out.gap("parse_limit");
+        out.gap(gap);
         return out;
     }
     auto root = ts_tree_root_node(tree.get());
@@ -424,7 +524,10 @@ std::vector<Parsed> parse_all(Database* db, const Inventory& inv, const std::vec
     if (!db) return out;
     Statement save(*db, "INSERT OR REPLACE INTO syntax_outputs VALUES(?,?,?)");
     for (const auto& [i, key] : missing) {
-        if (std::ranges::find(out[i].gaps, "grammar_unavailable") != out[i].gaps.end()) continue;
+        // These say something about this machine and not only about the text.
+        if (std::ranges::any_of(out[i].gaps, [](const auto& gap) {
+                return gap == "grammar_unavailable" || gap == "parse_timeout";
+            })) continue;
         save.bind(1, paths[i]);
         save.bind(2, key);
         save.bind(3, pack(out[i]));

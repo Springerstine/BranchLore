@@ -426,9 +426,17 @@ extends `impact_slice` along reverse calls.
 Literal CMake and package scripts are declarations, never check results.
 Syntax facts are cached per file, keyed by its content hash, the extraction
 source and the pinned grammars. What an import, name or binding refers to, and
-manifest data, are worked out again for every query. A unique spelling
-is not resolution. Mixed templates and unsupported languages stay searchable.
-The external Codebase-Memory comparator was unavailable. No plugin or LSP
+manifest data, are worked out again for every query.
+
+A file with a syntax error or over 1 MiB gives no facts, and one that takes the
+parser too much work stops with `parse_limit`. That limit counts steps and
+memory, so it is the same everywhere. A file can also stop after five seconds
+of CPU time with `parse_timeout`, which is not stored. Text search still
+covers these files. One query uses at most 65,536 facts in path order and then
+reports `extraction_limit`.
+
+A unique spelling is not resolution. Mixed templates and unsupported languages
+stay searchable. The external Codebase-Memory comparator was unavailable. No plugin or LSP
 is started and there is no direct SCIP binary reader.
 
 ## Test a decision across sessions
