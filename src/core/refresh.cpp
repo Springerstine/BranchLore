@@ -6,6 +6,7 @@ namespace lore {
 void update_files(Database& db, const Inventory& inv, Embeddings& embeddings, bool replace) {
     std::set<string> reused;
     std::vector<string> removed;
+    bool left = replace;
     if (replace) {
         db.exec("DELETE FROM docs; DELETE FROM spans; DELETE FROM syntax_outputs");
     } else {
@@ -22,7 +23,10 @@ void update_files(Database& db, const Inventory& inv, Embeddings& embeddings, bo
     Statement remove_syntax(db, "DELETE FROM syntax_outputs WHERE path=?");
     size_t changed = inv.files.size() - reused.size();
     for (const auto& path : removed) {
-        if (!inv.files.contains(path)) ++changed;
+        if (!inv.files.contains(path)) {
+            ++changed;
+            left = true;
+        }
         remove_doc.bind(1, path);
         remove_doc.write();
         remove_spans.bind(1, path);
@@ -69,6 +73,9 @@ void update_files(Database& db, const Inventory& inv, Embeddings& embeddings, bo
         });
     }
     flush();
+    // Deleting a row leaves its words in the search index, and receipts copy lines. A file that is now excluded
+    // must leave neither.
+    if (left) db.exec("INSERT INTO docs(docs) VALUES('optimize'); DELETE FROM receipts");
     string prior;
     {
         Statement current(db, "SELECT snapshot FROM meta");

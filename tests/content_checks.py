@@ -499,6 +499,13 @@ class ContentChecks(unittest.TestCase):
                 self.assertEqual(self.confirm("purge")[0], 0)
                 self.assertEqual(self.sql("SELECT count(*) FROM stat_cache"), [(0,)])
 
+    def test_purge_leaves_no_text(self):
+        self.target.write_text("zyxword\n")
+        self.search()
+        self.assertEqual(self.confirm("purge")[0], 0)
+        for path in self.state.rglob("*"):
+            self.assertFalse(path.is_file() and b"zyxword" in path.read_bytes().lower(), path)
+
     def test_schema_is_still_5(self):
         self.search()
         self.sql("DROP TABLE stat_cache")

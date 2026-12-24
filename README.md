@@ -379,20 +379,42 @@ files are filtered conservatively. A UTF-8 BOM is stripped before the check.
 A file is excluded when it contains a PEM begin marker followed later by a
 private-key end marker (any key type), a PGP private-key block marker,
 an AWS `AKIA` or `ASIA` access-key id, a GitHub token, an OpenAI-style `sk-`
-key, a JWT, a URL with an embedded password (`http`, `https`, `mongodb+srv`,
-`rediss`, `amqps` and the earlier database schemes, including uppercase), or
-a password, secret, token or API-key assignment of at least eight characters.
-JSON keys, compound names such as `DB_PASSWORD`, and unquoted `.env` or YAML
-values are included. Quoted assigned values are treated as secrets unless
-they are known placeholders or a strict uppercase `${VAR}` / `$VAR` template.
-In config files, unquoted identifier-shaped values are treated as literals.
-In source files, camelCase names, dotted member access, quoted environment
-lookups, empty or quoted-argument calls and placeholders stay indexed.
+key, a token with a known prefix from Slack, Stripe, Google, GitLab, npm, PyPI,
+SendGrid, Hugging Face, Docker Hub, DigitalOcean or Shopify, a JWT, a URL with
+an embedded password (`http`, `https`, `mongodb+srv`, `rediss`, `amqps` and the
+earlier database schemes, including uppercase), or a password, secret, token or
+API-key assignment of at least eight characters.
+JSON keys, compound names such as `DB_PASSWORD` or `dbPassword`, and unquoted
+`.env` or YAML values are included. So are assignments with `:=` or `=>`, with
+a type (`password: str = "..."`), and string literals with a prefix such as
+`b"..."`, in triple quotes or in backticks. Quoted assigned values are treated
+as secrets unless they are known placeholders or a strict uppercase `${VAR}` /
+`$VAR` template.
+In config files, unquoted identifier-shaped values are treated as literals. In
+shell scripts, Makefiles and Dockerfiles, so are unquoted values that take
+nothing from a variable or command. In source files, camelCase names, dotted
+member access, quoted environment lookups, empty or quoted-argument calls and
+placeholders stay indexed, but a mixed-case value that looks random is treated
+as a literal.
 A user file that quotes a full private-key
 marker is excluded, including when the marker sits in JSON, a comment, a diff
 line, or a CR-only file. BranchLore's own sources split those marker literals
-so they stay indexed. This is still not a general secret detector: split,
-encoded, custom, or short credentials can be missed.
+so they stay indexed. When an indexed file becomes excluded, its text is also
+erased from the search index and from stored receipts.
+
+This is still not a general secret detector. Split, encoded, custom or short
+credentials can be missed. Known gaps:
+
+- unquoted mixed-case values made of ordinary words, such as `CorrectHorse`, in
+  a text file or source comment, and a few percent of random mixed-case tokens
+- values inside a call or expression (`getenv("TOKEN", "...")`, `a or "..."`),
+  in a comparison, on the line after the name, or in several assignments at once
+- XML elements, SQL, `#define`, `.netrc`, command-line flags such as
+  `--password X`, and `Authorization: Bearer` headers
+- names where the word is not last (`secretKey`, `tokens`) or is another word
+  (`passphrase`)
+- tokens of other providers, and passwords in URLs with other schemes
+
 Files over 4 MiB and lines over 4,096 bytes reduce reported coverage.
 
 Compact lexical search loads indexed lines only for candidate files and
