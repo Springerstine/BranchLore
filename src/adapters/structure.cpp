@@ -26,6 +26,7 @@ const TSLanguage* tree_sitter_c();
 const TSLanguage* tree_sitter_cpp();
 const TSLanguage* tree_sitter_ruby();
 const TSLanguage* tree_sitter_javascript();
+const TSLanguage* tree_sitter_python();
 }
 #endif
 
@@ -99,9 +100,16 @@ string_view format(string_view path) {
         ext == ".h" || ext == ".hh" || ext == ".hpp" || ext == ".hxx") return "cpp";
     if (ext == ".rb") return "ruby";
     if (ext == ".js" || ext == ".mjs" || ext == ".cjs" || ext == ".jsx") return "javascript";
+    if (ext == ".py") return "python";
     if (filename(path) == "CMakeLists.txt") return "cmake";
     if (filename(path) == "package.json") return "package";
     return "text";
+}
+
+// Languages whose code can call each other directly.
+string_view family(string_view path) {
+    auto lang = format(path);
+    return lang == "cpp" ? "c" : lang;
 }
 
 constexpr auto identifiers = [] {
@@ -136,6 +144,18 @@ string_view type(TSNode node) {
     return ts_node_is_null(node) ? "" : ts_node_type(node);
 }
 
+// Visits named children until `visit` returns false. Asking for each by number would start over every time.
+template<class Visit>
+void children(TSNode node, Visit visit) {
+    auto cursor = ts_tree_cursor_new(node);
+    std::unique_ptr<TSTreeCursor, decltype(&ts_tree_cursor_delete)> held(&cursor, ts_tree_cursor_delete);
+    if (!ts_tree_cursor_goto_first_child(&cursor)) return;
+    do {
+        auto child = ts_tree_cursor_current_node(&cursor);
+        if (ts_node_is_named(child) && !visit(child)) return;
+    } while (ts_tree_cursor_goto_next_sibling(&cursor));
+}
+
 TSNode declarator(TSNode node) {
     for (int i = 0; i < 12; ++i) {
         if (type(node) == "identifier" || type(node) == "field_identifier" ||
@@ -150,6 +170,7 @@ constexpr std::array<string_view, 4> kinds{"defines", "declares", "possible_call
 
 // A fact as offsets into the file it came from, so it can be stored and read back without copying.
 // It holds nothing that depends on another file. `caller` and `owner_line` are set for calls.
+// `from M import N` in Python has one record for M and one for each N, with M as its `caller`.
 struct Record {
     int line = 0, kind = 0;
     bool flag = false; // A call through an unknown object, or an import relative to its own file.
@@ -169,26 +190,45 @@ struct Parsed {
     }
 };
 
-void extract(Parsed& out, string_view text, string_view lang, TSNode node) {
-    auto value = [&](TSNode n) -> string_view {
+struct Extractor {
+    Parsed& out;
+    string_view text, lang;
+    // The nodes around the current one, outermost first. Asking a node for its parent searches from the
+    // root, which deeply nested input would turn into quadratic work.
+    std::vector<TSNode> around;
+
+    string_view value(TSNode n) const {
         if (ts_node_is_null(n)) return {};
         auto start = ts_node_start_byte(n);
         return text.substr(start, ts_node_end_byte(n) - start);
-    };
-    auto record = [&](TSNode n, int kind, bool flag) {
+    }
+
+    TSNode parent(size_t up = 0) const {
+        return up < around.size() ? around[around.size() - 1 - up] : TSNode{};
+    }
+
+    Record& record(TSNode n, int kind, bool flag) {
         auto start = ts_node_start_byte(n);
-        out.records.push_back({static_cast<int>(ts_node_start_point(n).row) + 1, kind, flag, start,
-                               ts_node_end_byte(n) - start});
-    };
+        return out.records.emplace_back(Record{static_cast<int>(ts_node_start_point(n).row) + 1, kind, flag, start,
+                                               ts_node_end_byte(n) - start});
+    }
+
+    void symbol(TSNode name, int kind, bool dynamic);
+    void visit(TSNode node);
+    void python(TSNode node, string_view kind);
+};
+
+void Extractor::visit(TSNode node) {
     auto kind = type(node);
+    if (lang == "python") return python(node, kind);
     TSNode name{}, source{};
     int relation = 0;
     bool dynamic = false, relative = false;
     if (kind == "function_definition" || kind == "type_definition") {
         name = declarator(node);
     } else if (kind == "function_declarator") {
-        auto parent = type(ts_node_parent(node));
-        if (parent != "declaration" && parent != "field_declaration") return;
+        auto outer = type(parent());
+        if (outer != "declaration" && outer != "field_declaration") return;
         name = declarator(node);
         relation = 1;
     } else if (kind == "class_specifier" || kind == "struct_specifier" || kind == "enum_specifier") {
@@ -234,37 +274,85 @@ void extract(Parsed& out, string_view text, string_view lang, TSNode node) {
               literal.find('\\') == string_view::npos && literal.find("#{") == string_view::npos))
             out.records.back().size = 0;
     } else if (!ts_node_is_null(name)) {
-        auto symbol = value(name);
-        if (symbol.empty() || !std::ranges::all_of(symbol, identifier)) {
-            out.gap("unsupported_symbol");
-            return;
+        symbol(name, relation, dynamic);
+    }
+}
+
+// Records a definition or a call, and for a call the function around it.
+void Extractor::symbol(TSNode name, int kind, bool dynamic) {
+    auto spelling = value(name);
+    if (spelling.empty() || !std::ranges::all_of(spelling, identifier)) {
+        out.gap("unsupported_symbol");
+        return;
+    }
+    auto& call = record(name, kind, dynamic);
+    if (kinds[kind] != "possible_call") return;
+    // Use syntax ancestry, not the preceding definition (which may be a sibling).
+    for (size_t up = 0; up < 64 && up < around.size(); ++up) {
+        auto node = parent(up);
+        auto t = type(node);
+        if (t == "lambda_expression" || t == "lambda") return;
+        TSNode owner{};
+        if (t == "function_definition") owner = lang == "python" ? field(node, "name") : declarator(node);
+        else if (t == "method" || t == "singleton_method" || t == "method_definition" ||
+                 t == "function_declaration" || t == "generator_function_declaration")
+            owner = field(node, "name");
+        else if (t == "arrow_function" || t == "function_expression" || t == "generator_function") {
+            auto variable = parent(up + 1);
+            if (type(variable) != "variable_declarator") return;
+            owner = field(variable, "name");
+        } else continue;
+        auto id = value(owner);
+        if (!id.empty() && id.size() <= 192 && std::ranges::all_of(id, identifier)) {
+            call.owner_line = static_cast<int>(ts_node_start_point(owner).row) + 1;
+            call.caller = ts_node_start_byte(owner);
+            call.caller_size = static_cast<uint32_t>(id.size());
         }
-        record(name, relation, dynamic);
-        if (relation != 2) return;
-        // Use syntax ancestry, not the preceding definition (which may be a sibling).
-        auto parent = ts_node_parent(node);
-        for (int depth = 0; depth < 64 && !ts_node_is_null(parent); ++depth, parent = ts_node_parent(parent)) {
-            auto t = type(parent);
-            if (t == "lambda_expression" || t == "lambda") return;
-            TSNode owner{};
-            if (t == "function_definition") owner = declarator(parent);
-            else if (t == "method" || t == "singleton_method" || t == "method_definition" ||
-                     t == "function_declaration" || t == "generator_function_declaration")
-                owner = field(parent, "name");
-            else if (t == "arrow_function" || t == "function_expression" || t == "generator_function") {
-                auto variable = ts_node_parent(parent);
-                if (type(variable) != "variable_declarator") return;
-                owner = field(variable, "name");
-            } else continue;
-            auto id = value(owner);
-            if (!id.empty() && id.size() <= 192 && std::ranges::all_of(id, identifier)) {
-                auto& call = out.records.back();
-                call.owner_line = static_cast<int>(ts_node_start_point(owner).row) + 1;
-                call.caller = ts_node_start_byte(owner);
-                call.caller_size = static_cast<uint32_t>(id.size());
-            }
-            return;
-        }
+        return;
+    }
+}
+
+void Extractor::python(TSNode node, string_view kind) {
+    auto module_of = [&](TSNode n) { return type(n) == "aliased_import" ? field(n, "name") : n; };
+    if (kind == "function_definition") {
+        // An overload is a signature. The function it describes is defined after it.
+        bool overload = false;
+        if (type(parent()) == "decorated_definition")
+            children(parent(), [&](TSNode decorator) {
+                if (type(decorator) == "decorator") {
+                    auto name = value(ts_node_named_child(decorator, 0));
+                    overload = name == "overload" || name.ends_with(".overload");
+                }
+                return !overload;
+            });
+        symbol(field(node, "name"), overload ? 1 : 0, false);
+    } else if (kind == "class_definition") {
+        symbol(field(node, "name"), 0, false);
+    } else if (kind == "assignment") {
+        auto left = field(node, "left");
+        if (type(left) == "identifier" && type(parent(1)) == "module") symbol(left, 0, false);
+    } else if (kind == "call") {
+        auto callee = field(node, "function");
+        if (type(callee) == "identifier") symbol(callee, 2, false);
+        else if (type(callee) == "attribute") symbol(field(callee, "attribute"), 2, true);
+    } else if (kind == "import_statement") {
+        children(node, [&](TSNode child) {
+            auto name = module_of(child);
+            if (type(name) == "dotted_name") record(name, 3, false);
+            return out.records.size() < fact_limit;
+        });
+    } else if (kind == "import_from_statement") {
+        auto module = field(node, "module_name");
+        if (ts_node_is_null(module)) return;
+        record(module, 3, false);
+        children(node, [&](TSNode child) {
+            auto name = module_of(child);
+            if (type(name) != "dotted_name" || ts_node_eq(child, module)) return true;
+            auto& item = record(name, 3, false);
+            item.caller = ts_node_start_byte(module);
+            item.caller_size = ts_node_end_byte(module) - item.caller;
+            return out.records.size() < fact_limit;
+        });
     }
 }
 
@@ -383,7 +471,8 @@ TSTree* parse_tree(const string& text, const TSLanguage* language, const char*& 
 Parsed parse(const string& text, string_view lang) {
     Parsed out;
     auto* language = lang == "c" ? tree_sitter_c() : lang == "cpp" ? tree_sitter_cpp() :
-                     lang == "ruby" ? tree_sitter_ruby() : tree_sitter_javascript();
+                     lang == "ruby" ? tree_sitter_ruby() :
+                     lang == "python" ? tree_sitter_python() : tree_sitter_javascript();
     const char* gap = nullptr;
     std::unique_ptr<TSTree, decltype(&ts_tree_delete)> tree(parse_tree(text, language, gap), ts_tree_delete);
     if (!tree) {
@@ -396,21 +485,58 @@ Parsed parse(const string& text, string_view lang) {
         return out;
     }
     auto cursor = ts_tree_cursor_new(root);
-    do {
+    std::unique_ptr<TSTreeCursor, decltype(&ts_tree_cursor_delete)> held(&cursor, ts_tree_cursor_delete);
+    Extractor extractor{out, text, lang, {}};
+    while (out.records.size() < fact_limit) {
         auto node = ts_tree_cursor_current_node(&cursor);
-        if (ts_node_is_named(node)) extract(out, text, lang, node);
-        if (ts_tree_cursor_goto_first_child(&cursor)) continue;
+        if (ts_node_is_named(node)) extractor.visit(node);
+        if (ts_tree_cursor_goto_first_child(&cursor)) {
+            extractor.around.push_back(node);
+            continue;
+        }
         while (!ts_tree_cursor_goto_next_sibling(&cursor)) {
             if (!ts_tree_cursor_goto_parent(&cursor)) {
-                ts_tree_cursor_delete(&cursor);
                 out.complete = true;
                 return out;
             }
+            extractor.around.pop_back();
         }
-    } while (out.records.size() < fact_limit);
-    ts_tree_cursor_delete(&cursor);
+    }
     out.gap("extraction_limit");
     return out;
+}
+
+// Where a Python import leads, by the file layout alone: no sys.path, installed package or import hook.
+const Span* python_module(const Graph& graph, string_view from, string_view module, string_view name) {
+    const auto dots = std::min(module.find_first_not_of('.'), module.size());
+    string rest(module.substr(dots));
+    if (!std::ranges::all_of(rest, [](char c) { return identifier(c) || c == '.'; })) return nullptr;
+    std::ranges::replace(rest, '.', '/');
+    if (!name.empty()) (rest += rest.empty() ? "" : "/") += name;
+    auto above = [](string_view inner) {
+        auto slash = inner.rfind('/');
+        return inner.substr(0, slash == string_view::npos ? 0 : slash);
+    };
+    auto look = [&](string_view base) -> const Span* {
+        string path(base);
+        if (!path.empty() && !rest.empty()) path += '/';
+        path += rest;
+        if (!rest.empty())
+            if (auto* line = graph.line(path + ".py")) return line;
+        return graph.line(path.empty() ? "__init__.py" : path + "/__init__.py");
+    };
+    auto dir = above(from);
+    if (dots) {
+        for (size_t up = 1; up < dots; ++up) {
+            if (dir.empty()) return nullptr;
+            dir = above(dir);
+        }
+        return look(dir);
+    }
+    // An absolute import starts where the importer's own package starts, not inside that package.
+    while (!dir.empty() && graph.files.contains(string(dir) + "/__init__.py")) dir = above(dir);
+    for (auto base : {dir, string_view{}, string_view("src")}) if (auto* line = look(base)) return line;
+    return nullptr;
 }
 
 // Adds what one file says, resolving its imports against the files that exist now.
@@ -425,9 +551,17 @@ bool apply(Graph& graph, string_view path, string_view text, string_view lang, c
             const auto start = static_cast<size_t>(source->text.data() - text.data());
             if (r.begin < start || r.begin > start + source->text.size()) throw Error("storage_corrupt");
         }
-        if (kinds[r.kind] == "imports") {
+        if (kinds[r.kind] == "imports" && lang == "python") {
+            auto module = text.substr(r.caller, r.caller_size);
+            auto* target = module.empty() ? python_module(graph, path, value, {})
+                                          : python_module(graph, path, module, value);
+            // An imported name is usually something inside the module, which has its own record.
+            if ((!target && !module.empty()) || (target && target->path == path)) continue;
+            graph.add(source, "imports", {}, "syntactic", target, target ? "module_candidate" : "unresolved");
+        } else if (kinds[r.kind] == "imports") {
             const Span* target = nullptr;
             string_view status = "unresolved";
+            if (value.size() == 1) throw Error("storage_corrupt"); // A literal has two quotes.
             if (!value.empty()) {
                 auto ref = value.substr(1, value.size() - 2);
                 if (r.flag || (lang == "javascript" && (ref.starts_with("./") || ref.starts_with("../")))) {
@@ -488,7 +622,7 @@ Parsed unpack(string_view stored, size_t text_size) {
         const auto* n = &numbers[i];
         auto inside = [&](uint32_t begin, uint32_t size) { return begin <= text_size && size <= text_size - begin; };
         if (n[0] > INT_MAX || n[1] >= kinds.size() || n[2] > 1 || n[5] > INT_MAX ||
-            !inside(n[3], n[4]) || !inside(n[6], n[7]) || (n[1] == 3 && n[4] == 1)) throw Error("storage_corrupt");
+            !inside(n[3], n[4]) || !inside(n[6], n[7])) throw Error("storage_corrupt");
         out.records.push_back({static_cast<int>(n[0]), static_cast<int>(n[1]), n[2] == 1, n[3], n[4],
                                static_cast<int>(n[5]), n[6], n[7]});
     }
@@ -715,19 +849,21 @@ json::object collect(Graph& graph, const Inventory& inv, const Index& index, Dat
 }
 
 void link_calls(Graph& graph, const Bindings& bindings, const Index& index, const Inventory& inv) {
-    struct Definitions { const Span* first; size_t count; string_view lang; };
-    std::unordered_map<string_view, Definitions> definitions;
-    string_view path, lang;
-    auto language = [&](const Span* s) {
-        if (s->path.data() != path.data()) {
-            path = s->path;
-            lang = format(path);
-        }
-        return lang;
+    // A call can only mean a definition in its own language family, so others do not make it ambiguous.
+    struct Definitions { const Span* first; size_t count = 0; };
+    std::map<string_view, std::unordered_map<string_view, Definitions>> languages;
+    std::unordered_map<string_view, Definitions>* definitions = nullptr;
+    string_view path;
+    auto enter = [&](const Span* s) {
+        if (s->path.data() == path.data()) return;
+        path = s->path;
+        definitions = &languages[family(path)];
     };
     for (const auto& f : graph.facts)
-        if (f.kind == "defines")
-            ++definitions.try_emplace(f.symbol, Definitions{f.source, 0, language(f.source)}).first->second.count;
+        if (f.kind == "defines") {
+            enter(f.source);
+            ++definitions->try_emplace(f.symbol, Definitions{f.source}).first->second.count;
+        }
 
     using Key = std::pair<const Span*, string_view>;
     std::map<Key, const Span*> resolved;
@@ -768,11 +904,10 @@ void link_calls(Graph& graph, const Bindings& bindings, const Index& index, cons
             continue;
         }
         if (!f.status.empty()) continue;
-        auto it = definitions.find(f.symbol);
-        if (it == definitions.end()) f.status = "unresolved";
+        enter(f.source);
+        auto it = definitions->find(f.symbol);
+        if (it == definitions->end()) f.status = "unresolved";
         else if (it->second.count != 1) f.status = "ambiguous";
-        else if ((language(f.source) == "javascript") != (it->second.lang == "javascript") ||
-                 it->second.lang == "ruby") f.status = "unresolved";
         else {
             f.target = it->second.first;
             f.status = "name_only";
@@ -843,6 +978,16 @@ string trace(Report& report, const string& start, const string& end) {
     for (const auto& f : graph.facts) {
         if (f.kind == "defines") definitions[f.symbol].push_back(&f);
         if (f.owner) outgoing[{f.owner,f.caller}].push_back(&f);
+    }
+    // A path cannot cross languages, so a name defined in several counts only where the other one is too.
+    if (!start.empty() && !end.empty()) {
+        std::set<string_view> from, shared;
+        for (auto* f : definitions[start]) from.insert(family(f->source->path));
+        for (auto* f : definitions[end])
+            if (auto lang = family(f->source->path); from.contains(lang)) shared.insert(lang);
+        if (!shared.empty())
+            for (string_view name : {start,end})
+                std::erase_if(definitions[name], [&](auto* f) { return !shared.contains(family(f->source->path)); });
     }
     bool ambiguous = false, missing = false;
     for (string_view name : {start,end}) {
@@ -1174,11 +1319,14 @@ json::array walk_impact(Graph& graph, const std::vector<string>& changed, int ma
               {"status", "changed"}});
         Node node{fact.source, fact.symbol};
         if (visited.insert(node).second) queue.emplace_back(node, 0);
-        for (auto* other : definitions[fact.symbol]) {
-            if (other->source == fact.source) continue;
+        const auto& same = definitions[fact.symbol];
+        const auto lang = family(fact.source->path);
+        const bool several = std::ranges::count_if(same, [&](auto* f) { return family(f->source->path) == lang; }) > 1;
+        for (auto* other : same) {
+            if (other->source == fact.source || family(other->source->path) != lang) continue;
             emit({{"kind", "definition"}, {"symbol", other->symbol}, {"path", other->source->path},
                   {"line", other->source->line}, {"hop", 0}, {"basis", "syntactic"},
-                  {"status", definitions[fact.symbol].size() > 1 ? "ambiguous" : "lookalike"}});
+                  {"status", several ? "ambiguous" : "lookalike"}});
         }
     }
     while (!queue.empty()) {
@@ -1192,6 +1340,7 @@ json::array walk_impact(Graph& graph, const std::vector<string>& changed, int ma
         std::ranges::merge(callers[current.first], unresolved[current.second], std::back_inserter(matched));
         for (auto* match : matched) {
             const auto& fact = *match;
+            if (family(fact.source->path) != family(current.first->path)) continue;
             json::object item{{"kind", fact.kind}, {"basis", fact.basis}, {"path", fact.source->path},
                               {"line", fact.source->line}, {"symbol", fact.symbol},
                               {"caller", fact.caller}, {"caller_line", fact.owner->line},

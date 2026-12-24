@@ -10,7 +10,7 @@ Apply the [boundaries](../branchlore/references/boundaries.md). Inspect
 [fixture expectations](../../../tests/structure.py). For the relationship
 under study write down its path, line, symbol, basis, possible target and gap.
 
-1. Exercise definitions and calls in supported C, C++, Ruby or JavaScript.
+1. Exercise definitions and calls in supported C, C++, Ruby, JavaScript or Python.
    Include an ambiguous spelling, dynamic target, broken parse and unsupported
    template. Keep textual evidence searchable without claiming resolution.
 2. Change only a call body, then introduce a second candidate without

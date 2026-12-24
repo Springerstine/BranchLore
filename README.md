@@ -97,7 +97,7 @@ and model weights are **not** bundled. Use installed packages, passing
 | JSON, text and hashing | Boost 1.78+ with Boost.JSON and Boost.Locale headers, OpenSSL Crypto 3+ |
 | Test harness | Python 3.9+, Git; Node.js 18+ for the second MCP client |
 | Embeddings | llama.cpp, required by default unless `BRANCHLORE_LLAMA=OFF` |
-| Syntax parsing | Optional Tree-sitter 0.25+, `pkg-config` and four pinned grammar archives |
+| Syntax parsing | Optional Tree-sitter 0.25+, `pkg-config` and five pinned grammar archives |
 
 ### Optional native dependencies
 
@@ -119,8 +119,10 @@ binaries use absolute library directories in `BUILD_RPATH` only. An installed
 `repomem` uses `$ORIGIN` and `$ORIGIN/../lib` (`@loader_path` on macOS) and
 must not carry the build host's library directories. Empty or relative
 RPATH entries are rejected at configure time.
-[Grammar setup](cmake/build-local-grammars.sh) builds C, C++, Ruby and
-JavaScript parsers. Install the Tree-sitter runtime separately. If the
+[Grammar setup](cmake/build-local-grammars.sh) builds C, C++, Ruby,
+JavaScript and Python parsers from pinned revisions with checked sources, and
+copies their MIT licenses next to them. Run it again after updating a checkout
+that had four. Install the Tree-sitter runtime separately. If the
 runtime or any archive is missing, BranchLore falls back to text analysis.
 
 To enable both options, including after the minimal quick start:
@@ -426,7 +428,14 @@ extends `impact_slice` along reverse calls.
 Literal CMake and package scripts are declarations, never check results.
 Syntax facts are cached per file, keyed by its content hash, the extraction
 source and the pinned grammars. What an import, name or binding refers to, and
-manifest data, are worked out again for every query.
+manifest data, are worked out again for every query. The first structural
+query after an upgrade parses the files whose facts the older build lacked.
+
+In Python, functions, classes and module-level names are definitions, and an
+`@overload` is a declaration. A call on an object is `dynamic_unknown`. An
+import is a `module_candidate` when the file layout alone leads to a file.
+`sys.path`, installed packages and import hooks are not consulted. A call only
+matches definitions in its own language; C and C++ count as one.
 
 A file with a syntax error or over 1 MiB gives no facts, and one that takes the
 parser too much work stops with `parse_limit`. That limit counts steps and
