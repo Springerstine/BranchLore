@@ -1,4 +1,5 @@
-"""What the secret filter excludes, what it must leave alone, and that an excluded file leaves no text behind.
+"""What the secret filter excludes, what it must leave alone, that an excluded file leaves no text behind, and the
+list of excluded entries.
 
 Every credential here is made up and put together at run time, so this file has none in it.
 Set BRANCHLORE_PREVIOUS_EXE to an earlier build to run the test that shares a database with it.
@@ -190,6 +191,113 @@ class SecretFilter(unittest.TestCase):
         self.assertGreater(self.leftovers(WORDS), 0)
         self.run_cli("index")
         self.assertEqual(self.leftovers(WORDS), 0)
+
+    def listed(self):
+        out = self.run_cli("status", "--excluded")
+        self.assertTrue(out.isascii() and out.rstrip("\n").isprintable(), out)
+        packet = json.loads(out)
+        entries = packet["excluded_entries"]
+        self.assertEqual(len(entries), packet["excluded"] + packet["coverage"]["partial_paths"])
+        return {entry.pop("path"): entry for entry in entries}
+
+    def test_list_gives_every_reason(self):
+        subprocess.run(["git", "init", "-q", str(self.root)], check=True)
+        (self.root / ".gitignore").write_text("ignored.txt\n")
+        for folder in ("nested/.git", "vendor/inside", "ordinary"):
+            (self.root / folder).mkdir(parents=True)
+        for name in ("ignored.txt", "server.key", "ordinary/one.txt", "ordinary/visible.txt"):
+            (self.root / name).write_text("plain\n")
+        os.link(self.root / "ordinary/one.txt", self.root / "ordinary/two.txt")
+        (self.root / "link").symlink_to("ordinary")
+        os.mkfifo(self.root / "pipe")
+        (self.root / "nul.dat").write_bytes(b"a\0b")
+        (self.root / "latin.txt").write_bytes(b"caf\xe9\n")
+        (self.root / "big.txt").write_bytes(b"a\n" * (2 * 1024 * 1024 + 1))
+        (self.root / "long.txt").write_text("short\n\n" + "a" * 5000 + "\n")
+        deep = self.root / "/".join("d" * 200 for _ in range(11))
+        deep.mkdir(parents=True)
+        with open(os.fsencode(self.root) + b"/odd\\\xff\n.txt", "w") as file:
+            file.write("plain\n")
+        found = self.listed()
+        too_long = [path for path in found if len(path) > 2048]
+        self.assertEqual([found.pop(path) for path in too_long], [{"directory": True, "reason": "path_too_long"}])
+        folder = {"directory": True}
+        self.assertEqual(found, {
+            ".git": folder | {"reason": "hidden_name"},
+            ".gitignore": {"reason": "hidden_name"},
+            "vendor": folder | {"reason": "blocked_name"},
+            "server.key": {"reason": "blocked_name"},
+            "ignored.txt": {"reason": "gitignored"},
+            "nested": folder | {"reason": "nested_repository"},
+            "ordinary/one.txt": {"reason": "hard_link"},
+            "ordinary/two.txt": {"reason": "hard_link"},
+            "link": {"reason": "symlink"},
+            "pipe": {"reason": "special_file"},
+            "nul.dat": {"reason": "binary"},
+            "latin.txt": {"reason": "not_utf8"},
+            "big.txt": {"reason": "too_large"},
+            "long.txt": {"reason": "long_line", "line": 3},
+            "odd\\\\\\xff\n.txt": {"reason": "name_not_utf8", "path_escaped": True},
+        })
+
+    def test_list_gives_rule_and_line_but_no_value(self):
+        body = DIGITS * 2
+        samples = [
+            ("private_key", ["-----" + "BEGIN PRIVATE " + "KEY-----", body[:40], "-----" + "END PRIVATE " + "KEY-----"]),
+            ("aws_key", ["AK" + "IA" + "ABCDEFGHIJKLMNOP"]),
+            ("github_token", ["gh" + "p_" + body[:36]]),
+            ("api_key", ["s" + "k-" + body[:40]]),
+            ("jwt", ["ey" + "J" + body[:20] + "." + body[:20] + "." + body[:20]]),
+            ("url_password", ["postgres://" + "user:" + body[:12] + "@host/db"]),
+            ("assigned_secret", [f'{PASS} = "{WORDS}"']),
+            ("provider_token", ["glp" + "at-" + body[:20]]),
+        ]
+        for number, (rule, lines) in enumerate(samples):
+            (self.root / f"{rule}.txt").write_text("\ufefffirst\n" + "neighbourword\n" * number + "\n".join(lines) + "\nafter\n")
+        (self.root / "late.py").write_text(f'first\n{SECRET} := "{WORDS}"\n')
+        expected = {f"{rule}.txt": {"reason": "secret", "rule": rule, "line": number + 2}
+                    for number, (rule, _) in enumerate(samples)}
+        expected["late.py"] = {"reason": "secret", "rule": "assigned_secret", "line": 2}
+        self.assertEqual(self.listed(), expected)
+        out = self.run_cli("status", "--excluded")
+        for text in [WORDS, body[:12], "neighbourword", "user", "after", *(line for _, lines in samples for line in lines)]:
+            self.assertNotIn(text, out)
+        self.assertEqual(self.leftovers("neighbourword") + self.leftovers("provider_token.txt"), 0)
+
+    def test_list_escapes_odd_names(self):
+        names = ["bell\x07\x1b[31m.txt", "delete\x7f.txt", "c1\x9b.txt", "right\u202eleft.txt", 'quote"\\.txt',
+                 "caf\u00e9 \U0001f331.txt"]
+        for name in names:
+            (self.root / name).write_text(f'{PASS} = "{WORDS}"\n')
+        self.assertEqual(set(self.listed()), set(names))
+
+    def test_only_status_lists_excluded_entries(self):
+        (self.root / "hiddenfile.py").write_text(f'{PASS} = "{WORDS}"\n')
+        (self.root / "plain.py").write_text("plain words\n")
+        context = ("context", "--task", "plain", "--budget-bytes", "8192")
+        self.run_cli("status", "--excluded")
+        for command in (context, ("explore", *context[1:]), ("index",), ("status",),
+                        ("context", "--task", "plain", "--compact", "--grouped")):
+            out = self.run_cli(*command)
+            self.assertNotIn("hiddenfile", out)
+            self.assertNotIn("excluded_entries", out)
+        for command in (context, ("explore", *context[1:]), ("index",), ("expand", "--handle", "x"), ("mcp",), ("inspect",)):
+            result = subprocess.run([EXE, *command, "--root", str(self.root), "--state-dir", str(self.state), "--excluded"],
+                                    stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=30)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn('"invalid_arguments"', result.stderr)
+        calls = [{"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
+                     "protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "t", "version": "1"}}},
+                 {"jsonrpc": "2.0", "method": "notifications/initialized"},
+                 {"jsonrpc": "2.0", "id": 2, "method": "tools/list"},
+                 {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {
+                     "name": "context", "arguments": {"task": "plain", "budget": {"bytes": 8192}}}}]
+        result = subprocess.run([EXE, "mcp", "--root", str(self.root), "--state-dir", str(self.state)], text=True,
+                                input="".join(json.dumps(call) + "\n" for call in calls), capture_output=True, timeout=30)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("plain words", result.stdout)
+        self.assertNotIn("hiddenfile", result.stdout)
+        self.assertNotIn("excluded_entries", result.stdout)
 
 
 if __name__ == "__main__":

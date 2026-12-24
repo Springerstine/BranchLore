@@ -704,21 +704,36 @@ void walk(Descriptor& owner, const string& base, Walk& w, Inventory& inv) {
         struct stat st{};
         if (fstatat(directory, name.c_str(), &st, AT_SYMLINK_NOFOLLOW)) throw Error("snapshot_changed");
         bool dir = S_ISDIR(st.st_mode);
-        if (blocked(lower(name)) || (!dir && !S_ISREG(st.st_mode)) || w.git.ignored(path)) {
+        auto exclude = [&](string_view reason, string_view rule = {}, size_t line = 0) {
             inv.unavailable.push_back(path);
             ++inv.excluded;
+            inv.exclusions.push_back({path, reason, rule, line, dir});
+        };
+        auto skip = [&](string_view reason) {
+            ++inv.partial;
+            inv.exclusions.push_back({path, reason, {}, 0, dir});
+        };
+        if (blocked(lower(name))) {
+            exclude(name.starts_with('.') ? "hidden_name" : "blocked_name");
+            continue;
+        }
+        if (!dir && !S_ISREG(st.st_mode)) {
+            exclude(S_ISLNK(st.st_mode) ? "symlink" : "special_file");
+            continue;
+        }
+        if (w.git.ignored(path)) {
+            exclude("gitignored");
             continue;
         }
         if (!utf8(name) || path.size() > 2048) {
-            ++inv.partial;
+            skip(utf8(name) ? "path_too_long" : "name_not_utf8");
             continue;
         }
         if (dir) {
             Descriptor child(openat(directory, name.c_str(), O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC | O_RDONLY));
             if (child.fd < 0) throw Error("blocked_path");
             if (fstatat(child.fd, ".git", &st, AT_SYMLINK_NOFOLLOW) == 0) {
-                inv.unavailable.push_back(path);
-                ++inv.excluded;
+                exclude("nested_repository");
             } else {
                 if (errno != ENOENT) throw Error("blocked_path");
                 walk(child, path + "/", w, inv);
@@ -727,12 +742,11 @@ void walk(Descriptor& owner, const string& base, Walk& w, Inventory& inv) {
         }
         constexpr size_t limit = 4 * 1024 * 1024;
         if (st.st_nlink != 1) {
-            inv.unavailable.push_back(path);
-            ++inv.excluded;
+            exclude("hard_link");
             continue;
         }
         if (st.st_size < 0 || static_cast<size_t>(st.st_size) > limit) {
-            ++inv.partial;
+            skip("too_large");
             continue;
         }
         auto text = read_entry(directory, name, limit);
@@ -751,10 +765,18 @@ void walk(Descriptor& owner, const string& base, Walk& w, Inventory& inv) {
             passed = known != w.passed->end() && known->second == sha256;
         }
         ++(passed ? w.skipped : w.checked);
-        if (!passed && (text->find('\0') != string::npos || !utf8(*text) || find_secret(without_bom(*text), path).at != none)) {
-            inv.unavailable.push_back(path);
-            ++inv.excluded;
-            continue;
+        if (!passed) {
+            const bool binary = text->find('\0') != string::npos;
+            if (binary || !utf8(*text)) {
+                exclude(binary ? "binary" : "not_utf8");
+                continue;
+            }
+            const auto body = without_bom(*text);
+            if (const auto match = find_secret(body, path); match.at != none) {
+                const auto lines = std::count(body.begin(), body.begin() + static_cast<std::ptrdiff_t>(match.at), '\n');
+                exclude("secret", match.rule, static_cast<size_t>(lines) + 1);
+                continue;
+            }
         }
         if (w.expected) {
             if (!w.expected->files.contains(path)) throw Error("snapshot_changed");
@@ -870,10 +892,12 @@ std::optional<string> read_local(const fs::path& root, const fs::path& relative,
 namespace {
 void note_partial_lines(Inventory& inv) {
     for (const auto& [path, text] : inv.files) {
-        for (size_t start = 0; start < text.size();) {
+        size_t number = 1;
+        for (size_t start = 0; start < text.size(); ++number) {
             auto end = text.find('\n', start);
             if ((end == string::npos ? text.size() : end) - start > max_line) {
                 ++inv.partial;
+                inv.exclusions.push_back({path, "long_line", {}, number});
                 break;
             }
             if (end == string::npos) break;

@@ -54,6 +54,33 @@ size_t json_size(const json::value& value) {
 }
 
 namespace {
+json::array excluded_entries(const Inventory& inv) {
+    auto entries = inv.exclusions;
+    std::ranges::sort(entries, {}, &Exclusion::path);
+    json::array list;
+    for (const auto& entry : entries) {
+        json::object item;
+        if (utf8(entry.path)) item["path"] = entry.path;
+        else {
+            // JSON cannot hold these bytes, so they are written as \xNN and a backslash as \\.
+            string path;
+            for (unsigned char c : entry.path) {
+                constexpr char hex[] = "0123456789abcdef";
+                if (c >= 0x80) path += {'\\', 'x', hex[c >> 4], hex[c & 15]};
+                else path += c == '\\' ? string("\\\\") : string(1, static_cast<char>(c));
+            }
+            item["path"] = path;
+            item["path_escaped"] = true;
+        }
+        if (entry.directory) item["directory"] = true;
+        item["reason"] = entry.reason;
+        if (!entry.rule.empty()) item["rule"] = entry.rule;
+        if (entry.line) item["line"] = entry.line;
+        list.emplace_back(std::move(item));
+    }
+    return list;
+}
+
 Request validate(string_view op, const json::object& args, const Project& project) {
     Request r;
     if (op == "index" || op == "status" || op == "rebuild") {
@@ -368,6 +395,7 @@ json::object answer(Database& db, const Project& project, const Request& req, co
             }
         }
         packet["withheld_decisions"] = withheld;
+        if (project.list_excluded) packet["excluded_entries"] = excluded_entries(inv);
         return packet;
     }
     json::array errors;

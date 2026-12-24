@@ -157,6 +157,7 @@ build/repomem context --root "$repo" --task 'Where are retries configured?' \
 | Command | Purpose |
 |---|---|
 | `index`, `status` | Refresh local state and inspect source mode, coverage, generation and capabilities |
+| `status --excluded` | Also list every excluded or partly indexed entry with the reason |
 | `context`, `expand` | Find evidence and reread selected lines by handle |
 | `explore`, `report` | Guided next steps, or a local HTML graph, architecture, change, or review report |
 | `mcp` | Run the stdio server for one project |
@@ -437,6 +438,32 @@ and a warning in `unknowns`. Each skipped directory counts once; names and
 contents are not returned. `index` and `status` always report the top-level
 `excluded` count. A search miss does not establish absence in excluded or
 partially indexed files.
+
+`repomem status --root "$repo" --excluded` adds `excluded_entries`, one entry for
+each path that `excluded` and `partial_paths` count:
+
+```json
+{"path":"src/client.py","reason":"secret","rule":"assigned_secret","line":12}
+```
+
+| `reason` | Meaning |
+|---|---|
+| `secret` | A secret rule matched. `rule` is `private_key`, `aws_key`, `github_token`, `api_key`, `jwt`, `url_password`, `assigned_secret` or `provider_token`, and `line` is where the match starts |
+| `hidden_name`, `blocked_name` | The name starts with a dot, or is on the built-in list, such as `build`, `vendor` or `*.pem` |
+| `gitignored` | Git ignores it |
+| `symlink`, `hard_link`, `special_file`, `nested_repository` | Links, devices, sockets and pipes, and folders with their own `.git` |
+| `binary`, `not_utf8` | The content has a NUL byte or is not UTF-8 |
+| `too_large`, `path_too_long`, `name_not_utf8` | Over 4 MiB, over 2,048 bytes, or a name that is not UTF-8 |
+| `long_line` | The file is indexed except for lines over 4,096 bytes. `line` is the first of them |
+
+It never shows the matched value or any text from the file. Only the first match
+found in a file is given, so there may be more. A folder is listed once, with
+`"directory":true`, and its contents are not. The list itself is never cut. It is
+computed during the command and not stored, and no `context`, `expand` or MCP
+result contains it, so agents are not pointed at files that may hold credentials.
+Characters outside printable ASCII are written as `\uXXXX`. A name that is not
+UTF-8 is written with `\xNN` for each such byte and `\\` for a backslash, and has
+`"path_escaped":true`.
 
 ## Structure and history
 

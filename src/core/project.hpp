@@ -26,6 +26,8 @@ struct Project {
     int impact_hops = 1;
     string retrieval = "hybrid";
     bool compact = false, grouped = false;
+    // Only the status command sets this: agents must not be pointed at files that may hold credentials.
+    bool list_excluded = false;
 };
 
 // SHA-256 by path of content that passed the secret and content checks under the current rules.
@@ -37,6 +39,14 @@ struct PassedChecks {
     bool current = false;
 };
 
+// An entry that is not in the index, or not all of it, and why.
+struct Exclusion {
+    string path;
+    string_view reason, rule;   // A rule is only given for a secret.
+    size_t line = 0;            // Where the secret or the first skipped line starts, or 0.
+    bool directory = false;
+};
+
 struct Inventory {
     string snapshot;
     string lineage, git_identity;
@@ -44,6 +54,8 @@ struct Inventory {
     size_t excluded = 0, partial = 0, partial_entries = 0;
     std::map<string, string> files;
     std::vector<string> unavailable;
+    // One for each entry that `excluded` and `partial` count.
+    std::vector<Exclusion> exclusions;
     // SHA-256 of every eligible file, from the same bytes as `files`.
     std::map<string, string> hashes;
 };
