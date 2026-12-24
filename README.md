@@ -424,8 +424,9 @@ narrows `repo_map` to files that match the task. `--impact-hops N` (1–6)
 extends `impact_slice` along reverse calls.
 
 Literal CMake and package scripts are declarations, never check results.
-Syntax facts are cached per file. Imports, incomplete parses, manifest data,
-name lookups and bindings are reconsidered conservatively. A unique spelling
+Syntax facts are cached per file, keyed by its content hash, the extraction
+source and the pinned grammars. What an import, name or binding refers to, and
+manifest data, are worked out again for every query. A unique spelling
 is not resolution. Mixed templates and unsupported languages stay searchable.
 The external Codebase-Memory comparator was unavailable. No plugin or LSP
 is started and there is no direct SCIP binary reader.

@@ -55,16 +55,37 @@ constexpr int compact_budget = 4096;
 constexpr int max_around = 4;
 
 struct Span {
-    string path, text, handle;
-    int line;
+    // Views of the inventory, or of Index::storage for a row read back from the database.
+    string_view path, text;
+    string handle;
+    int line = 0;
     std::vector<float> vector;
+    // The inventory text that `text` views, or null when the row still has to be compared with it.
+    const string* source = nullptr;
 };
+
+// Visits every line that is indexed, as (number, text): not blank, and at most max_line bytes.
+template<class Visit>
+void each_line(string_view text, Visit visit) {
+    for (int number = 1; !text.empty(); ++number) {
+        auto end = text.find('\n');
+        auto line = text.substr(0, end);
+        if (line.ends_with('\r')) line.remove_suffix(1);
+        if (line.size() <= max_line && line.find_first_not_of(" \t") != string_view::npos) visit(number, line);
+        if (end == string_view::npos) break;
+        text.remove_prefix(end + 1);
+    }
+}
 
 Project bind(fs::path root, fs::path state, fs::path model);
 bool utf8(string_view text);
 string digest(string_view data);
 string digest_file(const fs::path& path);
 string lower(string text);
+// The size of a value once json::serialize has written it.
+size_t json_size(string_view text);
+size_t json_size(const json::value& value);
+size_t json_size(const json::object& value);
 // Identifies the source that decides which content is eligible.
 string content_rules();
 // `passed` is read only during the call, and ignored if it is null, not current or for another root.
@@ -94,10 +115,14 @@ struct Index {
     std::vector<string> lexical;
     // Loading literal links must not invalidate pointers to already ranked spans.
     std::deque<Span> spans;
+    std::deque<string> storage;
 };
 
+// Where refresh() takes the spans from. Vectors and handles exist only in the database.
+enum class Spans { none, source, stored };
+
 class Database;
-Index refresh(Database&, const Inventory&, Embeddings&, const string& match, const string& prefix, bool defer_spans);
+Index refresh(Database&, const Inventory&, Embeddings&, const string& match, const string& prefix, Spans load);
 json::object run(const Project&, string_view op, const json::object& args);
 void serve(const Project&);
 }

@@ -803,6 +803,14 @@ class Slice(unittest.TestCase):
         with sqlite3.connect(next(self.state.glob("*/index.sqlite"))) as db:
             db.execute("UPDATE spans SET body='stale fabricated text' WHERE handle=?", (handle,))
         self.query("stale", "--compact", "--around", "2", error="storage_corrupt")
+        for damage in ("UPDATE spans SET body='stale fabricated text' WHERE handle=?",
+                       "UPDATE spans SET handle='short' WHERE handle=?", "DELETE FROM spans WHERE handle=?"):
+            with self.subTest(damage=damage):
+                shutil.rmtree(self.state)
+                handle = self.check_span(self.query("stale"), CASES["registry"]["exact"])
+                with sqlite3.connect(next(self.state.glob("*/index.sqlite"))) as db:
+                    db.execute(damage, (handle,))
+                self.query("stale", error="storage_corrupt")
 
     def test_newer_schema(self):
         self.cli("index")

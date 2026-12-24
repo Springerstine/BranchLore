@@ -7,6 +7,7 @@ add_executable(repomem
   src/cli/main.cpp
   src/mcp/server.cpp
   src/core/context.cpp
+  src/core/select.cpp
   src/core/refresh.cpp
   src/memory/facts.cpp
   src/memory/decisions.cpp

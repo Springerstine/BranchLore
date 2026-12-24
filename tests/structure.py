@@ -1,5 +1,6 @@
 import json
 from pathlib import Path
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -154,6 +155,55 @@ class Structure(unittest.TestCase):
             self.assertTrue(any(r.get("target") == "button.rb" for r in data["relationships"]))
         history = self.query("activate", "button.rb", view="symbol_history")
         self.assertEqual(history["evidence"][0]["path"], "button.rb")
+
+    def sql(self, statement, *args, state="state"):
+        db = sqlite3.connect(next((self.base / state).glob("*/index.sqlite")))
+        try:
+            with db:
+                return db.execute(statement, args).fetchall()
+        finally:
+            db.close()
+
+    def test_stored_parses(self):
+        self.write("main.js", "import {chord} from './tone.js';\nfunction play() { chord(); }\n")
+        self.write("bad.js", "function ring( {\n")
+        first = self.query("play", "main.js")
+        if "grammar_unavailable" in first["structure"]["gaps"]:
+            self.assertEqual(self.sql("SELECT count(*) FROM syntax_outputs"), [(0,)])
+            return
+        stored = self.sql("SELECT path,key,facts FROM syntax_outputs ORDER BY path")
+        self.assertEqual([row[0] for row in stored], ["bad.js", "main.js"])
+        self.assertEqual(self.query("play", "main.js"), first)
+        self.assertEqual(self.sql("SELECT path,key,facts FROM syntax_outputs ORDER BY path"), stored)
+
+        # The importer is unchanged, but what it imports now exists.
+        self.write("tone.js", "export function chord() {}\n")
+        linked = self.query("play", "main.js")["structure"]
+        self.assertEqual(linked, self.query("play", "main.js", state="clean")["structure"])
+        self.assertIn(("imports", "tone.js"), {(r["kind"], r.get("target")) for r in linked["relationships"]})
+        (self.root / "tone.js").unlink()
+        self.assertEqual(self.query("play", "main.js")["structure"], first["structure"])
+
+        # A row under any other key is parsed again, whatever it holds.
+        key, facts = stored[1][1:]
+        for other in ("", "x" + key, key[:-1], key.replace("syntax-v3", "syntax-v2")):
+            self.sql("UPDATE syntax_outputs SET key=?,facts='1 0' WHERE path='main.js'", other)
+            self.assertEqual(self.query("play", "main.js")["structure"], first["structure"])
+            self.assertEqual(self.sql("SELECT key,facts FROM syntax_outputs WHERE path='main.js'"), [(key, facts)])
+
+        numbers = facts.split()
+        broken = ["", "1", "2 0", "1 1", "1 0 7", "x", "1  0", facts + " 1", facts + " gap", "-1 0"]
+        for at, value in ((2, 2), (3, 9), (4, 2), (5, 10**6), (6, 10**6), (2, 2**32)):
+            broken.append(" ".join([*numbers[:at], str(value), *numbers[at + 1:]]))
+        for damage in broken:
+            with self.subTest(damage=damage):
+                self.sql("UPDATE syntax_outputs SET facts=? WHERE path='main.js'", damage)
+                result = subprocess.run([EXE, "context", "--root", self.root, "--state-dir", self.base / "state",
+                                         "--retrieval", "graph", "--task", "play", "--budget-bytes", "8192"],
+                                        capture_output=True, timeout=15)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertFalse(result.stdout)
+                self.assertIn(b"storage_corrupt", result.stderr)
 
     def test_graph_and_graph_spans_are_deterministic(self):
         self.write("route.js", "function dispatch() {\n  return sendParcel();\n}\n")

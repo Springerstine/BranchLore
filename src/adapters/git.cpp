@@ -204,7 +204,8 @@ json::object git_history(const fs::path& root, const Inventory& inv, const std::
     std::set<string> paths;
     for (auto* s : selected) {
         if (paths.size() == 8) break;
-        if (inv.files.contains(s->path)) paths.insert(s->path);
+        string path(s->path);
+        if (inv.files.contains(path)) paths.insert(std::move(path));
     }
     std::map<string,string> last;
     string previous;
