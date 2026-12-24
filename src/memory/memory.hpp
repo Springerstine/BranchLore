@@ -14,7 +14,7 @@ void lessons(Database&, const Inventory&, const Project&, const string& task,
 json::object change_report(Database&, const Inventory&, const Project&, const Index&);
 json::array snapshot_changes(Database&, const Inventory&);
 json::object explore_plan(const string& task);
-json::object explore_plan(const string& task, const json::object& packet);
+json::object explore_plan(const string& task, const json::array& evidence, json::object explanation);
 string render_report(const json::object& packet, const string& kind);
 struct Staleness {
     bool lineage_changed = false;

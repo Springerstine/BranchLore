@@ -413,6 +413,75 @@ class Memory(unittest.TestCase):
             db.execute("UPDATE receipts SET expires=0")
         self.assertIn("evidence", self.context(*options, "--prior-receipt", before["receipt"]))
 
+    def delta_at(self, budget, *flags, server=False):
+        """The size and type of the answer after every row changed, newline included."""
+        def write(value):
+            for i in range(24):
+                (self.root / f"part_{i}.cpp").write_text(f"int marker_{i} = {value};\n")
+
+        shutil.rmtree(self.root)
+        self.root.mkdir()
+        shutil.rmtree(self.state, ignore_errors=True)
+        write(1)
+        if server:
+            return self.served_delta(budget, write)
+        query = self.cmd("context", "--task", "marker", "--budget-bytes", str(budget), "--delta", "on", *flags)
+        receipt = json.loads(subprocess.run(query, capture_output=True, check=True, timeout=15).stdout)["receipt"]
+        write(2)
+        output = subprocess.run([*query, "--prior-receipt", receipt], capture_output=True, check=True,
+                                timeout=15).stdout
+        return len(output), json.loads(output).get("type", "full")
+
+    def served_delta(self, budget, write):
+        with subprocess.Popen(self.cmd("mcp", "--delta", "on"), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                              text=True) as server:
+            def send(method, params, number=None):
+                message = {"jsonrpc": "2.0", "method": method, "params": params}
+                if number:
+                    message["id"] = number
+                server.stdin.write(json.dumps(message) + "\n")
+                server.stdin.flush()
+                return json.loads(server.stdout.readline())["result"] if number else None
+
+            def context(number, **extra):
+                arguments = {"task": "marker", "budget": {"bytes": budget}, **extra}
+                return send("tools/call", {"name": "context", "arguments": arguments}, number)["content"][0]["text"]
+
+            send("initialize", {"protocolVersion": "2025-11-25", "capabilities": {},
+                                "clientInfo": {"name": "test", "version": "1"}}, 1)
+            send("notifications/initialized", {})
+            receipt = json.loads(context(2))["receipt"]
+            write(2)
+            text = context(3, prior_receipt=receipt)
+            server.stdin.close()
+            server.wait(timeout=15)
+        return len(text.encode()) + 1, json.loads(text).get("type", "full")
+
+    def test_delta_budget_boundary(self):
+        cases = {
+            "plain": [], "contrast": ["--contrast", "on"], "memory": ["--memory", "off"],
+            "traces": ["--traces", "on"], "graph": ["--graph", "on"], "task_map": ["--task-map", "on"],
+            "hops": ["--impact-hops", "3"], "changes": ["--changes", "on"], "architecture": ["--architecture", "on"],
+            "bm25": ["--retrieval", "bm25"], "impact": ["--view", "impact_slice"], "repo_map": ["--view", "repo_map"],
+            "history": ["--view", "symbol_history"], "phase": ["--phase", "edit"], "anchor": ["--anchor", "part_3.cpp"],
+            "proposed": ["--proposed-changes", '{"from":"part_3.cpp","to":"moved.cpp"}'], "mcp": None,
+        }
+        for name, flags in cases.items():
+            with self.subTest(name):
+                server = flags is None
+                flags = flags or []
+                whole, kind = self.delta_at(9999, *flags, server=server)
+                self.assertEqual(kind, "delta")
+                length = whole - 1  # without the newline
+                self.assertGreater(length, 1000)
+                # The full packet is shorter here, so it is the answer when the delta does not fit.
+                for budget, expected in ((length - 1, "full"), (length, "full"), (length + 1, "delta")):
+                    size, kind = self.delta_at(budget, *flags, server=server)
+                    self.assertLessEqual(size, budget)
+                    self.assertEqual(kind, expected, budget)
+                    if kind == "delta":
+                        self.assertEqual(size, budget)
+
     def test_delta_supersession(self):
         revision = self.approve()
         before = self.context("--delta", "on")

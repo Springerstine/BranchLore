@@ -193,5 +193,156 @@ class Roadmap(unittest.TestCase):
         self.assertEqual(self.call("inspect", "--id", pending["id"])["status"], "pending")
 
 
+class ExploreBudget(unittest.TestCase):
+    """`explore` stays within its byte budget, newline included."""
+
+    TASK = 'shared_hub "quoted" \\ caf\u00e9'
+    ATTACHMENTS = {
+        "plain": [],
+        "graph": ["--graph", "on"],
+        "task_map": ["--task-map", "on"],
+        "hops": ["--impact-hops", "3"],
+        "contrast": ["--contrast", "on"],
+        "memory": ["--memory", "off"],
+        "traces": ["--traces", "on"],
+        "changes": ["--changes", "on"],
+        "architecture": ["--architecture", "on"],
+        "delta": ["--delta", "on"],
+        "impact": ["--view", "impact_slice"],
+        "history": ["--view", "symbol_history"],
+        "repo_map": ["--view", "repo_map"],
+        "anchor": ["--anchor", "hub.cpp"],
+        "explain": ["--view", "explain"],
+        "phase": ["--phase", 'edit "quoted" \\'],
+        "proposed": ["--proposed-changes", json.dumps({"from": "hub.cpp", "to": 'moved "hub" caf\u00e9.cpp'})],
+        "all": ["--graph", "on", "--task-map", "on", "--impact-hops", "3", "--contrast", "on", "--traces", "on",
+                "--changes", "on", "--architecture", "on", "--delta", "on"],
+    }
+
+    @classmethod
+    def setUpClass(cls):
+        tmp = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(tmp.cleanup)
+        cls.root, cls.state = Path(tmp.name) / "source", Path(tmp.name) / "state"
+        cls.root.mkdir()
+        (cls.root / "hub.cpp").write_text("void shared_hub() {\n  int value = 1;\n}\n")
+        for i in range(40):
+            folder = cls.root / ("deep_folder_name_" * 8 + str(i % 7)) / ("nested_" * 12)
+            folder.mkdir(parents=True, exist_ok=True)
+            (folder / f'caller "{i}" caf\u00e9.cpp').write_text(
+                f'void caller_{i}() {{\n  shared_hub(); // "quoted" \\ \t caf\u00e9 {i}\n}}\n', encoding="utf-8")
+        for args in (["init", "-q"], ["add", "."], ["-c", "user.name=t", "-c", "user.email=t@example.invalid",
+                                                    "commit", "-qm", "first"]):
+            subprocess.run(["git", "-C", str(cls.root), *args], check=True, capture_output=True)
+        subprocess.run(cls.command("index"), check=True, capture_output=True)
+        (cls.root / "hub.cpp").write_text("void shared_hub() {\n  int value = 2;\n}\n")
+
+    @classmethod
+    def command(cls, operation, *args):
+        return [str(EXE), operation, "--root", str(cls.root), "--state-dir", str(cls.state), *args]
+
+    def explore(self, budget, *flags, task=TASK):
+        """The packet, or None when the smallest one does not fit."""
+        result = subprocess.run(self.command("explore", "--task", task, "--budget-bytes", str(budget), *flags),
+                                capture_output=True, timeout=20)
+        if result.returncode:
+            self.assertEqual(json.loads(result.stderr)["error"], "budget_too_small")
+            self.assertEqual(result.stdout, b"")
+            return None
+        self.assertLessEqual(len(result.stdout), budget, (budget, flags))
+        self.assertTrue(result.stdout.endswith(b"}\n"))
+        packet = json.loads(result.stdout)
+        if packet.get("type") != "delta":
+            self.check(packet)
+        return packet
+
+    def check(self, packet):
+        plan, evidence = packet["explore"], packet["evidence"]
+        self.assertEqual(len(plan["steps"]), 6)
+        if not evidence:
+            self.assertEqual(plan["next"]["action"], "context")
+            self.assertNotIn("citations", plan)
+            return
+        self.assertEqual((plan["next"]["path"], plan["next"]["line"]), (evidence[0]["path"], evidence[0]["start"]))
+        copies = [{"path": e["path"], "line": e["start"], "text": e["text"]} for e in evidence[:8]]
+        kept = len(plan["citations"])
+        self.assertEqual(plan["citations"], copies[:kept])
+        self.assertEqual(plan.get("citations_omitted", 0), len(copies) - kept)
+        if "explanation" in plan and plan["explanation"]["result"] != "unknown":
+            self.assertTrue(plan["explanation"]["relationships"])
+
+    def smallest(self, *flags, task=TASK):
+        low, high = 1, 65536
+        self.assertIsNotNone(self.explore(high, *flags, task=task))
+        while low < high:
+            middle = (low + high) // 2
+            if self.explore(middle, *flags, task=task) is None:
+                low = middle + 1
+            else:
+                high = middle
+        return low
+
+    def test_every_attachment_stays_within_the_budget(self):
+        for name, flags in self.ATTACHMENTS.items():
+            with self.subTest(name):
+                fits = [self.explore(budget, *flags) is not None
+                        for budget in (1024, 2048, 3000, 4096, 8192, 65536)]
+                self.assertEqual(fits, sorted(fits))
+                self.assertTrue(fits[-2])
+
+    def test_smallest_packet_is_the_boundary(self):
+        for name in ("plain", "graph", "architecture", "changes"):
+            with self.subTest(name):
+                flags = self.ATTACHMENTS[name]
+                floor = self.smallest(*flags)
+                self.assertIsNone(self.explore(floor - 1, *flags))
+                for budget in range(floor, floor + 80, 5):
+                    self.assertIsNotNone(self.explore(budget, *flags), budget)
+
+    def test_omissions_are_stated_and_repeatable(self):
+        whole = self.explore(1048576)
+        self.assertNotIn("citations_omitted", whole["explore"])
+        self.assertNotIn("relationships_omitted", whole["explore"].get("explanation", {}))
+        short = self.explore(4096)
+        self.assertEqual(short, self.explore(4096))
+        self.assertGreater(len(short["evidence"]), 1)
+        # Rows too long for the space left are skipped, but the order stays.
+        ranked = [(e["path"], e["start"]) for e in whole["evidence"]]
+        shown = [ranked.index((e["path"], e["start"])) for e in short["evidence"]]
+        self.assertEqual(shown, sorted(shown))
+        self.assertEqual(shown[0], 0)
+        self.assertGreater(short["omitted"]["spans"], 0)
+        self.assertGreater(short["explore"]["citations_omitted"], 0)
+        if "explanation" in whole["explore"]:
+            links, kept = whole["explore"]["explanation"]["relationships"], short["explore"]["explanation"]
+            shown = len(kept["relationships"])
+            self.assertEqual(kept["relationships"], links[:shown])
+            self.assertEqual(kept.get("relationships_omitted", 0), len(links) - shown)
+
+    def test_no_match_and_long_first_line(self):
+        empty = self.explore(4096, task="zzqx_absent")
+        self.assertEqual(empty["evidence"], [])
+        self.assertIn("note", empty["explore"]["next"])
+        self.smallest(task="zzqx_absent")
+        line = 'int lone_marker = 0; // ' + '"\\' * 500
+        path = self.root / "long.cpp"
+        path.write_text(line + "\n")
+        self.addCleanup(path.unlink)
+        packet = self.explore(4096, task="lone_marker")
+        self.assertEqual(packet["evidence"][0]["text"], line)
+        self.assertEqual(packet["explore"]["citations"], [])
+        self.assertEqual(packet["explore"]["citations_omitted"], 1)
+        self.assertEqual(len(self.explore(16384, task="lone_marker")["explore"]["citations"]), 1)
+
+    def test_delta_counts_the_newline(self):
+        flags = self.ATTACHMENTS["delta"]
+        receipt = self.explore(65536, *flags)["receipt"]
+        self.assertEqual(self.explore(65536, *flags, "--prior-receipt", receipt)["type"], "delta")
+        floor = self.smallest(*flags)
+        for budget in range(floor, floor + 12):
+            receipt = self.explore(budget, *flags)["receipt"]
+            self.assertIsNotNone(self.explore(budget, *flags, "--prior-receipt", receipt))
+
+
 if __name__ == "__main__":
     unittest.main()

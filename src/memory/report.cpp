@@ -30,23 +30,25 @@ json::object explore_plan(const string& task) {
     return {{"task", task}, {"steps", std::move(steps)}};
 }
 
-json::object explore_plan(const string& task, const json::object& packet) {
+json::object explore_plan(const string& task, const json::array& evidence, json::object explanation) {
     auto plan = explore_plan(task);
-    if (packet.contains("evidence") && !packet.at("evidence").as_array().empty()) {
-        const auto& first = packet.at("evidence").as_array().front().as_object();
+    if (!evidence.empty()) {
+        const auto& first = evidence.front().as_object();
         plan["next"] = json::object{{"action", "explain"}, {"path", first.at("path")},
                                     {"line", first.at("start")}, {"task", task}};
-        plan["citations"] = json::array{};
-        for (const auto& item : packet.at("evidence").as_array()) {
+        json::array citations;
+        for (const auto& item : evidence) {
             const auto& span = item.as_object();
-            plan["citations"].as_array().emplace_back(json::object{
+            citations.emplace_back(json::object{
                 {"path", span.at("path")}, {"line", span.at("start")}, {"text", span.at("text")}});
-            if (plan["citations"].as_array().size() == 8) break;
+            if (citations.size() == 8) break;
         }
+        plan["citations"] = std::move(citations);
     } else {
         plan["next"] = json::object{{"action", "context"}, {"task", task},
                                     {"note", "No citation yet; narrow the task or raise the budget."}};
     }
+    if (!explanation.empty()) plan["explanation"] = std::move(explanation);
     return plan;
 }
 

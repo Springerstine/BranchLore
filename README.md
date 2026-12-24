@@ -577,7 +577,8 @@ The following flags are local CLI options or fixed at MCP launch, off by default
   `prior_receipt`. Keep the acknowledged full packet. Apply operations in
   order by `field` and optional zero-based array `index`: retract removes,
   add inserts, replace overwrites, citation merges location/handle fields.
-  Replace the receipt afterwards. A full packet resets the base. The last 64
+  Replace the receipt afterwards. A full packet resets the base, and is
+  returned when the delta and its trailing newline exceed the budget. The last 64
   projections expire after 15 minutes; missing, incompatible or foreign IDs
   yield fresh responses. See [replay tests](tests/memory.py).
 - `--changes on`: attach a snapshot-to-snapshot change report to ordinary
@@ -598,7 +599,14 @@ The following flags are local CLI options or fixed at MCP launch, off by default
   reported on the architecture object. On this repository the measured floor
   is 2,048 bytes; 1,024 bytes still returns `budget_too_small`.
 - `explore --task ...`: return citations, a next step, and a symbol
-  explanation for the task. It does not approve decisions.
+  explanation for the task. It does not approve decisions. The output,
+  including the trailing newline, never exceeds `--budget-bytes`. Matching
+  lines come first. When space is short, `explore` drops repeated citations
+  and then explanation links from the end, and states `citations_omitted` and
+  `relationships_omitted`. It keeps one matching line, the steps, the next
+  step, and the first explanation link, and returns `budget_too_small` when
+  those do not fit. A first line too long to repeat appears only in
+  `evidence`. Attached graph links and change files are shortened the same way.
 - `report --kind graph|architecture|changes|review --output FILE`: write a
   local HTML report outside the indexed root. The graph draws clickable
   nodes and edges. The review dashboard lists revision IDs, statuses,
