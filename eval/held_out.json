@@ -1,0 +1,519 @@
+{
+ "name": "held-out-pr8",
+ "rule": "Written from the source before any retrieval tool was run on these repositories, and before any ranking change. file: every expected file is in the packet. line: a cited row of the first expected file falls inside expected_lines. Architecture queries name a file only, so they have no line label. Run each query once with context --compact --grouped --budget-bytes 4096, and the callers and architecture queries again with --retrieval graph and --architecture on.",
+ "repos": {
+  "requests": {
+   "url": "https://github.com/psf/requests.git",
+   "tag": "v2.32.3",
+   "commit": "0e322af87745eff34caffe4df68456ebc20d9068"
+  },
+  "hiredis": {
+   "url": "https://github.com/redis/hiredis.git",
+   "tag": "v1.2.0",
+   "commit": "60e5075d4ac77424809f855ba3e398df7aacefe8"
+  },
+  "express": {
+   "url": "https://github.com/expressjs/express.git",
+   "tag": "4.21.2",
+   "commit": "1faf228935aa0a13111f92c28ee795be64ce3f0f"
+  }
+ },
+ "queries": [
+  {
+   "id": "re01",
+   "repo": "requests",
+   "kind": "natural",
+   "query": "When a redirect goes to a different host, where is the credential header dropped so it does not leak?",
+   "expected_files": [
+    "src/requests/sessions.py"
+   ],
+   "expected_lines": [
+    127,
+    157
+   ]
+  },
+  {
+   "id": "re02",
+   "repo": "requests",
+   "kind": "natural",
+   "query": "What limits how many redirects are followed before the client gives up?",
+   "expected_files": [
+    "src/requests/sessions.py"
+   ],
+   "expected_lines": [
+    159,
+    192
+   ]
+  },
+  {
+   "id": "re03",
+   "repo": "requests",
+   "kind": "natural",
+   "query": "How is the length of an upload body worked out when it is an open file or a stream?",
+   "expected_files": [
+    "src/requests/utils.py"
+   ],
+   "expected_lines": [
+    135,
+    201
+   ]
+  },
+  {
+   "id": "re04",
+   "repo": "requests",
+   "kind": "natural",
+   "query": "Where are credentials looked up from the user's netrc file?",
+   "expected_files": [
+    "src/requests/utils.py"
+   ],
+   "expected_lines": [
+    204,
+    257
+   ]
+  },
+  {
+   "id": "re05",
+   "repo": "requests",
+   "kind": "natural",
+   "query": "How does the library guess the unicode encoding of a JSON payload from its null bytes?",
+   "expected_files": [
+    "src/requests/utils.py"
+   ],
+   "expected_lines": [
+    957,
+    986
+   ]
+  },
+  {
+   "id": "re06",
+   "repo": "requests",
+   "kind": "natural",
+   "query": "Which code rejects a header value that starts with whitespace or contains a newline?",
+   "expected_files": [
+    "src/requests/utils.py"
+   ],
+   "expected_lines": [
+    1045,
+    1060
+   ]
+  },
+  {
+   "id": "re07",
+   "repo": "requests",
+   "kind": "natural",
+   "query": "Where does it decide that a request to a given host should skip the configured proxy?",
+   "expected_files": [
+    "src/requests/utils.py"
+   ],
+   "expected_lines": [
+    765,
+    823
+   ]
+  },
+  {
+   "id": "re08",
+   "repo": "requests",
+   "kind": "natural",
+   "query": "How are failures while reading the body in chunks translated into the library's own exceptions?",
+   "expected_files": [
+    "src/requests/models.py"
+   ],
+   "expected_lines": [
+    799,
+    855
+   ]
+  },
+  {
+   "id": "re09",
+   "repo": "requests",
+   "kind": "natural",
+   "query": "What happens when the CA bundle path passed for certificate verification does not exist?",
+   "expected_files": [
+    "src/requests/adapters.py"
+   ],
+   "expected_lines": [
+    304,
+    356
+   ]
+  },
+  {
+   "id": "re10",
+   "repo": "requests",
+   "kind": "natural",
+   "query": "Where is an error raised because two stored cookies share the same name?",
+   "expected_files": [
+    "src/requests/cookies.py"
+   ],
+   "expected_lines": [
+    386,
+    413
+   ]
+  },
+  {
+   "id": "re11",
+   "repo": "requests",
+   "kind": "natural",
+   "query": "How is a digest challenge answered after the server responds with an unauthorized status?",
+   "expected_files": [
+    "src/requests/auth.py"
+   ],
+   "expected_lines": [
+    241,
+    280
+   ]
+  },
+  {
+   "id": "re12",
+   "repo": "requests",
+   "kind": "identifier",
+   "query": "unquote_unreserved",
+   "expected_files": [
+    "src/requests/utils.py"
+   ],
+   "expected_lines": [
+    636,
+    657
+   ]
+  },
+  {
+   "id": "re13",
+   "repo": "requests",
+   "kind": "identifier",
+   "query": "rewind_body",
+   "expected_files": [
+    "src/requests/utils.py"
+   ],
+   "expected_lines": [
+    1081,
+    1096
+   ]
+  },
+  {
+   "id": "re14",
+   "repo": "requests",
+   "kind": "callers",
+   "query": "Where is get_auth_from_url defined, and which modules call get_auth_from_url?",
+   "expected_files": [
+    "src/requests/utils.py",
+    "src/requests/adapters.py",
+    "src/requests/sessions.py",
+    "src/requests/models.py"
+   ],
+   "expected_lines": [
+    1018,
+    1031
+   ]
+  },
+  {
+   "id": "re15",
+   "repo": "requests",
+   "kind": "callers",
+   "query": "If to_key_val_list changes what it returns, which modules that call to_key_val_list are affected?",
+   "expected_files": [
+    "src/requests/utils.py",
+    "src/requests/sessions.py",
+    "src/requests/models.py"
+   ],
+   "expected_lines": [
+    345,
+    371
+   ]
+  },
+  {
+   "id": "re16",
+   "repo": "requests",
+   "kind": "architecture",
+   "query": "Which module owns connection pooling and sending a prepared request over the network?",
+   "expected_files": [
+    "src/requests/adapters.py"
+   ],
+   "expected_lines": null
+  },
+  {
+   "id": "hi01",
+   "repo": "hiredis",
+   "kind": "natural",
+   "query": "How is a decimal string converted to a signed 64-bit number while checking for overflow?",
+   "expected_files": [
+    "read.c"
+   ],
+   "expected_lines": [
+    162,
+    220
+   ]
+  },
+  {
+   "id": "hi02",
+   "repo": "hiredis",
+   "kind": "natural",
+   "query": "Where is a reply rejected because an array claims too many elements?",
+   "expected_files": [
+    "read.c"
+   ],
+   "expected_lines": [
+    495,
+    520
+   ]
+  },
+  {
+   "id": "hi03",
+   "repo": "hiredis",
+   "kind": "natural",
+   "query": "When does the parser throw away a large idle input buffer to release memory?",
+   "expected_files": [
+    "read.c"
+   ],
+   "expected_lines": [
+    706,
+    721
+   ]
+  },
+  {
+   "id": "hi04",
+   "repo": "hiredis",
+   "kind": "natural",
+   "query": "How does the string library decide how much extra space to preallocate when a string grows?",
+   "expected_files": [
+    "sds.c"
+   ],
+   "expected_lines": [
+    197,
+    240
+   ]
+  },
+  {
+   "id": "hi05",
+   "repo": "hiredis",
+   "kind": "natural",
+   "query": "What happens to callbacks that are still waiting when an asynchronous connection is freed?",
+   "expected_files": [
+    "async.c"
+   ],
+   "expected_lines": [
+    362,
+    408
+   ]
+  },
+  {
+   "id": "hi06",
+   "repo": "hiredis",
+   "kind": "natural",
+   "query": "Where is a stalled asynchronous connection reported as timed out and then closed?",
+   "expected_files": [
+    "async.c"
+   ],
+   "expected_lines": [
+    776,
+    812
+   ]
+  },
+  {
+   "id": "hi07",
+   "repo": "hiredis",
+   "kind": "natural",
+   "query": "Where is the socket switched between blocking and non-blocking mode?",
+   "expected_files": [
+    "net.c"
+   ],
+   "expected_lines": [
+    137,
+    163
+   ]
+  },
+  {
+   "id": "hi08",
+   "repo": "hiredis",
+   "kind": "natural",
+   "query": "How does an existing context reconnect using the address it used before?",
+   "expected_files": [
+    "hiredis.c"
+   ],
+   "expected_lines": [
+    764,
+    805
+   ]
+  },
+  {
+   "id": "hi09",
+   "repo": "hiredis",
+   "kind": "identifier",
+   "query": "maybeCheckWant",
+   "expected_files": [
+    "ssl.c"
+   ],
+   "expected_lines": [
+    454,
+    466
+   ]
+  },
+  {
+   "id": "hi10",
+   "repo": "hiredis",
+   "kind": "callers",
+   "query": "Where is redisCheckSocketError defined, and which files call redisCheckSocketError?",
+   "expected_files": [
+    "net.c",
+    "async.c"
+   ],
+   "expected_lines": [
+    343,
+    362
+   ]
+  },
+  {
+   "id": "hi11",
+   "repo": "hiredis",
+   "kind": "callers",
+   "query": "If sdscatfmt changes its format specifiers, which files that call sdscatfmt are affected?",
+   "expected_files": [
+    "sds.c",
+    "hiredis.c"
+   ],
+   "expected_lines": [
+    584,
+    669
+   ]
+  },
+  {
+   "id": "ex01",
+   "repo": "express",
+   "kind": "natural",
+   "query": "How is a callback name from the query string sanitized before it is written into a script response?",
+   "expected_files": [
+    "lib/response.js"
+   ],
+   "expected_lines": [
+    293,
+    351
+   ]
+  },
+  {
+   "id": "ex02",
+   "repo": "express",
+   "kind": "natural",
+   "query": "Where does signing a cookie fail because no secret was configured?",
+   "expected_files": [
+    "lib/response.js"
+   ],
+   "expected_lines": [
+    862,
+    894
+   ]
+  },
+  {
+   "id": "ex03",
+   "repo": "express",
+   "kind": "natural",
+   "query": "How is the original client address found when the server runs behind a trusted proxy?",
+   "expected_files": [
+    "lib/request.js"
+   ],
+   "expected_lines": [
+    349,
+    352
+   ]
+  },
+  {
+   "id": "ex04",
+   "repo": "express",
+   "kind": "natural",
+   "query": "How does the server decide that a cached copy held by the client is still valid?",
+   "expected_files": [
+    "lib/request.js"
+   ],
+   "expected_lines": [
+    467,
+    484
+   ]
+  },
+  {
+   "id": "ex05",
+   "repo": "express",
+   "kind": "natural",
+   "query": "When a template file is not found directly, where is an index file in a directory of that name tried?",
+   "expected_files": [
+    "lib/view.js"
+   ],
+   "expected_lines": [
+    146,
+    158
+   ]
+  },
+  {
+   "id": "ex06",
+   "repo": "express",
+   "kind": "natural",
+   "query": "Where does a malformed percent-encoded URL parameter become a client error?",
+   "expected_files": [
+    "lib/router/layer.js"
+   ],
+   "expected_lines": [
+    166,
+    179
+   ]
+  },
+  {
+   "id": "ex07",
+   "repo": "express",
+   "kind": "natural",
+   "query": "What stops a long chain of synchronous handlers in a route from overflowing the stack?",
+   "expected_files": [
+    "lib/router/route.js"
+   ],
+   "expected_lines": [
+    101,
+    134
+   ]
+  },
+  {
+   "id": "ex08",
+   "repo": "express",
+   "kind": "identifier",
+   "query": "compileQueryParser",
+   "expected_files": [
+    "lib/utils.js"
+   ],
+   "expected_lines": [
+    182,
+    204
+   ]
+  },
+  {
+   "id": "ex09",
+   "repo": "express",
+   "kind": "identifier",
+   "query": "process_params",
+   "expected_files": [
+    "lib/router/index.js"
+   ],
+   "expected_lines": [
+    338,
+    417
+   ]
+  },
+  {
+   "id": "ex10",
+   "repo": "express",
+   "kind": "callers",
+   "query": "Where is setCharset defined, and which file calls setCharset?",
+   "expected_files": [
+    "lib/utils.js",
+    "lib/response.js"
+   ],
+   "expected_lines": [
+    246,
+    258
+   ]
+  },
+  {
+   "id": "ex11",
+   "repo": "express",
+   "kind": "architecture",
+   "query": "Which file owns application settings, mounting sub-applications and starting the server?",
+   "expected_files": [
+    "lib/application.js"
+   ],
+   "expected_lines": null
+  }
+ ]
+}
