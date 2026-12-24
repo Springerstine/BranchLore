@@ -48,8 +48,9 @@ public:
         check(sqlite3_prepare_v2(db.get(), sql, -1, &raw, nullptr));
         stmt.reset(raw);
     }
-    void bind(int n, const string& s) {
-        check(sqlite3_bind_text(stmt.get(), n, s.data(), static_cast<int>(s.size()), SQLITE_TRANSIENT));
+    void bind(int n, string_view s) {
+        // A null pointer would store NULL rather than an empty string.
+        check(sqlite3_bind_text(stmt.get(), n, s.data() ? s.data() : "", static_cast<int>(s.size()), SQLITE_TRANSIENT));
     }
     void bind(int n, int i) { check(sqlite3_bind_int(stmt.get(), n, i)); }
     void bind(int n, const std::vector<float>& v) {

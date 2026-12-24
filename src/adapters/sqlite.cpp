@@ -135,7 +135,7 @@ void Database::store_passed(const Inventory& inv) {
 }
 
 Index refresh(Database& db, const Inventory& inv, Embeddings& embeddings, const string& match,
-              const string& prefix, bool defer_spans) {
+              const string& prefix, Spans load) {
     // In the caller's transaction, so a failed verification discards these too.
     db.store_passed(inv);
     Index result;
@@ -165,7 +165,15 @@ Index refresh(Database& db, const Inventory& inv, Embeddings& embeddings, const 
             if (path.starts_with(prefix)) result.lexical.push_back(std::move(path));
         }
     }
-    if (defer_spans) return result;
+    if (load == Spans::none) return result;
+    if (load == Spans::source) {
+        // The inventory holds the same lines in the same order. Rows are compared with it when cited.
+        for (auto it = inv.files.lower_bound(prefix); it != inv.files.end() && it->first.starts_with(prefix); ++it)
+            each_line(it->second, [&](int number, string_view line) {
+                result.spans.push_back({it->first, line, {}, number, {}, &it->second});
+            });
+        return result;
+    }
     string sql = embeddings.key.empty() ? "SELECT path,body,handle,line,NULL FROM spans"
                                         : "SELECT path,body,handle,line,vec FROM spans";
     if (!prefix.empty()) sql += " WHERE path>=? AND path<?";
@@ -178,8 +186,13 @@ Index refresh(Database& db, const Inventory& inv, Embeddings& embeddings, const 
         spans.bind(1, prefix);
         spans.bind(2, end);
     }
-    while (spans.row())
-        result.spans.push_back({spans.text(0), spans.text(1), spans.text(2), spans.number(3), spans.vector(4)});
+    string_view path;
+    while (spans.row()) {
+        auto name = spans.text(0);
+        if (path.data() == nullptr || path != name) path = result.storage.emplace_back(std::move(name));
+        string_view body = result.storage.emplace_back(spans.text(1));
+        result.spans.push_back({path, body, spans.text(2), spans.number(3), spans.vector(4), nullptr});
+    }
     return result;
 }
 }

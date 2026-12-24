@@ -7,6 +7,7 @@ add_executable(repomem
   src/cli/main.cpp
   src/mcp/server.cpp
   src/core/context.cpp
+  src/core/select.cpp
   src/core/refresh.cpp
   src/memory/facts.cpp
   src/memory/decisions.cpp
@@ -103,6 +104,27 @@ install(CODE "
 include(CTest)
 if(BUILD_TESTING)
   find_package(Python3 3.9 REQUIRED COMPONENTS Interpreter)
+  add_executable(snapshot_test tests/snapshot.cpp src/core/snapshot.cpp src/adapters/git.cpp)
+  target_compile_features(snapshot_test PRIVATE cxx_std_20)
+  target_include_directories(snapshot_test PRIVATE src "${PROJECT_BINARY_DIR}/generated")
+  target_link_libraries(snapshot_test PRIVATE SQLite3::SQLite3 Boost::json OpenSSL::Crypto libgit2::libgit2package)
+  if(_repomem_checked)
+    set_target_properties(snapshot_test PROPERTIES SKIP_BUILD_RPATH TRUE)
+    target_link_options(snapshot_test PRIVATE "-Wl,-rpath,${_repomem_build_rpath_text}")
+  endif()
+  add_test(NAME snapshot COMMAND snapshot_test)
+  if(archives AND TARGET PkgConfig::TREE_SITTER)
+    add_executable(parser_memory_test tests/parser_memory.cpp)
+    target_compile_features(parser_memory_test PRIVATE cxx_std_20)
+    target_include_directories(parser_memory_test PRIVATE src)
+    target_link_libraries(parser_memory_test PRIVATE ${archives} PkgConfig::TREE_SITTER)
+    if(_repomem_checked)
+      set_target_properties(parser_memory_test PROPERTIES SKIP_BUILD_RPATH TRUE)
+      target_link_options(parser_memory_test PRIVATE "-Wl,-rpath,${_repomem_build_rpath_text}")
+    endif()
+    add_test(NAME parser_memory COMMAND parser_memory_test)
+    set_tests_properties(parser_memory PROPERTIES TIMEOUT 60)
+  endif()
   add_test(NAME first_slice COMMAND Python3::Interpreter
     "${CMAKE_CURRENT_SOURCE_DIR}/tests/first_slice.py" $<TARGET_FILE:repomem> -v)
   add_test(NAME content_checks COMMAND Python3::Interpreter
@@ -119,7 +141,7 @@ if(BUILD_TESTING)
     --allow-missing-parser)
   add_test(NAME roadmap COMMAND Python3::Interpreter
     "${CMAKE_CURRENT_SOURCE_DIR}/tests/roadmap.py" $<TARGET_FILE:repomem> -v)
-  set_tests_properties(first_slice content_checks memory structure evaluation changes change_aware roadmap PROPERTIES TIMEOUT 60)
+  set_tests_properties(snapshot first_slice content_checks memory structure evaluation changes change_aware roadmap PROPERTIES TIMEOUT 60)
   find_program(NODE_EXECUTABLE node)
   if(NODE_EXECUTABLE)
     add_test(NAME node_client COMMAND "${NODE_EXECUTABLE}"

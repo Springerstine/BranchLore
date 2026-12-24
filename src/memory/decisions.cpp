@@ -209,7 +209,7 @@ void lessons(Database& db, const Inventory& inv, const Project& project, const s
     std::set<string> related;
     for (auto* span : spans) {
         if (span->vector.empty() || std::ranges::find(index.lexical,span->path) != index.lexical.end())
-            related.insert(span->path);
+            related.emplace(span->path);
     }
     if (args.contains("anchors"))
         for (const auto& path : args.at("anchors").as_array()) related.emplace(path.as_string());
@@ -263,7 +263,7 @@ void lessons(Database& db, const Inventory& inv, const Project& project, const s
                 auto source = fs::path(span.path);
                 bool member = source.parent_path() == dir && source.extension() == extension &&
                     std::ranges::find(missing,json::value(source.stem().string())) != missing.end() &&
-                    examples.insert(span.path).second;
+                    examples.emplace(span.path).second;
                 if (span.path == checker || span.path == ledger || member) supporting.push_back(&span);
                 if (supporting.size() == 32) break;
             }

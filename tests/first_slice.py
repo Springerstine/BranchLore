@@ -803,6 +803,132 @@ class Slice(unittest.TestCase):
         with sqlite3.connect(next(self.state.glob("*/index.sqlite"))) as db:
             db.execute("UPDATE spans SET body='stale fabricated text' WHERE handle=?", (handle,))
         self.query("stale", "--compact", "--around", "2", error="storage_corrupt")
+        for damage in ("UPDATE spans SET body='stale fabricated text' WHERE handle=?",
+                       "UPDATE spans SET handle='short' WHERE handle=?", "DELETE FROM spans WHERE handle=?"):
+            with self.subTest(damage=damage):
+                shutil.rmtree(self.state)
+                handle = self.check_span(self.query("stale"), CASES["registry"]["exact"])
+                with sqlite3.connect(next(self.state.glob("*/index.sqlite"))) as db:
+                    db.execute(damage, (handle,))
+                self.query("stale", error="storage_corrupt")
+
+    def test_grouped_rows_name_the_right_file(self):
+        """A row without a path belongs to the file of the row before it, even if a row was left out between."""
+        for name in "abc":
+            # The long lines match better, so they are tried first and leave room for a short one.
+            (self.root / f"{name}.txt").write_text("".join(
+                f"marker signal {name}{i} {'long ' * (i * 7)}\nmarker {name}{i}\n" for i in range(12)))
+        for around in ("0", "2"):
+            for budget in range(300, 9000, 90):
+                packet = self.cli("context", "--task", "marker signal", "--compact", "--grouped",
+                                  "--around", around, "--budget-bytes", str(budget))
+                path, seen = None, set()
+                for row in packet["rows"]:
+                    if len(row) == 3:
+                        path, *row = row
+                    first, text = row
+                    lines = (self.root / path).read_text().split("\n")
+                    count = text.count("\n") + 1
+                    self.assertEqual("\n".join(lines[first - 1:first - 1 + count]), text, (around, budget, path))
+                    cited = {(path, first + n) for n in range(count)}
+                    self.assertFalse(cited & seen)
+                    seen |= cited
+
+    def test_question_finds_the_definition_it_describes(self):
+        """No line of the function has many of the words, but together its lines have most of them."""
+        (self.root / "engine.py").write_text(
+            "def other():\n    pass\n\n\ndef drain(\n    source,\n    limit=5,\n):\n"
+            "    # Close idle sockets.\n    for item in source:\n        item.expire()\n"
+            "    # Oldest first.\n    pool.trim(limit)\n    return source\n")
+        for i in range(12):
+            (self.root / f"note{i:02}.txt").write_text(f"idle sockets expire in chapter {i}\n")
+        for task, wanted in (("where are idle sockets closed so the oldest expire and the pool is trimmed", True),
+                             ("idle sockets", False)):
+            for _ in range(2):
+                rows = self.cli("context", "--task", task, "--compact", "--grouped", "--budget-bytes", "700")["rows"]
+                path, cited = None, []
+                for row in rows:
+                    if len(row) == 3:
+                        path, *row = row
+                    cited.append((path, row[0]))
+                self.assertEqual(cited[0] == ("engine.py", 5), wanted, (task, rows))
+                if wanted:
+                    # Its lines after the signature belong to it, and the best two come with it.
+                    self.assertEqual({p for p, _ in cited[:3]}, {"engine.py"})
+                    self.assertTrue(all(9 <= line <= 14 for _, line in cited[1:3]), cited)
+
+    def cited(self, task, *flags, budget="4096"):
+        packet = self.cli("context", "--task", task, *flags, "--budget-bytes", budget)
+        if "evidence" in packet:
+            return [(span["path"], span["start"]) for span in packet["evidence"]]
+        path, cited = None, []
+        for row in packet["rows"]:
+            if len(row) == 3:
+                path, *row = row
+            cited.append((path, row[0]))
+        return cited
+
+    def test_question_finds_a_definition_in_braces(self):
+        """The closing brace ends the definition, and the end of a wrapped signature does not."""
+        inner = ("    // Close idle sockets.\n    for (const item of source) {\n        item.expire();\n    }\n"
+                 "    // Oldest first.\n    pool.trim(limit);\n}\n\n")
+        engines = {"engine.cpp": ("int other() {\n    return 0;\n}\n\nvoid drain(Source& source,\n           int limit) {\n"
+                                  + inner + "int trimmed() {\n    return idle;\n}\n", range(7, 13)),
+                   "engine.js": ("function other() {\n    return 0;\n}\n\nfunction drain(\n    source,\n    limit\n) {\n"
+                                 + inner + "function trimmed() {\n    return idle;\n}\n", range(9, 15))}
+        for i in range(12):
+            (self.root / f"note{i:02}.txt").write_text(f"idle sockets expire in chapter {i}\n")
+        for name, (text, body) in engines.items():
+            with self.subTest(name=name):
+                (self.root / name).write_text(text)
+                cited = self.cited("where are idle sockets closed so the oldest expire and the pool is trimmed",
+                                   "--compact", "--grouped")
+                self.assertEqual(cited[0], (name, 5), cited)
+                self.assertTrue(all(path == name and line in body for path, line in cited[1:3]), cited)
+                (self.root / name).unlink()
+
+    def test_equal_definitions_keep_a_fixed_order(self):
+        body = "def drain{}(source):\n    idle = source\n    sockets = idle\n    expire = sockets\n\n\n"
+        for name in ("c.py", "a.py", "b.py"):
+            (self.root / name).write_text(body.format(1) + body.format(2))
+        for i in range(12):
+            (self.root / f"note{i:02}.txt").write_text(f"idle sockets expire in chapter {i}\n")
+        for _ in range(3):
+            cited = self.cited("idle sockets expire", "--compact", "--grouped")
+            # The best four definitions are equal: by path, then by line.
+            leading = [row for row in cited if row[0].endswith(".py") and row[1] in (1, 7)][:4]
+            self.assertEqual(leading, [("a.py", 1), ("a.py", 7), ("b.py", 1), ("b.py", 7)], cited)
+            self.assertEqual(cited[0], ("a.py", 1))
+            shutil.rmtree(self.state)
+
+    def test_two_terms_do_not_rank_definitions(self):
+        (self.root / "engine.py").write_text(
+            "def drain(source):\n    a = 'x idle'\n    b = 'x sockets'\n    c = 'x expire'\n    return a, b, c\n")
+        for i in range(4):
+            (self.root / f"note{i:02}.txt").write_text(f"idle sockets expire in chapter {i}\n")
+        self.assertEqual(self.cited("idle sockets expire", "--compact", "--grouped")[0], ("engine.py", 1))
+        self.assertNotEqual(self.cited("idle sockets", "--compact", "--grouped")[0][0], "engine.py")
+
+    def test_definitions_leave_room_for_files(self):
+        """A report can fill half of the packet. The definitions must not take the rest from the leading files."""
+        for i in range(40):
+            (self.root / f"part{i:02}").mkdir()
+            (self.root / f"part{i:02}/unit.cpp").write_text(
+                f"int helper{i}() {{ return 0; }}\nint entry{i}() {{ return helper{i}(); }}\n")
+        for i in range(4):
+            (self.root / f"engine{i}.py").write_text(
+                f"def drain{i}(source):\n    idle = source\n    sockets = idle\n    expire = sockets\n    return expire\n")
+        wanted = {f"note{i}.txt" for i in range(5)}
+        for name in wanted:
+            (self.root / name).write_text("idle sockets expire oldest\n")
+        task = "idle sockets expire oldest"
+        roomy = self.cited(task, "--compact", "--grouped")
+        self.assertEqual(roomy[0], ("engine0.py", 1))
+        self.assertLessEqual(wanted, {path for path, _ in roomy})
+        for flags, budget in ((("--architecture", "on"), "4096"), (("--architecture", "on", "--changes", "on"), "4096"),
+                              ((), "2048")):
+            with self.subTest(flags=flags, budget=budget):
+                self.assertLessEqual(wanted, {path for path, _ in self.cited(task, *flags, budget=budget)})
 
     def test_newer_schema(self):
         self.cli("index")

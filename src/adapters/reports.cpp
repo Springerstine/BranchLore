@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <set>
 #include <sstream>
+#include <tuple>
 
 namespace lore {
 using json::object;
@@ -97,7 +98,7 @@ void checks(Database& db, const Inventory& inv, object& packet, bool traces,
     Statement rows(db,"SELECT id,payload FROM reports WHERE snapshot=? ORDER BY rowid DESC");
     rows.bind(1,inv.snapshot);
     std::set<string> relevant;
-    for (auto* s : spans) relevant.insert(s->path);
+    for (auto* s : spans) relevant.emplace(s->path);
     std::map<const Span*,std::set<string>> attribution;
     array conflicts;
     std::map<string,string> outcomes;
@@ -151,7 +152,8 @@ void checks(Database& db, const Inventory& inv, object& packet, bool traces,
         std::vector<const Span*> promoted;
         for (const auto& [span,names] : attribution) promoted.push_back(span);
         std::stable_sort(promoted.begin(),promoted.end(),[&](auto* a, auto* b) {
-            return attribution.at(a).size() < attribution.at(b).size();
+            auto x = attribution.at(a).size(), y = attribution.at(b).size();
+            return x != y ? x < y : std::tie(a->path,a->line) < std::tie(b->path,b->line);
         });
         std::erase_if(spans, [&](const Span* s) { return attribution.contains(s); });
         spans.insert(spans.begin(),promoted.begin(),promoted.end());

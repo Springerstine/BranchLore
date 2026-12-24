@@ -51,7 +51,7 @@ void record_facts(Database& db, const Inventory& inv) {
 
 json::array history(Database& db, const Inventory& inv, const std::vector<const Span*>& selected) {
     json::array result;
-    std::set<string> seen;
+    std::set<string_view> seen;
     for (auto* span : selected) {
         if (result.size() == 12) break;
         if (!seen.insert(span->path).second) continue;

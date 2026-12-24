@@ -110,6 +110,20 @@ class Changes(unittest.TestCase):
         self.call("context", "--task", "read_store", "--budget-bytes", "16384", "--changes", "maybe",
                   error="invalid_arguments")
 
+    def test_architecture_makes_room_for_the_change_report(self):
+        def write(value):
+            for i in range(12):
+                (self.root / f"component_number_{i:02}.cpp").write_text(
+                    f"int first{i}() {{ return {value if i < 4 else 1}; }}\nint second{i}() {{ return first{i}(); }}\n")
+        write(1)
+        self.call("index")
+        write(2)
+        packet = self.call("context", "--task", "read_store", "--budget-bytes", "4096",
+                           "--changes", "on", "--architecture", "on")
+        if "grammar_unavailable" not in packet["architecture"]["gaps"]:
+            self.assertGreater(len(json.dumps(packet["changes"], separators=(",", ":"))), 2048)
+        self.assertIn("read_store.cpp", {span["path"] for span in packet["evidence"]})
+
     def test_change_report_after_edit(self):
         prior = self.call("index")
         self.approve()

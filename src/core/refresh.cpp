@@ -1,7 +1,6 @@
 #include "adapters/sqlite.hpp"
 
 #include <set>
-#include <sstream>
 
 namespace lore {
 void update_files(Database& db, const Inventory& inv, Embeddings& embeddings, bool replace) {
@@ -36,7 +35,7 @@ void update_files(Database& db, const Inventory& inv, Embeddings& embeddings, bo
     Statement file(db, "INSERT INTO docs(path,body) VALUES(?,?)");
     Statement span(db, "INSERT INTO spans VALUES(?,?,?,lower(hex(randomblob(16))),?)");
     struct Pending {
-        string path, line, embed;
+        string_view path, line;
         int number = 0;
     };
     std::vector<Pending> pending;
@@ -46,7 +45,7 @@ void update_files(Database& db, const Inventory& inv, Embeddings& embeddings, bo
         if (!embeddings.key.empty()) {
             std::vector<string> texts;
             texts.reserve(pending.size());
-            for (const auto& item : pending) texts.push_back(item.embed);
+            for (const auto& item : pending) texts.push_back(string(item.path) + "\n" + string(item.line));
             vectors = embeddings.encode_many(texts, false);
             if (vectors.size() != pending.size()) throw Error("incompatible_vectors");
         }
@@ -64,16 +63,10 @@ void update_files(Database& db, const Inventory& inv, Embeddings& embeddings, bo
         file.bind(1, path);
         file.bind(2, text);
         file.write();
-        std::istringstream input(text);
-        string line;
-        int number = 0;
-        while (std::getline(input, line)) {
-            ++number;
-            if (line.ends_with('\r')) line.pop_back();
-            if (line.size() > max_line || line.find_first_not_of(" \t") == string::npos) continue;
-            pending.push_back({path, line, path + "\n" + line, number});
+        each_line(text, [&](int number, string_view line) {
+            pending.push_back({path, line, number});
             if (pending.size() == 32) flush();
-        }
+        });
     }
     flush();
     string prior;

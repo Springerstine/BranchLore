@@ -15,9 +15,14 @@ expected file, exact one-based line, bytes and a plausible distractor.
    by packing. More budget only diagnoses the last case.
 2. Compare BM25 and default lexical with identical flags, then change a
    single factor. Check reported mode before attributing a win to vectors.
-   Keep graph-only locations separate from returned inline text.
+   `--retrieval` takes `hybrid`, `bm25`, `dense`, `graph` or `graph_spans`.
+   `graph` clears `evidence` and leaves only links in `structure`;
+   `graph_spans` keeps the lines those links name. Never score `graph` on
+   returned lines. Whole definitions are ranked in `hybrid` only.
 3. Compare exact source bytes, rank, omissions and negative-case noise.
    Preserve stable ordering on ties and visibly fail an impossible budget.
+   A ranking change also needs a run with each report on (`--architecture`,
+   `--changes`, `--graph`): they leave little room, and order decides what fits.
 
 ```sh
 python3 tests/first_slice.py build/repomem Slice.test_01_cross_file_lookup Slice.test_budget_and_unknowns Slice.test_anchor_integrity

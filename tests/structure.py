@@ -1,5 +1,8 @@
+"""BRANCHLORE_SHARED_EXES, a path list, names other builds that take turns with this one on one database."""
 import json
+import os
 from pathlib import Path
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -7,6 +10,7 @@ import unittest
 
 
 EXE = Path(sys.argv.pop(1)).resolve()
+SHARED = [Path(p) for p in os.environ.get("BRANCHLORE_SHARED_EXES", "").split(os.pathsep) if p]
 
 
 class Structure(unittest.TestCase):
@@ -16,14 +20,15 @@ class Structure(unittest.TestCase):
         self.base = Path(private.name)
         self.root = self.base / "source"
         self.root.mkdir()
+        self.env = None
 
     def write(self, path, text):
         dest = self.root / path
         dest.parent.mkdir(exist_ok=True, parents=True)
         dest.write_text(text, encoding="utf-8")
 
-    def query(self, task, *anchors, view="impact_slice", state="state", graph=None, to=None):
-        command = [EXE, "context", "--root", self.root, "--state-dir", self.base / state,
+    def query(self, task, *anchors, view="impact_slice", state="state", graph=None, to=None, exe=EXE):
+        command = [exe, "context", "--root", self.root, "--state-dir", self.base / state,
                    "--view", view, "--task", task, "--budget-bytes", "16384", "--json"]
         for path in anchors:
             command.extend(["--anchor", path])
@@ -31,7 +36,7 @@ class Structure(unittest.TestCase):
             command.extend(["--graph", graph])
         if to:
             command.extend(["--to", to])
-        result = subprocess.run(command, capture_output=True, timeout=15)
+        result = subprocess.run(command, capture_output=True, timeout=30 if self.env else 15, env=self.env)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertLessEqual(len(result.stdout.rstrip(b"\n")), 16384)
         packet = json.loads(result.stdout)
@@ -155,6 +160,210 @@ class Structure(unittest.TestCase):
         history = self.query("activate", "button.rb", view="symbol_history")
         self.assertEqual(history["evidence"][0]["path"], "button.rb")
 
+    def sql(self, statement, *args, state="state"):
+        db = sqlite3.connect(next((self.base / state).glob("*/index.sqlite")))
+        try:
+            with db:
+                return db.execute(statement, args).fetchall()
+        finally:
+            db.close()
+
+    def test_stored_parses(self):
+        self.write("main.js", "import {chord} from './tone.js';\nfunction play() { chord(); }\n")
+        self.write("bad.js", "function ring( {\n")
+        first = self.query("play", "main.js")
+        if "grammar_unavailable" in first["structure"]["gaps"]:
+            self.assertEqual(self.sql("SELECT count(*) FROM syntax_outputs"), [(0,)])
+            return
+        stored = self.sql("SELECT path,key,facts FROM syntax_outputs ORDER BY path")
+        self.assertEqual([row[0] for row in stored], ["bad.js", "main.js"])
+        self.assertEqual(self.query("play", "main.js"), first)
+        self.assertEqual(self.sql("SELECT path,key,facts FROM syntax_outputs ORDER BY path"), stored)
+
+        # The importer is unchanged, but what it imports now exists.
+        self.write("tone.js", "export function chord() {}\n")
+        linked = self.query("play", "main.js")["structure"]
+        self.assertEqual(linked, self.query("play", "main.js", state="clean")["structure"])
+        self.assertIn(("imports", "tone.js"), {(r["kind"], r.get("target")) for r in linked["relationships"]})
+        (self.root / "tone.js").unlink()
+        self.assertEqual(self.query("play", "main.js")["structure"], first["structure"])
+
+        # A row under any other key is parsed again, whatever it holds.
+        key, facts = stored[1][1:]
+        for other in ("", "x" + key, key[:-1], key.replace("syntax-v3", "syntax-v2")):
+            self.sql("UPDATE syntax_outputs SET key=?,facts='1 0' WHERE path='main.js'", other)
+            self.assertEqual(self.query("play", "main.js")["structure"], first["structure"])
+            self.assertEqual(self.sql("SELECT key,facts FROM syntax_outputs WHERE path='main.js'"), [(key, facts)])
+
+        numbers = facts.split()
+        broken = ["", "1", "2 0", "1 1", "1 0 7", "x", "1  0", facts + " 1", facts + " gap", "-1 0"]
+        for at, value in ((2, 2), (3, 9), (4, 2), (5, 10**6), (6, 10**6), (2, 2**32)):
+            broken.append(" ".join([*numbers[:at], str(value), *numbers[at + 1:]]))
+        for damage in broken:
+            with self.subTest(damage=damage):
+                self.sql("UPDATE syntax_outputs SET facts=? WHERE path='main.js'", damage)
+                result = subprocess.run([EXE, "context", "--root", self.root, "--state-dir", self.base / "state",
+                                         "--retrieval", "graph", "--task", "play", "--budget-bytes", "8192"],
+                                        capture_output=True, timeout=15)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertFalse(result.stdout)
+                self.assertIn(b"storage_corrupt", result.stderr)
+
+    def facts(self, task, *anchors, **options):
+        """Relationships as tuples, or None in a build without grammars."""
+        data = self.query(task, *anchors, **options)["structure"]
+        if "grammar_unavailable" in data["gaps"]:
+            self.assertEqual(data["coverage"]["parsed"], 0)
+            return None
+        return {(r["kind"], r["path"], r["line"], r.get("symbol"), r.get("status"), r.get("target"),
+                 r.get("target_line")) for r in data["relationships"]}
+
+    def test_python_definitions_and_calls(self):
+        self.write("shop.py", "LIMIT = 3\n\n\nclass Shop:\n    size = 1\n\n    def price(self, item):\n"
+                   "        return convert(item)\n\n\n@cached\nasync def convert(item):\n    local = item.price()\n"
+                   "    return (lambda: missing(local))\n")
+        found = self.facts("price convert Shop LIMIT size local missing", "shop.py")
+        if found is None:
+            return
+        self.assertEqual({f for f in found if f[0] != "mentions"}, {
+            ("defines", "shop.py", 1, "LIMIT", None, None, None),
+            ("defines", "shop.py", 4, "Shop", None, None, None),
+            ("defines", "shop.py", 7, "price", None, None, None),
+            ("possible_call", "shop.py", 8, "convert", "name_only", "shop.py", 12),
+            ("defines", "shop.py", 12, "convert", None, None, None),
+            ("possible_call", "shop.py", 13, "price", "dynamic_unknown", None, None),
+            ("possible_call", "shop.py", 14, "missing", "unresolved", None, None)})
+        path = self.query("price", view="path", to="convert")["structure"]
+        self.assertEqual((path["result"], [r["caller"] for r in path["relationships"]]), ("candidate", ["price"]))
+
+    def test_python_overloads_are_declarations(self):
+        self.write("typed.py", "import typing\nfrom typing import overload\n\n@overload\ndef pick(a: int) -> int: ...\n"
+                   "@typing.overload\ndef pick(a: str) -> str: ...\ndef pick(a):\n    return a\n\n"
+                   "def use():\n    return pick(1)\n")
+        found = self.facts("pick", "typed.py")
+        if found is None:
+            return
+        self.assertEqual({f[:3] for f in found if f[3] == "pick" and f[0] in ("defines", "declares")},
+                         {("declares", "typed.py", 5), ("declares", "typed.py", 7), ("defines", "typed.py", 8)})
+        self.assertIn(("possible_call", "typed.py", 12, "pick", "name_only", "typed.py", 8), found)
+
+    def test_python_imports(self):
+        self.write("lib/pkg/__init__.py", "from .core import run\n")
+        self.write("lib/pkg/core.py", "from . import util\nfrom ..outside import x\nimport os, pkg.util as u\n"
+                   "from pkg import util, run\nfrom pkg.missing import y\nfrom ... import z\nfrom .core import run\n")
+        self.write("lib/pkg/util.py", "from __future__ import annotations\n")
+        self.write("lib/outside.py", "x = 1\n")
+        def imports(path):
+            found = self.facts(path, path)
+            return found and {(f[2], f[4], f[5]) for f in found if f[0] == "imports" and f[1] == path}
+        if self.facts("run", "lib/pkg/core.py") is None:
+            return
+        package, util = "lib/pkg/__init__.py", "lib/pkg/util.py"
+        self.assertEqual(imports(package), {(1, "module_candidate", "lib/pkg/core.py")})
+        self.assertEqual(imports("lib/pkg/core.py"), {
+            (1, "module_candidate", package), (1, "module_candidate", util),
+            (2, "module_candidate", "lib/outside.py"),
+            (3, "unresolved", None), (3, "module_candidate", util),
+            (4, "module_candidate", package), (4, "module_candidate", util),
+            (5, "unresolved", None), (6, "unresolved", None)})
+        self.assertEqual(imports(util), set())
+
+    def test_languages_do_not_answer_for_each_other(self):
+        self.write("run.py", "def start():\n    run()\n\ndef run():\n    pass\n")
+        self.write("run.cpp", "void run() {}\nvoid begin() { run(); }\n")
+        self.write("only.js", "function chime() {}\n")
+        self.write("chime.py", "chime()\n")
+        found = self.facts("run chime", "run.py", "run.cpp")
+        if found is None:
+            return
+        calls = {f[1:] for f in found if f[0] == "possible_call"}
+        self.assertEqual(calls, {("run.py", 2, "run", "name_only", "run.py", 4),
+                                 ("run.cpp", 2, "run", "name_only", "run.cpp", 1),
+                                 ("chime.py", 1, "chime", "unresolved", None, None)})
+        for start in ("start", "begin"):
+            self.assertEqual(self.query(start, view="path", to="run")["structure"]["result"], "candidate")
+        self.assertEqual(self.query("start", view="path", to="chime")["structure"]["result"], "unknown")
+        # Without another name there is nothing to tell them apart by.
+        self.assertEqual(self.query("run", view="explain")["structure"]["result"], "ambiguous")
+
+    def test_hostile_source(self):
+        self.write("fine.js", "function fine() { return helper(); }\nfunction helper() {}\n")
+        names = [c * 250 for c in "ABCD"] + ["EEE"]
+        hostile = {  # Text, and the gap it has to leave, if any.
+            "a.py": ("x = " + "(\n" * 60000 + ")\n" * 60000, None),
+            "b.py": ("".join(" " * i + f"def f{i}():\n" for i in range(900)) + " " * 900 + "pass\n", "parse_error"),
+            "c.py": ("from a import (\n" + ",\n".join(f"n{i}" for i in range(20000)) + ")\n", None),
+            "d.py": ("def broken(:\n", "parse_error"),
+            "e.py": ("def ( [ {\n" * 3000, "parse_error"),
+            "z.py": ("x = 1\n" * 170000, "extraction_limit"),
+            # These took from a minute to forever, or all memory, when only parsing steps were counted.
+            "g.py": ("\x01\x02 def ( [ {\n" * 20000, "parse_error"),
+            "h.py": ("yield ; not not\n\t" * 20000, "parse_limit"),
+            "i.py": ("\\\n" * 100000, "parse_limit"),
+            "j.rb": ("| '\n    " * 8000, "parse_limit"),
+            "k.cpp": ("< < #if\n" * 20000, "parse_limit"),
+            # The state of these does not fit the scanners' buffer. The first and the last overflowed it by a byte.
+            "l.py": ("".join(" " * i + "if x:\n" for i in range(600)) + " " * 600 + 'f"{a}"\n', "parse_error"),
+            "m.rb": (f"x = <<{'A' * 300}\nhi\n{'A' * 300}\n", None),
+            "n.rb": (f"f({', '.join('<<' + name for name in names)})\n" + "".join(f"hi\n{name}\n" for name in names), None),
+        }
+        base = self.query("fine", "fine.js")["structure"]
+        if "grammar_unavailable" in base["gaps"]:
+            return
+        # A parser stopped halfway cannot free its scanner's few bytes. That is all a leak check may find.
+        known = self.base / "leaks"
+        known.write_text("leak:external_scanner\nleak:^ts_parser_parse$\n")
+        self.env = dict(os.environ, LSAN_OPTIONS=f"suppressions={known}:print_suppressions=0")
+        for name, (text, gap) in hostile.items():
+            with self.subTest(name=name):
+                for other in hostile:
+                    (self.root / other).unlink(missing_ok=True)
+                self.write(name, text)
+                data = self.query("fine", "fine.js", state=name)["structure"]
+                self.assertEqual([r for r in data["relationships"] if r["path"] == "fine.js"], base["relationships"])
+                self.assertEqual(data["coverage"]["parsed"], 1 + (gap is None))
+                self.assertEqual({g for g in data["gaps"] if g.startswith("parse_") or g == "extraction_limit"},
+                                 {gap} - {None})
+                rows = "SELECT facts FROM syntax_outputs WHERE path=?"
+                stored = self.sql(rows, name, state=name)
+                self.assertEqual(len(stored), 1)
+                self.assertEqual(self.query("fine", "fine.js", state=name)["structure"], data)
+                self.assertEqual(self.sql(rows, name, state=name), stored)
+
+    def test_time_limit_is_not_stored(self):
+        self.write("fine.js", "function fine() {}\n")
+        self.write("slow.js", "class#)\x01asyncasyncexport\n" * 36000)
+        data = self.query("fine", "fine.js")["structure"]
+        if "grammar_unavailable" in data["gaps"]:
+            return
+        self.assertIn("parse_timeout", data["gaps"])
+        self.assertEqual(data["coverage"]["formats"]["javascript"], {"eligible": 2, "parsed": 1})
+        self.assertEqual(self.sql("SELECT path FROM syntax_outputs"), [("fine.js",)])
+
+    @unittest.skipUnless(SHARED, "BRANCHLORE_SHARED_EXES is not set")
+    def test_builds_share_a_database(self):
+        self.write("play.py", "from tone import chord\n\ndef play():\n    chord()\n")
+        self.write("tone.py", "def chord():\n    return 4\n")
+        self.write("play.js", "import {chime} from './chime.js';\nfunction playing() { chime(); }\n")
+        self.write("chime.js", "export function chime() { return 4; }\n")
+        def answer(exe, state):
+            packet = self.query("play chord chime", "play.py", "play.js", state=state, exe=exe)
+            for span in packet["evidence"]:
+                span.pop("handle")
+            return packet
+        def check(label):
+            # First the others, so this build starts from a database made by each of them.
+            for turn, exe in enumerate([*SHARED, EXE, *reversed(SHARED), EXE, EXE]):
+                with self.subTest(label=label, turn=turn, exe=exe):
+                    self.assertEqual(answer(exe, "shared"), answer(exe, f"alone-{label}-{turn}"))
+        check("first")
+        self.write("tone.py", "\n\ndef chord():\n    return 5\n")
+        check("edited")
+        for i, exe in enumerate(SHARED):
+            with self.subTest(upgraded=exe):
+                answer(exe, f"upgraded-{i}")
+                self.assertEqual(answer(EXE, f"upgraded-{i}"), answer(EXE, "shared"))
+
     def test_graph_and_graph_spans_are_deterministic(self):
         self.write("route.js", "function dispatch() {\n  return sendParcel();\n}\n")
         self.write("send.js", "function sendParcel() { return 1; }\n")
@@ -172,6 +381,15 @@ class Structure(unittest.TestCase):
                 for span in packet["evidence"]:
                     span.pop("handle", None)
                 packets[retrieval].append(packet)
+        for packet in packets["graph"]:
+            self.assertEqual(packet["evidence"], [])
+            self.assertEqual(packet["omitted"]["spans"], 0)
+        for packet in packets["graph"] + packets["graph_spans"]:
+            if "grammar_unavailable" not in packet["structure"]["gaps"]:
+                self.assertIn("send.js", {item["path"] for item in packet["structure"]["relationships"]})
+        for packet in packets["graph_spans"]:
+            if "grammar_unavailable" not in packet["structure"]["gaps"]:
+                self.assertIn(("send.js", 1), {(span["path"], span["start"]) for span in packet["evidence"]})
         for retrieval, runs in packets.items():
             for packet in runs[1:]:
                 self.assertEqual(packet, runs[0], retrieval)
