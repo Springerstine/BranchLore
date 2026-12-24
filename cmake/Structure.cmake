@@ -23,7 +23,8 @@ if(BRANCHLORE_TREE_SITTER)
     target_compile_definitions(repomem PRIVATE BRANCHLORE_TREE_SITTER=1)
     # Stored parses are reused only by the exact extraction source, grammars and parser that made them.
     set(_syntax "${TREE_SITTER_VERSION}")
-    foreach(_source IN ITEMS "${PROJECT_SOURCE_DIR}/src/adapters/structure.cpp" ${archives})
+    foreach(_source IN ITEMS "${PROJECT_SOURCE_DIR}/src/adapters/structure.cpp"
+            "${PROJECT_SOURCE_DIR}/src/adapters/parser_heap.hpp" ${archives})
       set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${_source}")
       file(SHA256 "${_source}" _digest)
       string(APPEND _syntax "${_digest}")

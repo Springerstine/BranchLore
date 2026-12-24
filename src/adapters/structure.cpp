@@ -7,7 +7,6 @@
 #include <cctype>
 #include <charconv>
 #include <climits>
-#include <csetjmp>
 #include <cstddef>
 #include <cstdlib>
 #include <cstring>
@@ -19,6 +18,7 @@
 #include <time.h>
 
 #ifdef BRANCHLORE_TREE_SITTER
+#include "adapters/parser_heap.hpp"
 #include "syntax_rules.hpp"
 #include <tree_sitter/api.h>
 extern "C" {
@@ -356,55 +356,6 @@ void Extractor::python(TSNode node, string_view kind) {
     }
 }
 
-// Tree-sitter's memory, and a limit on its work in bytes allocated or read. Broken input can make one step
-// copy gigabytes or read the rest of the file again for every token, and Tree-sitter does not ask the caller
-// in between. Going over the limit leaves it by longjmp, which C code allows, and frees all of its memory.
-// Only the state of the grammar's scanner, under a kilobyte, is not in its hands and stays behind. The
-// result is stored, so that happens once for each such text. A thread works on one file at a time.
-struct Heap {
-    struct alignas(std::max_align_t) Block { Block *before, *after; };
-    Block all{&all, &all};
-    uint64_t left = 0;
-    std::jmp_buf* escape = nullptr;
-
-    static Block* block(void* memory) { return static_cast<Block*>(memory) - 1; }
-
-    void link(Block* b) {
-        *b = {&all, all.after};
-        b->before->after = b->after->before = b;
-    }
-
-    static void unlink(Block* b) {
-        b->before->after = b->after;
-        b->after->before = b->before;
-    }
-
-    void spend(size_t bytes) {
-        if (escape && bytes > left) std::longjmp(*escape, 1);
-        left -= std::min<uint64_t>(bytes, left);
-    }
-
-    void* take(void* old, size_t size) {
-        spend(size);
-        if (old) unlink(block(old));
-        auto* b = static_cast<Block*>(std::realloc(old ? block(old) : nullptr, sizeof(Block) + size));
-        if (!b) {
-            if (old) link(block(old));
-            if (escape) std::longjmp(*escape, 1);
-            std::abort(); // As Tree-sitter's own allocator does. It cannot report this.
-        }
-        link(b);
-        return b + 1;
-    }
-
-    static void release(void* memory) {
-        if (!memory) return;
-        unlink(block(memory));
-        std::free(block(memory));
-    }
-
-    void clear() { while (all.after != &all) release(all.after + 1); }
-};
 thread_local Heap heap;
 
 double cpu_seconds() {
@@ -420,7 +371,7 @@ double cpu_seconds() {
 TSTree* parse_tree(const string& text, const TSLanguage* language, const char*& gap) {
     static const bool counted = [] {
         ts_set_allocator([](size_t n) { return heap.take(nullptr, n); },
-                         [](size_t n, size_t each) { return std::memset(heap.take(nullptr, n * each), 0, n * each); },
+                         [](size_t n, size_t each) { return heap.zeroed(n, each); },
                          [](void* old, size_t n) { return heap.take(old, n); }, Heap::release);
         return true;
     }();
