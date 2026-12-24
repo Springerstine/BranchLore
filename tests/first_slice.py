@@ -812,6 +812,28 @@ class Slice(unittest.TestCase):
                     db.execute(damage, (handle,))
                 self.query("stale", error="storage_corrupt")
 
+    def test_grouped_rows_name_the_right_file(self):
+        """A row without a path belongs to the file of the row before it, even if a row was left out between."""
+        for name in "abc":
+            # The long lines match better, so they are tried first and leave room for a short one.
+            (self.root / f"{name}.txt").write_text("".join(
+                f"marker signal {name}{i} {'long ' * (i * 7)}\nmarker {name}{i}\n" for i in range(12)))
+        for around in ("0", "2"):
+            for budget in range(300, 9000, 90):
+                packet = self.cli("context", "--task", "marker signal", "--compact", "--grouped",
+                                  "--around", around, "--budget-bytes", str(budget))
+                path, seen = None, set()
+                for row in packet["rows"]:
+                    if len(row) == 3:
+                        path, *row = row
+                    first, text = row
+                    lines = (self.root / path).read_text().split("\n")
+                    count = text.count("\n") + 1
+                    self.assertEqual("\n".join(lines[first - 1:first - 1 + count]), text, (around, budget, path))
+                    cited = {(path, first + n) for n in range(count)}
+                    self.assertFalse(cited & seen)
+                    seen |= cited
+
     def test_newer_schema(self):
         self.cli("index")
         with sqlite3.connect(next(self.state.glob("*/index.sqlite"))) as db:

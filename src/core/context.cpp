@@ -154,7 +154,7 @@ void pack(json::object& packet, json::array& evidence, json::value& omitted,
     size_t bytes = json_size(packet) + 1;
     const size_t frame = bytes - digits(spans.size());
     size_t used = 0, remaining = spans.size(), skipped = 0;
-    json::value rejected;
+    const Span* rejected = nullptr;
     for (auto* s : spans) {
         size_t before = remaining;
         --remaining;
@@ -170,13 +170,14 @@ void pack(json::object& packet, json::array& evidence, json::value& omitted,
             bytes = total;
             continue;
         }
-        // Only a packet that dropped a single row can still take it back below.
-        if (++skipped == 1 && grouped && size) rejected = make(*s);
+        if (++skipped == 1) rejected = s;
         if (exact) bytes = frame + digits(skipped) + used;
     }
     omitted = skipped;
-    if (grouped && !rejected.is_null() && skipped == 1) {
-        evidence.push_back(rejected);
+    // Dropping the count of omitted rows can make room for the only one. It now follows the last row,
+    // so it is measured again.
+    if (grouped && rejected && skipped == 1 && measure(*rejected, limit)) {
+        evidence.emplace_back(make(*rejected));
         json::object trial = packet;
         trial.erase("omitted");
         if (json_size(trial) + 1 <= limit) skipped = 0;
@@ -242,30 +243,29 @@ json::object compact_answer(const Inventory& inv, const Request& req, const Embe
     auto key = grouped ? "rows" : "lines";
     packet[key] = json::array{};
     if (!model.reason.empty() && model.reason != "model_not_configured") packet["reason"] = model.reason;
+    // The file of the last row in the packet, which rows without a path belong to, and the lines sent.
     string_view previous;
     std::map<string_view, std::set<int>> sent;
     Source source(inv);
     // The row last measured: its first line, its text, and whether it names its file.
-    int first = 0;
+    int first = 0, last = 0;
     string_view text;
     string window;
     bool names = false;
     auto measure = [&](const Span& s, size_t room) -> size_t {
         source.check(s);
-        first = s.line - 1;
+        first = last = s.line - 1;
         text = s.text;
         if (req.around) {
             const auto& lines = source.lines(s);
-            int last = first;
             for (int i = 0; i < req.around && first > 0 && lines[first - 1].size() <= max_line; ++i) --first;
             for (int i = 0; i < req.around && last + 1 < static_cast<int>(lines.size()) &&
                             lines[last + 1].size() <= max_line; ++i) ++last;
             if (grouped) {
-                auto& covered = sent[s.path];
+                const auto& covered = sent[s.path];
                 while (first <= last && covered.contains(first)) ++first;
                 while (last >= first && covered.contains(last)) --last;
                 if (first > last) return 0;
-                for (int i = first; i <= last; ++i) covered.insert(i);
             }
             window = lines[first];
             for (int i = first + 1; i <= last; ++i) {
@@ -275,12 +275,13 @@ json::object compact_answer(const Inventory& inv, const Request& req, const Embe
             text = window;
         }
         names = !grouped || previous != s.path;
-        previous = s.path;
         if (text.size() >= room) return text.size();
         return digits(static_cast<size_t>(first) + 1) + json_size(text) + 3 +
                (names ? json_size(s.path) + 1 : 0);
     };
     auto make = [&](const Span& s) {
+        previous = s.path;
+        if (req.around && grouped) for (int i = first; i <= last; ++i) sent[s.path].insert(i);
         if (names) return json::array{s.path, first + 1, text};
         return json::array{first + 1, text};
     };
