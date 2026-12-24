@@ -213,7 +213,7 @@ ahead of a prefix match, a match found only inside a string literal ranks
 lower, and a definition bonus applies only when the defined name itself
 matches a query term. For a query of three or more terms, `hybrid` retrieval,
 the default, also ranks definitions as a whole, with the lines directly inside
-them. The other retrieval modes do not. The best
+them. The other [retrieval modes](#choose-how-lines-are-found) do not. The best
 four that match a third of the terms, and at least three of them, take turns
 with the best files, each with its first line and up to two more. They only use
 the space that is left after the best line of each of the first eight files, so
@@ -451,12 +451,38 @@ A file with a syntax error or over 1 MiB gives no facts, and one that takes the
 parser too much work stops with `parse_limit`. That limit counts steps and
 memory, so it is the same everywhere. A file can also stop after five seconds
 of CPU time with `parse_timeout`, which is not stored. Text search still
-covers these files. One query uses at most 65,536 facts in path order and then
-reports `extraction_limit`.
+covers these files.
+
+`extraction_limit` means that some facts are missing, for one of these reasons:
+
+- A file is over 1 MiB.
+- The query came to its limit of 2,048 files or 32 MiB of source. Files are
+  taken in path order, and one that no longer fits is passed over.
+- The query, or a single file, came to 65,536 facts.
+- A name is over 192 bytes. Only that name is left out.
 
 A unique spelling is not resolution. Mixed templates and unsupported languages
 stay searchable. The external Codebase-Memory comparator was unavailable. No plugin or LSP
 is started and there is no direct SCIP binary reader.
+
+### Choose how lines are found
+
+`context --retrieval MODE` selects how the lines in `evidence` are found and
+ordered. It is a CLI option for ordinary `context`: compact search, `explore`
+and the MCP server reject it.
+
+| Mode | Result |
+|---|---|
+| `hybrid` (default) | Matching words, together with vectors when a model is loaded, and whole definitions for longer questions |
+| `bm25` | Matching words only. A model is not used |
+| `dense` | Vectors only. Without a model it falls back to matching words |
+| `graph` | Structural links only, in `structure`. `evidence` is always empty |
+| `graph_spans` | The same links, with the source lines that they name in `evidence` |
+
+`graph` and `graph_spans` start from symbols and files named in the task and
+from each `--anchor`, not from ranked matches. They need parsed files, so read
+`structure.gaps` before taking an empty result as an answer. Use `graph` to
+find locations cheaply and `graph_spans` when the lines have to be cited.
 
 ## Test a decision across sessions
 

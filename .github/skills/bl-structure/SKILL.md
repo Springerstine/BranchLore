@@ -17,8 +17,9 @@ under study write down its path, line, symbol, basis, possible target and gap.
    changing the caller. Check incoming and outgoing one-hop results.
    Require current [imported bindings](../bl-imports/SKILL.md) for external resolution.
 3. Compare `repo_map`, anchored `impact_slice` and ordinary `find_code`
-   with graph off/on. Check the inline span and serialized budget separately
-   from relationship metadata. Never run a declared build or test.
+   with graph off/on, then `--retrieval graph` (no `evidence`) and
+   `graph_spans` (the linked lines). Check the inline span and serialized
+   budget separately from relationship metadata. Never run a declared build or test.
 
 ```sh
 ctest --test-dir build -C Release -R '^structure$' --output-on-failure
