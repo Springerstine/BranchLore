@@ -447,14 +447,57 @@ class CodeParts {
     bool c_family() const { return any({".c", ".h", ".cc", ".cpp", ".cxx", ".hpp", ".hh", ".hxx"}); }
     bool javascript() const { return any({".js", ".mjs", ".cjs", ".ts", ".mts", ".cts"}); }
 
+    // What starts a variable part in a string, or nothing if the string has none.
+    string_view hole_sign(char quote, string_view prefix) const {
+        if (suffix == ".py") return prefix.find_first_of("fFtT") != string_view::npos ? "{" : "";
+        if (suffix == ".cs") return prefix.find('$') != string_view::npos ? "{" : "";
+        if (javascript()) return quote == '`' ? "${" : "";
+        if (any({".kt", ".kts", ".scala"})) return "${";
+        return suffix == ".swift" ? "\\(" : suffix == ".java" ? "\\{" : "";
+    }
+
+    // Whether a variable part in text[i, end) is still open at the end, or has anything in it that makes that hard to tell.
+    // The quote at `end` may then be inside the variable part, and not the end of the string.
+    bool unclear_hole(size_t i, size_t end, string_view sign) const {
+        if (sign.empty()) return false;
+        const char open = sign.back(), close = open == '(' ? ')' : '}';
+        const char stops[] = {'"', '\'', '`', '\\', open, close, '\0'};
+        size_t depth = 0;
+        for (; i < end; ++i) {
+            const char c = text[i];
+            if (!depth) {
+                if (text.compare(i, sign.size(), sign) == 0) { depth = 1; i += sign.size() - 1; }
+            } else if (c == open) ++depth;
+            else if (c == close) --depth;
+            else if (c == '/' || c == '#' || c == '\\') return true;
+            else if (c == '"' || c == '\'' || c == '`') {
+                i = text.find_first_of(stops, i + 1);
+                if (i >= end || text[i] != c) return true;
+            }
+        }
+        return depth;
+    }
+
+    // The end of a character such as 'a' or '\n' that starts at `i`, or none for a name such as 'a.
+    size_t character_end(size_t i) const {
+        const auto lead = static_cast<unsigned char>(++i < text.size() ? text[i] : 0);
+        if (lead == '\\') {
+            const auto length = string_view(text).substr(std::min(i + 2, text.size()), 10).find('\'');
+            return length == string_view::npos ? none : i + 2 + length;
+        }
+        i += lead < 0x80 ? 1 : lead < 0xe0 ? 2 : lead < 0xf0 ? 3 : 4;
+        return i < text.size() && text[i] == '\'' ? i : none;
+    }
+
     void read() {
-        const bool python = suffix == ".py", rust = suffix == ".rs";
+        const bool python = suffix == ".py", rust = suffix == ".rs", scala = suffix == ".scala", swift = suffix == ".swift";
         const bool directives = c_family() || any({".cs", ".swift"});
         const bool nested = rust || any({".kt", ".kts", ".swift", ".scala"});
         const bool raw_backtick = javascript() || suffix == ".go";
+        const bool backtick = raw_backtick || scala || swift || any({".kt", ".kts"});
+        const bool triple = python || scala || swift || any({".java", ".kt", ".kts", ".cs"});
         const size_t size = text.size();
         code.assign(size, false);
-        if (directives && text.find("#if 0") != none) return;
         auto at = [&](size_t i, string_view s) { return text.compare(i, s.size(), s) == 0; };
         auto past = [&](size_t i, const string& s) {
             const auto end = text.find(s, i);
@@ -469,11 +512,24 @@ class CodeParts {
         bool line_start = true;
         for (size_t i = 0; i < size; ) {
             const char c = text[i];
-            if (python ? c == '#' : at(i, "//") || (directives && line_start && c == '#')) {
+            // A raw string or a regular expression.
+            if (swift && (at(i, "#\"") || at(i, "##") || at(i, "#/"))) return unsure();
+            if (directives && line_start && c == '#') {
+                const auto end = line_end(i);
+                string line = text.substr(i, end - i);
+                std::erase_if(line, [](char c) { return blank(c) || c == '('; });
+                // Code that is switched off may be text. A comment or a string may go on after the line.
+                if (line.starts_with("#if0") || line.starts_with("#iffalse") || line.find("R\"") != none ||
+                    (line.find("/*") != none && line.rfind("*/") == none)) return unsure();
+                i = end;
+                continue;
+            }
+            if (python ? c == '#' : at(i, "//")) {
                 i = line_end(i);
                 continue;
             }
-            if (javascript() && at(i, "</")) return unsure();   // JSX has text without quotes.
+            // JSX and XML have text without quotes.
+            if ((javascript() || scala) && (at(i, "</") || at(i, "<!--"))) return unsure();
             if (!python && at(i, "/*")) {
                 int depth = 1;
                 for (i += 2; i < size && depth; ) {
@@ -483,12 +539,12 @@ class CodeParts {
                 }
                 continue;
             }
-            if (javascript() && c == '/') {
+            if ((javascript() || swift) && c == '/') {
                 // Two slashes on a line may be a regular expression, whose text is not code and whose quotes open no string.
                 const auto rest = string_view(text).substr(i, line_end(i) - i);
                 const auto last = rest.rfind('/');
                 const bool comment = rest.find("//") != string_view::npos;
-                if (rest.find("/*") != string_view::npos ||
+                if (rest.find("/*") != string_view::npos || rest.find("</") != string_view::npos ||
                     rest.substr(0, comment ? rest.size() : last).find_first_of("\"'`") != string_view::npos) return unsure();
                 if (last) {
                     i += comment ? rest.size() : last + 1;
@@ -496,7 +552,15 @@ class CodeParts {
                     continue;
                 }
             }
-            if (c == '"' || c == '\'' || (c == '`' && raw_backtick)) {
+            if (c == '\'' && (rust || scala)) {
+                const auto end = character_end(i);
+                if (at(i, "'''") || (end == none && at(i + 1, "\\"))) return unsure();
+                if (end != none) i = end;
+                ++i;
+                line_start = false;
+                continue;
+            }
+            if (c == '"' || c == '\'' || (c == '`' && backtick)) {
                 size_t start = i;
                 while (start && (ident_char(text[start - 1]) || string_view("#@$").find(text[start - 1]) != string_view::npos))
                     --start;
@@ -504,46 +568,47 @@ class CodeParts {
                 const auto hashes = prefix.size() - (prefix.find_last_not_of('#') + 1);
                 auto word = prefix.substr(0, prefix.size() - hashes);
                 word.remove_prefix(word.find_last_of("#@$") + 1);
-                if (c == '\'' && !prefix.empty() && digit_char(prefix[0])) {   // 1'000 in C++.
+                const auto sign = hole_sign(c, prefix);
+                const size_t begin = i;
+                if (c == '\'' && c_family() && !prefix.empty() && digit_char(prefix[0])) {   // 1'000 in C++.
                     ++i;
                     continue;
                 }
-                if (suffix == ".swift" && hashes) return unsure();   // A raw string, with or without lines.
                 if (rust && c == '"' && (word == "r" || word == "br" || word == "cr")) {
                     i = past(i + 1, '"' + string(hashes, '#'));
                 } else if (c == '"' && prefix.ends_with("R") && directives) {
-                    const auto open = text.find('(', i);
-                    i = open == none ? size : past(open, ')' + text.substr(i + 1, open - i - 1) + '"');
+                    const auto open = text.find_first_of("()\\\" \t\r\n", i + 1);
+                    if (open == none || text[open] != '(' || open - i > 17) return unsure();
+                    i = past(open, ')' + text.substr(i + 1, open - i - 1) + '"');
                 } else if (c == '"' && prefix.find('@') != string_view::npos) {
                     for (++i; i < size && (text[i] != '"' || at(i, "\"\"")); ) i += text[i] == '"' ? 2 : 1;
+                    if (unclear_hole(begin + 1, i, sign)) return unsure();
                     ++i;
                 } else if (c != '`' && at(i, string(3, c))) {
-                    // C# ends with as many quotes as it starts with. Others may have quotes right before the end.
-                    const bool escapes = any({".py", ".java", ".swift"});
-                    string quotes(3, c);
-                    while (suffix == ".cs" && i + quotes.size() < size && text[i + quotes.size()] == c) quotes += c;
-                    for (i += quotes.size(); i < size && !at(i, quotes); ) i += escapes && text[i] == '\\' ? 2 : 1;
-                    i += quotes.size();
-                    while (!python && i < size && text[i] == c) ++i;
-                } else {
-                    const bool lines = c == '`' || (c == '"' && rust), escapes = c != '`' || suffix != ".go";
-                    size_t end = i + 1;
-                    while (end < size && text[end] != c && (lines || (text[end] != '\n' && text[end] != '\r')))
-                        end += escapes && text[end] == '\\' ? 2 : 1;
-                    const bool closed = end < size && text[end] == c;
-                    // A Rust lifetime, or an apostrophe in text.
-                    if (!closed ? !lines : rust && c == '\'' && end - i > 5 && text[i + 1] != '\\') { ++i; continue; }
-                    // A quote inside a variable part, such as ${a ? "b" : c}, did not end the string.
-                    const bool swift = suffix == ".swift", braces = prefix.find_first_of("fFtT$") != string_view::npos;
-                    const string_view hole = swift ? "\\(" : braces ? "{" : "${";
-                    size_t depth = 0;
-                    for (size_t k = i + 1; k < end && !rust && !c_family(); ++k) {
-                        if (!depth && at(k, hole)) { depth = 1; k += hole.size() - 1; }
-                        else if (depth && text[k] == hole.back()) ++depth;
-                        else if (depth && text[k] == (swift ? ')' : '}')) --depth;
+                    if (!triple || (c == '\'' && !python)) return unsure();
+                    // C# ends with as many quotes as it starts with. Others but Python may have quotes right before the end.
+                    auto run = [&] {
+                        size_t length = 0;
+                        while (i + length < size && text[i + length] == c && !(python && length == 3)) ++length;
+                        return length;
+                    };
+                    const size_t quotes = suffix == ".cs" ? run() : 3;
+                    const string stops{c, python || swift || suffix == ".java" ? '\\' : c};
+                    size_t end = size;
+                    for (i += quotes; end == size && (i = text.find_first_of(stops, i)) < size; ) {
+                        const auto found = text[i] == c ? run() : 0;
+                        if (found >= quotes) end = i;
+                        i += found ? found : 2;
                     }
-                    if (depth) return unsure();
-                    i = end + 1;
+                    if (end == size) i = size;
+                    if (unclear_hole(begin + quotes, end, sign)) return unsure();
+                } else {
+                    const bool lines = (c == '`' && raw_backtick) || (c == '"' && rust), escapes = c != '`' || javascript();
+                    for (++i; i < size && text[i] != c && (lines || (text[i] != '\n' && text[i] != '\r')); )
+                        i += escapes && text[i] == '\\' ? 2 : 1;
+                    if (i >= size ? !lines : text[i] != c) return unsure();   // An apostrophe in text, or a variable part with lines.
+                    if (unclear_hole(begin + 1, std::min(i, size), sign)) return unsure();
+                    ++i;
                 }
                 line_start = false;
                 continue;

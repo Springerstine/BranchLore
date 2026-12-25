@@ -410,6 +410,10 @@ TypeScript files also keep these unquoted values, outside comments and strings:
 - a variable with the same name or the same last word, such as `db_secret` for
   `"db_secret"` and `auth_password` for `password`
 
+If it is not certain where the strings and comments in a file end, for example
+with JSX or a raw Swift string, the whole file follows the stricter rule for
+text.
+
 They are not kept if a string in the call could be the credential or a default
 for it, or if more follows, such as `|| "..."`. Braces in a string only count as
 filled in later when the function formats, as in `format!("door {}", id)`, and

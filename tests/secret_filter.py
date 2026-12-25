@@ -165,6 +165,8 @@ class SecretFilter(unittest.TestCase):
             "format of values": ("a.rs", f'let {TOKEN} = format!("{{:?}}-{{id}}", door);'),
             "format in other languages": ("a.cpp", f'auto {TOKEN} = fmt::format("{{}}-{{}}", door, id);'),
             "after a raw string": ("a.rs", f'let slash = r"\\"; let {TOKEN} = DoorPass::issue()?;'),
+            "after simple variable parts": ("a.js", f"const x = `${{a['b']}} ${{c ? 'd' : 'e'}}`; const {TOKEN} = request.headers.get('x-door')?.trim();"),
+            "after an f-string": ("a.py", f"x = f\"{{a['b']}}\"\n{TOKEN} = self.door.open(1).name"),
             "after a division": ("a.js", f'const half = size / 2; const {TOKEN} = request.headers.get("x-door")?.trim();'),
             "same name": ("a.rs", f'json!({{\n    "door_{SECRET}": door_{SECRET},\n    "open": open\n}})'),
             "same last word": ("a.py", f"connect({PASS}=door_{PASS}, port=1)"),
@@ -245,6 +247,25 @@ class SecretFilter(unittest.TestCase):
             "after a last quote": ("a.kt", 'val x = """"a""""; val y = "{}, a"'),
             "nested quotes": ("a.kt", 'val x = "${{f("{}, a")}}"'), "nested backticks": ("a.js", "x = `${{a ? `{}, a` : 1}}`;"),
             "backticks after braces": ("a.js", "x = `${{a.map(b => {{ return 1; }}).concat(`{}, a`)}}`;"),
+            "backticks after a quoted brace": ("a.js", "x = `${{f('}}', `{}, a`)}}`;"),
+            "backticks after an escaped quote": ("a.ts", "x = `${{f('\\'}}', `{}, a`)}}`;"),
+            "backticks after a brace in a comment": ("a.js", "x = `${{/* }} */ f(`{}, a`)}}`;"),
+            "backticks after a brace in a regex": ("a.js", "x = `${{f(/}}/, `{}, a`)}}`;"),
+            "tag after a slash": ("a.js", "x = <p><br/>\n{}, a\n<br/></p>;"),
+            "quotes after a quoted brace": ("a.kt", "val x = \"${{f('}}', \"{}, a\")}}\""),
+            "quotes after a brace in a comment": ("a.cs", 'var x = $"{{/* }} */ f("{}, a")}}";'),
+            "quotes after a quoted brace in python": ("a.py", "x = f'{{f(\"}}\", '{}, a')}}'"),
+            "quotes after a quoted bracket": ("a.swift", 'let x = "\\(f("))", "{}, a"))"'),
+            "triple in triple": ("a.scala", 'val x = s"""${{f("""{}, a""")}}"""'),
+            "verbatim in verbatim": ("a.cs", 'var x = $@"{{f(@"{}, a")}}";'),
+            "variable part with lines": ("a.py", 'x = f"{{\n y}} {}, a"'),
+            "after a lifetime": ("a.rs", "f::<'a>('\"'); let x = \"{}, a\";"),
+            "after a swift regex": ("a.swift", 'let x = /"/; let y = "{}, a"'),
+            "swift raw lines": ("a.swift", 'f(\n#"""\n{}, a\n"""#)'),
+            "after triple quotes that are none": ("a.js", 'x = """; y = "{}, a";'),
+            "after a quoted name": ("a.kt", 'fun `a "b`() {{}}; val x = "{}, a"'),
+            "after xml": ("a.scala", 'val x = <p>"</p>; val y = "{}, a"'),
+            "comment after a directive": ("a.c", "#define A 1 /* a\n{}, a */"), "spaced directive": ("a.c", "# if 0\n{}, a\n#endif"),
             "regex after a division": ("a.js", "x = a / 2; f(/{}, a/);"),
             "regex": ("a.js", "f(/[/]{}, a/);"), "after a regex": ("a.js", "f(/[/\"]/, \"{}, a\");"),
             "after a long number": ("a.cpp", "int x = 1'000; char y = '\"'; auto z = \"{}, a\";"),
@@ -297,15 +318,22 @@ class SecretFilter(unittest.TestCase):
                 f'{TOKEN}="""', f"{TOKEN}=`${{", f"a{TOKEN.title()}=x ", f"{PASS}: List[", f"a{TOKEN.title()}=(", f"{PASS}: a",
                 "SG.")
         code = (f"{TOKEN}=A::b(", f"{TOKEN}=A::b<", f"{TOKEN}=A::b\n", f"{TOKEN}=A.b('x')", 'R"', "/*", "a'", 'br#"')
-        for units, names in ((text, ("a.py", "a.sh")), (code, ("a.rs", "a.cpp"))):
-            for unit, name in ((unit, name) for unit in units for name in names):
-                with self.subTest(unit, name=name):
-                    path = self.root / name
-                    path.write_text((unit * (size // len(unit) + 1))[:size] + "\n")
-                    started = time.monotonic()
-                    self.run_cli("status")
-                    self.assertLess(time.monotonic() - started, 20)
-                    path.unlink()
+        # Each starts with a line that makes the filter tell code from strings.
+        first, half = f"{TOKEN} = DoorPass::issue()?;\n", size // 2
+        strings = [("a.cs", '"' * half + "\n" + ('"' * run + "a") * (half // (run + 1))) for run in (100, half - 100)]
+        strings += [("a.py", '"' * size), ("a.js", "\\'" * half), ("a.rs", "\\'" * half), ("a.js", "`${" + "'a'" * (size // 3)),
+                    ("a.cpp", 'R"' + ")" * half + "(" + ")" * (half - 100))]
+        cases = [(name, unit, (unit * (size // len(unit) + 1))[:size])
+                 for units, names in ((text, ("a.py", "a.sh")), (code, ("a.rs", "a.cpp"))) for unit in units for name in names]
+        cases += [(name, body[:20], first + body[:size - len(first)]) for name, body in strings]
+        for name, label, body in cases:
+            with self.subTest(label, name=name):
+                path = self.root / name
+                path.write_text(body + "\n")
+                started = time.monotonic()
+                self.run_cli("status")
+                self.assertLess(time.monotonic() - started, 20)
+                path.unlink()
 
     def leftovers(self, value):
         return sum(path.read_bytes().lower().count(value.lower().encode())
