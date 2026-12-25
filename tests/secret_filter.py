@@ -7,6 +7,7 @@ Set BRANCHLORE_PREVIOUS_EXE to an earlier build to run the test that shares a da
 import json
 import os
 from pathlib import Path
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -192,6 +193,114 @@ class SecretFilter(unittest.TestCase):
         self.run_cli("index")
         self.assertEqual(self.leftovers(WORDS), 0)
 
+    def erases(self):
+        """Whether a `status` rewrote the database file: None if it did not try."""
+        result = subprocess.run([EXE, "status", "--root", str(self.root), "--state-dir", str(self.state)], text=True,
+                                capture_output=True, timeout=30, env=dict(os.environ, BRANCHLORE_PROFILE="1"))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        done = [line for line in result.stderr.splitlines() if line.startswith("profile_erase")]
+        return done[0] == "profile_erase done=1" if done else None
+
+    def database(self):
+        db = sqlite3.connect(next(self.state.rglob("index.sqlite")), isolation_level=None)
+        self.addCleanup(db.close)
+        return db
+
+    @unittest.skipUnless(PREVIOUS, "BRANCHLORE_PREVIOUS_EXE is not set")
+    def test_first_run_after_an_upgrade_erases_what_was_already_removed(self):
+        target = self.root / "a.go"
+        target.write_text(f'other := "{WORDS}"\n')
+        (self.root / "b.go").write_text("package main\n")
+        self.run_cli("index", exe=PREVIOUS)
+        # The previous build excludes the file itself, so this build finds nothing that has to leave the index.
+        target.write_text(f'{PASS} = "{WORDS}"\n')
+        self.run_cli("index", exe=PREVIOUS)
+        db = self.database()
+        db.execute("INSERT INTO decisions(id,status,lineage,snapshot,proposal,fingerprints) "
+                   "VALUES('d','needs_review','files','','{}','{}')")
+        db.execute("INSERT INTO reports VALUES('r','s','{}')")
+        kept = [db.execute(f"SELECT * FROM {table}").fetchall() for table in ("decisions", "reports")]
+        self.assertEqual(db.execute("SELECT count(*) FROM docs WHERE path='a.go'").fetchone(), (0,))
+        self.assertGreater(self.leftovers(WORDS), 0)
+        before = db.execute("SELECT snapshot,generation FROM meta").fetchone()
+        self.assertIs(self.erases(), True)
+        self.assertEqual(self.leftovers(WORDS), 0)
+        self.assertEqual(db.execute("SELECT snapshot,generation FROM meta").fetchone(), before)
+        self.assertEqual(db.execute("PRAGMA user_version").fetchone(), (5,))
+        self.assertEqual([db.execute(f"SELECT * FROM {table}").fetchall() for table in ("decisions", "reports")], kept)
+        self.assertIsNone(self.erases())
+        # The previous build still opens and changes the database. After that, this one erases once more.
+        target.write_text(f'other := "{WORDS}"\n')
+        self.run_cli("index", exe=PREVIOUS)
+        self.assertEqual(db.execute("SELECT count(*) FROM docs WHERE path='a.go'").fetchone(), (1,))
+        target.write_text(f'{PASS} = "{WORDS}"\n')
+        self.run_cli("index", exe=PREVIOUS)
+        self.assertGreater(self.leftovers(WORDS), 0)
+        self.assertIs(self.erases(), True)
+        self.assertEqual(self.leftovers(WORDS), 0)
+        self.assertIsNone(self.erases())
+
+    def test_erasing_is_only_recorded_when_it_finished(self):
+        (self.root / "a.go").write_text("package main\n")
+        self.assertIsNone(self.erases())  # Nothing can be left in a new database.
+        db, reader = self.database(), self.database()
+
+        def pending():
+            self.assertEqual(db.execute("SELECT staged_digest FROM meta").fetchone(), ("",))
+
+        def read():
+            reader.execute("BEGIN")
+            reader.execute("SELECT count(*) FROM spans").fetchall()
+
+        # Without a log, a reader blocks the commit too, and the whole command fails.
+        db.execute("UPDATE meta SET staged_digest=''")
+        read()
+        result = subprocess.run([EXE, "status", "--root", str(self.root), "--state-dir", str(self.state)],
+                                capture_output=True, text=True, timeout=30)
+        self.assertIn('"storage_unavailable"', result.stderr)
+        pending()
+        reader.execute("COMMIT")
+        self.assertIs(self.erases(), True)
+        # With one, the command works, but the old pages cannot be dropped while the reader needs them.
+        self.assertEqual(db.execute("PRAGMA journal_mode=wal").fetchone(), ("wal",))
+        db.execute("UPDATE meta SET staged_digest=''")
+        read()
+        for _ in range(2):
+            self.assertIs(self.erases(), False)
+            pending()
+        reader.execute("COMMIT")
+        self.assertIs(self.erases(), True)
+        self.assertIsNone(self.erases())
+
+    def test_erasing_covers_unused_space_and_the_log(self):
+        (self.root / "a.go").write_text(f'other := "{WORDS}"\n')
+        (self.root / "kept.go").write_text("package main\n")
+        self.run_cli("index")
+        db = self.database()
+        db.execute("PRAGMA journal_mode=wal")
+        db.execute("PRAGMA secure_delete=off")
+        db.execute("CREATE TABLE junk AS SELECT hex(randomblob(2000)) || ? AS text", (WORDS,))
+        db.execute("DROP TABLE junk")
+        (self.root / "a.go").write_text(f'{PASS} = "{WORDS}"\n')
+        self.assertIs(self.erases(), True)
+        self.assertEqual(self.leftovers(WORDS), 0)
+
+    def test_only_exclusions_rewrite_the_database(self):
+        folder = self.root / "folder"
+        folder.mkdir()
+        for name in ("one.go", "two.go", "folder/three.go"):
+            (self.root / name).write_text(f'other := "{WORDS}"\n')
+        self.assertIsNone(self.erases())
+        (self.root / "one.go").write_text("package main\n")
+        self.assertIsNone(self.erases())
+        (self.root / "one.go").unlink()
+        self.assertIsNone(self.erases())
+        (folder / ".git").mkdir()
+        self.assertIs(self.erases(), True)
+        (self.root / "two.go").unlink()
+        self.assertIsNone(self.erases())
+        self.assertEqual(self.leftovers(WORDS), 0)
+
     def listed(self):
         out = self.run_cli("status", "--excluded")
         self.assertTrue(out.isascii() and out.rstrip("\n").isprintable(), out)
@@ -269,6 +378,9 @@ class SecretFilter(unittest.TestCase):
                  "caf\u00e9 \U0001f331.txt"]
         for name in names:
             (self.root / name).write_text(f'{PASS} = "{WORDS}"\n')
+        out = self.run_cli("status", "--excluded")
+        self.assertTrue(out.isascii(), out)
+        self.assertTrue(out.endswith("\n") and out[:-1].isprintable(), out)
         self.assertEqual(set(self.listed()), set(names))
 
     def test_only_status_lists_excluded_entries(self):

@@ -400,8 +400,22 @@ as a literal.
 A user file that quotes a full private-key
 marker is excluded, including when the marker sits in JSON, a comment, a diff
 line, or a CR-only file. BranchLore's own sources split those marker literals
-so they stay indexed. When an indexed file becomes excluded, its text is also
-erased from the search index and from stored receipts.
+so they stay indexed.
+
+When an indexed file becomes excluded, its text is also erased from the database
+file: from the search index, from stored receipts and from unused space. The
+first `index`, `status`, `context`, `expand` or `explore` after an upgrade does
+the same once for text that an older build left behind, and `rebuild` and
+`purge` do it too. This rewrites the file with `VACUUM` after the answer is
+ready, which took about 0.2 seconds for a 9 MiB database, 2 seconds for 83 MiB
+and 5 seconds for 218 MiB. It needs free disk space for a second copy, and extra
+memory of up to that size. If the rewrite fails, for example without enough
+space or while another program reads the database, the answer is still returned
+and the next of these commands tries again. Decisions and reports are kept. If
+an older build changes the index later, the next command erases once more.
+Copies outside the database, such as backups and blocks that the disk has not
+yet reused, are not erased. A deleted file leaves the index without this
+rewrite.
 
 This is still not a general secret detector. Split, encoded, custom or short
 credentials can be missed. Known gaps:

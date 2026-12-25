@@ -592,6 +592,7 @@ json::object run(const Project& project, string_view op, const json::object& arg
         auto t_answer = clock::now();
         verify_snapshot(project.root, inv);
         db.exec("COMMIT");
+        db.erase();
         if (profile) {
             auto ms = [](clock::time_point a, clock::time_point b) {
                 return std::chrono::duration<double, std::milli>(b - a).count();
@@ -624,7 +625,7 @@ json::object run(const Project& project, string_view op, const json::object& arg
     }
     if (op == "rebuild") {
         confirm({{"action","rebuild"},{"project",scalar(db,"SELECT project FROM meta")}});
-        db.exec("UPDATE meta SET snapshot=''; DELETE FROM guard_results");
+        db.exec("UPDATE meta SET snapshot='',staged_digest=''; DELETE FROM guard_results");
     }
     db.exec("SAVEPOINT inference");
     try {

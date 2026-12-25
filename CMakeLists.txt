@@ -143,7 +143,8 @@ if(BUILD_TESTING)
     --allow-missing-parser)
   add_test(NAME roadmap COMMAND Python3::Interpreter
     "${CMAKE_CURRENT_SOURCE_DIR}/tests/roadmap.py" $<TARGET_FILE:repomem> -v)
-  set_tests_properties(snapshot first_slice content_checks secret_filter memory structure evaluation changes change_aware roadmap PROPERTIES TIMEOUT 60)
+  set_tests_properties(snapshot first_slice content_checks memory structure evaluation changes change_aware roadmap PROPERTIES TIMEOUT 60)
+  set_tests_properties(secret_filter PROPERTIES TIMEOUT 180)
   find_program(NODE_EXECUTABLE node)
   if(NODE_EXECUTABLE)
     add_test(NAME node_client COMMAND "${NODE_EXECUTABLE}"

@@ -1,5 +1,8 @@
 #include "adapters/sqlite.hpp"
 
+#include <cstdio>
+#include <cstdlib>
+
 namespace lore {
 string scalar(Database& db, const char* sql) {
     Statement stmt(db, sql);
@@ -23,10 +26,14 @@ constexpr auto passed_table = R"SQL(
                 mtime_sec INTEGER, mtime_nsec INTEGER, ctime_sec INTEGER, ctime_nsec INTEGER,
                 content_sha256 TEXT);
 )SQL";
+// Kept in meta.staged_digest, a column of schema 5 that is otherwise unused. Every build gives an index write a new
+// generation and a purge a new project, so a write by an older build no longer matches.
+constexpr auto current_state = "SELECT 'erased:' || project || ':' || generation FROM meta";
 }
 
 void Database::migrate() {
     auto version = scalar(*this, "PRAGMA user_version");
+    const bool created = version == "0";
     if (version == "0") {
         if (scalar(*this, "SELECT count(*) FROM sqlite_master") != "0") throw Error("storage_corrupt");
         exec("CREATE TABLE meta(project TEXT, snapshot TEXT, model TEXT, generation TEXT);"
@@ -84,6 +91,7 @@ void Database::migrate() {
             ALTER TABLE meta ADD COLUMN git_identity TEXT DEFAULT '';
             PRAGMA user_version=5;
         )SQL");
+        if (created) mark_erased();
     } else if (version != "5") {
         throw Error("unsupported_schema");
     }
@@ -111,6 +119,50 @@ void Database::forget_passed() {
     exec(passed_table);
     passed.hashes.clear();
     passed.current = false;
+}
+
+bool Database::erased() const {
+    Statement mark(*this, "SELECT COALESCE(staged_digest,'') FROM meta");
+    Statement state(*this, current_state);
+    if (!mark.row() || !state.row()) throw Error("storage_corrupt");
+    return mark.text(0) == state.text(0);
+}
+
+void Database::mark_erased() {
+    exec("UPDATE meta SET staged_digest='erased:' || project || ':' || generation");
+}
+
+void Database::request_erase() {
+    // Without a condition this would write even if there are none, and fail while another program is reading.
+    exec("DELETE FROM receipts WHERE 1");
+    leftover = scalar(*this, current_state);
+}
+
+void Database::erase() {
+    if (leftover.empty()) return;
+    bool done = false;
+    try {
+        // The answer is ready, so do not wait long for another program that is reading the database.
+        sqlite3_busy_timeout(get(), 250);
+        // Drops the words that deleted rows leave in the search index, then the pages that held them.
+        exec("INSERT INTO docs(docs) VALUES('optimize'); VACUUM");
+        // Only if something else turned on write-ahead logging: the old pages stay until all of the log is copied.
+        {
+            Statement log(*this, "PRAGMA wal_checkpoint(TRUNCATE)");
+            done = log.row() && !log.number(0);
+        }
+        if (done) {
+            // Not if another process has written since the commit.
+            Statement mark(*this, "UPDATE meta SET staged_digest=?1 "
+                                  "WHERE 'erased:' || project || ':' || generation=?1");
+            mark.bind(1, leftover);
+            mark.write();
+        }
+    } catch (const Error&) {
+        done = false;
+    }
+    leftover.clear();
+    if (std::getenv("BRANCHLORE_PROFILE")) std::fprintf(stderr, "profile_erase done=%d\n", done);
 }
 
 void Database::store_passed(const Inventory& inv) {
@@ -149,14 +201,17 @@ Index refresh(Database& db, const Inventory& inv, Embeddings& embeddings, const 
         result.generation = meta.text(3);
         result.changed = meta.number(4);
     }
+    bool erase = !db.erased();
     if (snapshot != inv.snapshot || (!embeddings.key.empty() && model != embeddings.key)) {
-        update_files(db, inv, embeddings, snapshot.empty() || model != embeddings.key);
+        if (update_files(db, inv, embeddings, snapshot.empty() || model != embeddings.key)) erase = true;
+        if (!erase) db.mark_erased();
         record_facts(db, inv);
         Statement meta(db, "SELECT generation,changed FROM meta");
         if (!meta.row()) throw Error("storage_corrupt");
         result.generation = meta.text(0);
         result.changed = meta.number(1);
     }
+    if (erase) db.request_erase();
     if (!match.empty()) {
         Statement search(db, "SELECT path FROM docs WHERE docs MATCH ? ORDER BY bm25(docs,3,1), path");
         search.bind(1, match);
