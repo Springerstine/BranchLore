@@ -434,6 +434,323 @@ string unquoted_assigned_value(const string& text, size_t begin) {
 
 bool blank(char c) { return c == ' ' || c == '\t'; }
 
+// Which parts of a source file are code, as opposed to comments and strings. Where it is unsure it says that it is not
+// code, so that the stricter rules for text apply.
+class CodeParts {
+    const string& text;
+    const string suffix;
+    std::vector<bool> code;
+
+    bool any(std::initializer_list<string_view> suffixes) const {
+        return std::find(suffixes.begin(), suffixes.end(), suffix) != suffixes.end();
+    }
+    bool c_family() const { return any({".c", ".h", ".cc", ".cpp", ".cxx", ".hpp", ".hh", ".hxx"}); }
+    bool javascript() const { return any({".js", ".mjs", ".cjs", ".ts", ".mts", ".cts"}); }
+
+    void read() {
+        const bool python = suffix == ".py", rust = suffix == ".rs";
+        const bool directives = c_family() || any({".cs", ".swift"});
+        const bool nested = rust || any({".kt", ".kts", ".swift", ".scala"});
+        const bool raw_backtick = javascript() || suffix == ".go";
+        const size_t size = text.size();
+        code.assign(size, false);
+        if (directives && text.find("#if 0") != none) return;
+        auto at = [&](size_t i, string_view s) { return text.compare(i, s.size(), s) == 0; };
+        auto past = [&](size_t i, const string& s) {
+            const auto end = text.find(s, i);
+            return end == none ? size : end + s.size();
+        };
+        auto line_end = [&](size_t i) { while (i < size && text[i] != '\n' && text[i] != '\r') ++i; return i; };
+        bool line_start = true;
+        for (size_t i = 0; i < size; ) {
+            const char c = text[i];
+            if (python ? c == '#' : at(i, "//") || (directives && line_start && c == '#')) {
+                i = line_end(i);
+                continue;
+            }
+            if (javascript() && at(i, "</")) {   // JSX has text without quotes.
+                code.assign(size, false);
+                return;
+            }
+            if (!python && at(i, "/*")) {
+                int depth = 1;
+                for (i += 2; i < size && depth; ) {
+                    if (at(i, "*/")) { --depth; i += 2; }
+                    else if (nested && at(i, "/*")) { ++depth; i += 2; }
+                    else ++i;
+                }
+                continue;
+            }
+            if (c == '"' || c == '\'' || (c == '`' && raw_backtick)) {
+                size_t start = i;
+                while (start && (ident_char(text[start - 1]) || string_view("#@$").find(text[start - 1]) != string_view::npos))
+                    --start;
+                const auto prefix = string_view(text).substr(start, i - start);
+                if (rust && c == '"' && prefix.starts_with("r#")) {
+                    i = past(i + 1, '"' + string(prefix.size() - 1, '#'));
+                } else if (c == '"' && prefix.ends_with("R") && directives) {
+                    const auto open = text.find('(', i);
+                    i = open == none ? size : past(open, ')' + text.substr(i + 1, open - i - 1) + '"');
+                } else if (c != '`' && at(i, string(3, c))) {
+                    i = past(i + 3, string(3, c));
+                } else if (c == '"' && prefix.find('@') != string_view::npos) {
+                    for (++i; i < size && (text[i] != '"' || at(i, "\"\"")); ) i += text[i] == '"' ? 2 : 1;
+                    ++i;
+                } else {
+                    const bool lines = c == '`' || (c == '"' && rust), escapes = c != '`' || suffix != ".go";
+                    size_t end = i + 1;
+                    while (end < size && text[end] != c && (lines || (text[end] != '\n' && text[end] != '\r')))
+                        end += escapes && text[end] == '\\' ? 2 : 1;
+                    const bool closed = end < size && text[end] == c;
+                    // A Rust lifetime, or an apostrophe in text.
+                    if (!closed ? !lines : rust && c == '\'' && end - i > 5 && text[i + 1] != '\\') { ++i; continue; }
+                    i = end + 1;
+                }
+                line_start = false;
+                continue;
+            }
+            if (c == '\n' || c == '\r') line_start = true;
+            else if (!blank(c)) line_start = false;
+            code[i++] = true;
+        }
+    }
+
+public:
+    CodeParts(const string& text, const string& path) : text(text), suffix(lower(fs::path(path).extension().string())) {}
+
+    // Languages in which an unquoted value is always an expression or a type. Not those that mix in text without
+    // quotes, such as PHP, Ruby and JSX.
+    bool known() const {
+        return c_family() || javascript() ||
+               any({".rs", ".go", ".py", ".java", ".kt", ".kts", ".swift", ".scala", ".cs"});
+    }
+    bool rust() const { return suffix == ".rs"; }
+    bool contains(size_t i) {
+        if (code.empty()) read();
+        return i < code.size() && code[i];
+    }
+};
+
+bool plain_word(string_view word) { return !digit_run(word) && !random_part(word); }
+
+// Reads one expression or type in code, such as Kind::Secret, &TokenName or map.get("token")?.trim(). It fails on
+// anything else, and on every literal that could be the credential itself or a default for it. It also fails on
+// name(argument), Name[argument] and most lower-case names, which look the same as a value in text.
+class CodeValue {
+    const string& text;
+    const bool rust;
+    const string_view key, name;   // The word that matched, and the whole name around it.
+    const bool gets_value;         // Whether the name gets the value, or is the first part of it.
+    size_t i;
+    const size_t limit;
+    bool called = false;
+
+    char peek(size_t ahead = 0) const { return i + ahead < limit ? text[i + ahead] : '\0'; }
+    bool next(string_view s) const { return text.compare(i, s.size(), s) == 0; }
+    string_view word() {
+        const size_t begin = i;
+        if (ident_start(peek())) while (ident_char(peek())) ++i;
+        return string_view(text).substr(begin, i - begin);
+    }
+    bool space() {
+        bool line = false;
+        for (; blank(peek()) || peek() == '\n' || peek() == '\r'; ++i) line = line || !blank(peek());
+        return line;
+    }
+
+    // A string argument is harmless if it is empty, one character, a placeholder, or a format with little else in it.
+    // Some functions take a name, a path or a message, never the value.
+    bool harmless(string value, string_view callee, bool only) const {
+        if (value.size() <= 1 || placeholder_value(value)) return true;
+        for (auto takes_name : {"get", "var", "var_os", "getenv", "header", "expect", "join"})
+            if (only && callee == takes_name) return plain_word(value);
+        const auto whole = value.size();
+        for (size_t at = 0; (at = value.find('{', at)) != none; ) {
+            const auto close = value.find('}', at);
+            if (close == none) return false;
+            value.erase(at, close - at + 1);
+        }
+        return value.size() < whole && value.size() < 8;
+    }
+
+    // Reads the arguments of a call or an index, from its opening bracket.
+    bool arguments(string_view callee) {
+        const size_t index = peek() == '[' ? i : none;
+        std::vector<string_view> calls;
+        string_view last = callee;
+        do {
+            const char c = peek();
+            if (c == '\0' || c == '\\' || (c == '/' && (peek(1) == '/' || peek(1) == '*')) || c == '#') return false;
+            if (c == '"' || c == '\'' || c == '`') {
+                size_t end = i + 1;
+                while (end < limit && text[end] != c && text[end] != '\n' && text[end] != '\r')
+                    end += text[end] == '\\' ? 2 : 1;
+                const bool closed = end < limit && text[end] == c;
+                if (rust && c == '\'' && (!closed || (end - i > 5 && text[i + 1] != '\\'))) { ++i; continue; }
+                if (!closed) return false;
+                const auto before = text.find_last_not_of(" \t\r\n&", i - 1);
+                const auto after = text.find_first_not_of(" \t\r\n", end + 1);
+                const bool key_of_index = before == index;
+                const bool only = after != none && (key_of_index ? text[after] == ']' : text[before] == '(' && text[after] == ')');
+                if (!harmless(text.substr(i + 1, end - i - 1), key_of_index ? "get" : calls.back(), only)) return false;
+                i = end + 1;
+                last = {};
+            } else if (token_char(c)) {
+                const size_t begin = i;
+                while (token_char(peek())) ++i;
+                last = string_view(text).substr(begin, i - begin);
+                if (last.size() >= 8 && (!plain_word(last) || digit_char(last[0]) || last.find('-') != string_view::npos))
+                    return false;
+            } else {
+                if (c == '(' || c == '[' || c == '{') calls.push_back(c == '(' ? last : string_view{});
+                else if (c == ')' || c == ']' || c == '}') calls.pop_back();
+                if (!blank(c) && c != '!') last = {};
+                ++i;
+            }
+        } while (!calls.empty());
+        return true;
+    }
+
+    // Reads type arguments such as <Vec<u8>, &'a str>.
+    bool generic() {
+        int depth = 0;
+        do {
+            const char c = peek();
+            if (c == '<') ++depth;
+            else if (c == '>') --depth;
+            else if (ident_start(c)) { if (!plain_word(word())) return false; continue; }
+            else if (c == '\0' || (c == '\'' && !rust)) return false;
+            else if (!digit_char(c) && string_view(" ,:&'[]?.").find(c) == string_view::npos) return false;
+            ++i;
+        } while (depth);
+        return true;
+    }
+
+    // Whether nothing after the value can add to it, such as `or "..."` or a body in braces.
+    bool ends() {
+        const bool line = space();
+        const char c = peek();
+        if (i >= text.size() || (c && string_view(",;)]}").find(c) != string_view::npos)) return true;
+        if (c == '=' && peek(1) != '=' && peek(1) != '>') {
+            ++i;
+            space();
+            if (!next("\"\"")) return read(true);
+            i += 2;
+            return ends();
+        }
+        if (!line) return false;
+        const auto begin = i;
+        const auto after = word();
+        i = begin;
+        for (auto more : {"or", "and", "if", "else"}) if (after == more) return false;
+        return !after.empty() || c == '#' || c == '@';
+    }
+
+    // The same for a value that no name gets. A literal on this line, at the start of the next, or later in the same
+    // statement or argument list could belong to it.
+    bool no_literal_follows() {
+        const auto body = text.find_first_not_of(" \t\r\n", i);
+        if (body == none) return true;
+        if (text[body] == '{' && !called) return false;
+        const auto line = std::min(text.find('\n', i), text.size());
+        const auto next_line = std::min(text.find_first_not_of(" \t\r\n", line), text.size());
+        bool open = true, arm = false;
+        for (int depth = 0; i < line || i <= next_line || open; ++i) {
+            if (i >= text.size()) return true;
+            const char c = peek();
+            if (!c || c == '"' || c == '\'' || c == '`') return false;
+            if (c == '(' || c == '[') ++depth;
+            else if (c == ')' || c == ']') --depth;
+            arm = arm || next("=>");
+            if (depth < 0 || c == ';' || c == '{' || c == '}' || (arm && !depth && c == ',')) open = false;
+        }
+        return true;
+    }
+
+    bool read(bool assigned) {
+        while (peek() == '&' || peek() == '*') ++i;
+        auto part = word();
+        if (part.empty() || !plain_word(part)) return false;
+        const auto first = part;
+        bool upper = ident_has_upper(part), scoped = false, joined = false;
+        for (;;) {
+            const size_t end = i;
+            const bool line = space();
+            const bool pointer = next("->") && ident_start(peek(2));
+            if (next("::") || pointer || (peek() == '.' && ident_start(peek(1)))) {
+                const bool scope = next("::");
+                scoped = scoped || scope;
+                i += scope || pointer ? 2 : 1;
+                if (peek() == '<') { if (!generic()) return false; continue; }
+                if (scope && peek() == '~') ++i;   // A C++ destructor.
+                part = word();
+                if (part.empty() || !plain_word(part)) return false;
+                upper = upper || ident_has_upper(part);
+                joined = joined || !scope || called || upper || peek() == '(';
+                continue;
+            }
+            i = end;
+            const char c = peek();
+            if (line && c != '\n' && c != '\r' && !blank(c)) return false;
+            if (c == '(' || (c == '!' && peek(1) == '(')) {
+                const bool macro = c == '!';
+                i += macro;
+                const size_t begin = i;
+                if (!arguments(part)) return false;
+                // A plain call with an argument could be a value with brackets in it.
+                if (!joined && !macro && i - begin > 2) return false;
+                called = true;
+                part = {};
+            } else if (c == '<' && !called) {
+                if (!generic()) return false;
+                upper = true;
+            } else if (c == '[' && peek(1) == ']') {
+                i += 2;
+                upper = true;
+            } else if (c == '[' && joined) {
+                if (!arguments({})) return false;
+            } else if ((c == '?' || c == '!') && peek(1) != '=' && peek(1) != c) {
+                ++i;
+            } else break;
+        }
+        // Too short for a credential, the same name, or one that ends in the same word.
+        const bool same = !scoped && (first.size() < 8 || first == name || first.ends_with("_" + string(key)));
+        if (!assigned && !joined && !called && !upper && !same) return false;
+        return gets_value ? ends() : no_literal_follows();
+    }
+
+public:
+    CodeValue(const string& text, size_t i, string_view key, string_view name, bool gets_value, bool rust)
+        : text(text), rust(rust), key(key), name(name), gets_value(gets_value), i(i), limit(std::min(text.size(), i + 2048)) {}
+    bool harmless_code() { return read(false); }
+    size_t position() const { return i; }
+};
+
+// The whole name around text[pos, pos + len).
+string_view name_around(const string& text, size_t pos, size_t len) {
+    size_t begin = pos, end = pos + len;
+    while (begin && ident_char(text[begin - 1])) --begin;
+    while (end < text.size() && ident_char(text[end])) ++end;
+    return string_view(text).substr(begin, end - begin);
+}
+
+// A sentence, which a passphrase of random words is not: at least four words, with an article or a verb such as `is`.
+bool sentence(string_view value) {
+    size_t words = 0;
+    bool joining = false;
+    while (!value.empty()) {
+        const auto space = value.find(' ');
+        auto part = value.substr(0, space);
+        value.remove_prefix(space == string_view::npos ? value.size() : space + 1);
+        while (!part.empty() && string_view(",.:;!?").find(part.back()) != string_view::npos) part.remove_suffix(1);
+        if (part.empty() || !(upper_char(part[0]) || lower_char(part[0])) ||
+            !std::all_of(part.begin() + 1, part.end(), lower_char)) return false;
+        ++words;
+        for (auto word : {"a", "an", "the", "is", "are", "was", "were", "not"}) joining = joining || part == word;
+    }
+    return words >= 4 && joining;
+}
+
 // Reads the string literal at `i`, with an optional prefix such as b, rb, f, @, $, L or r#. Triple quotes may put a
 // single-line value on its own line. What an interpolated string takes from variables is left out.
 std::optional<string> string_literal(const string& text, size_t i) {
@@ -492,9 +809,10 @@ size_t after_type(const string& text, size_t i) {
     return none;
 }
 
-// True for a literal given to a name that ends at `i` in a way that assigned_secret does not read: after `:=` or `=>`,
+// True for a literal given to a name around `pos` that ends at `i` in a way that assigned_secret does not read: after `:=` or `=>`,
 // after a type, with a string prefix, in triple quotes or in backticks.
-bool declared_literal(const string& text, size_t i, bool camel, const string& path, size_t& work) {
+bool declared_literal(const string& text, size_t pos, size_t i, bool camel, const string& path, CodeParts& parts,
+                      size_t& work) {
     auto skip = [&]() { while (i < text.size() && blank(text[i])) ++i; };
     auto next = [&](string_view sign) { return text.compare(i, sign.size(), sign) == 0; };
     if (i < text.size() && (text[i] == '"' || text[i] == '\'')) ++i;
@@ -545,12 +863,16 @@ bool declared_literal(const string& text, size_t i, bool camel, const string& pa
                    value.find('$') == string::npos;
         return ident_name(value) && random_part(value);
     }
-    return literal->size() >= 8 && !reference_value(*literal, true, false);
+    if (literal->size() < 8 || reference_value(*literal, true, false)) return false;
+    // A match arm that turns an enum variant such as Error::Secret into a sentence.
+    return !(arrow && !camel && pos >= 2 && text.compare(pos - 2, 2, "::") == 0 && upper_char(text[pos]) &&
+             lower_char(text[pos + 1]) && sentence(*literal) && parts.known() && parts.contains(pos));
 }
 
 // The start of an assignment that gives a literal to a password, secret, token or API key.
 size_t assigned_secret(const string& text, const string& lower_text, const string& path, bool other_forms) {
     const bool config = config_path(path);
+    CodeParts parts(text, path);
     // Values that contain each other could make this quadratic. No real file comes near the limit, so stop and exclude.
     size_t work = 0;
     constexpr size_t most = size_t{16} << 20;
@@ -562,17 +884,20 @@ size_t assigned_secret(const string& text, const string& lower_text, const strin
                 // dbPassword and APIToken, but not tokens or passwordless.
                 const bool camel = !whole && upper_char(text[pos]) && lower_char(text[pos + 1]) &&
                                    (i == text.size() || !name_char(text[i]));
-                if ((whole || camel) && (declared_literal(text, i, camel, path, work) || work > most)) return pos;
+                if ((whole || camel) && (declared_literal(text, pos, i, camel, path, parts, work) || work > most))
+                    return pos;
                 continue;
             }
             if (!whole) continue;
             if (i < text.size() && (text[i] == '"' || text[i] == '\'')) ++i;
             while (i < text.size() && blank(text[i])) ++i;
             if (i >= text.size() || (text[i] != '=' && text[i] != ':')) continue;
+            const bool path_start = text.compare(i, 2, "::") == 0;
             ++i;
             while (i < text.size() && blank(text[i])) ++i;
             string value;
             bool quoted = false;
+            size_t start = i;
             if (i < text.size() && (text[i] == '"' || text[i] == '\'')) {
                 quoted = true;
                 char quote = text[i++];
@@ -582,7 +907,14 @@ size_t assigned_secret(const string& text, const string& lower_text, const strin
             } else {
                 value = unquoted_assigned_value(text, i);
             }
-            if (value.size() >= 8 && !reference_value(value, quoted, config)) return pos;
+            if (value.size() >= 8 && !reference_value(value, quoted, config)) {
+                const auto name = name_around(text, pos, key.size());
+                if (path_start) start = name.data() - text.data();
+                if (quoted || !parts.known() || !parts.contains(start)) return pos;
+                CodeValue code(text, start, key, name, !path_start, parts.rust());
+                if (!code.harmless_code()) return pos;
+                work += code.position() - start;
+            }
             if ((work += value.size()) > most) return pos;
         }
     }

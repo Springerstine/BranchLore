@@ -2,7 +2,7 @@
 list of excluded entries.
 
 Every credential here is made up and put together at run time, so this file has none in it.
-Set BRANCHLORE_PREVIOUS_EXE to an earlier build to run the test that shares a database with it.
+Set BRANCHLORE_PREVIOUS_EXE to an earlier build to run the tests that share a database with it.
 """
 import json
 import os
@@ -148,13 +148,127 @@ class SecretFilter(unittest.TestCase):
             "longer names": ("a.py", f'my_{"np" + "m_"}{body[:36]} = 1\n{"np" + "m_"}install_all_of_the_packages_in_the_tree = 1'),
         })
 
+    def test_unquoted_code_stays_indexed(self):
+        self.keeps({
+            "parameter type": ("a.rs", f"fn store(&mut self, {SECRET}: SealedName) {{}}"),
+            "reference type": ("a.rs", f"fn check(port: u16, {TOKEN}: &DoorPass) -> bool {{ true }}"),
+            "generic type": ("a.rs", f"struct A {{ {TOKEN}: Option<String>, {SECRET}: Vec<u8> }}"),
+            "typed value": ("a.rs", f"let {TOKEN}: Option<String> = None;"),
+            "typed path": ("a.rs", f"let {TOKEN}: door::Pass = door::Pass::issue();"),
+            "short type": ("a.ts", f"class A {{ find({TOKEN}: string): Partial<Door>; }}"),
+            "enum variant": ("a.rs", f"let row = Row {{ {TOKEN}: Kind::Opening, id }};"),
+            "path call": ("a.rs", f"let {TOKEN} = DoorPass::issue()?;"),
+            "path call with arguments": ("a.rs", f"let {TOKEN} = DoorPass::parse(input, 3)?;"),
+            "path that starts with the word": ("a.rs", f"let next = {TOKEN.title()}::parse(line, start);\n"
+                                               f"if door == {TOKEN.title()}::Opening && open {{ shut(); }}\n"
+                                               f"match {SECRET.title()}::load_from(path) {{ _ => 1 }}"),
+            "c++ members": ("a.cpp", f"void {TOKEN.title()}::reset_all(int start) {{}}\n{TOKEN.title()}::~{TOKEN.title()}() {{}}"),
+            "call chain": ("a.rs", f'let {SECRET} = fields.get("{SECRET}").and_then(Field::as_text).unwrap_or("");'),
+            "call chain on lines": ("a.rs", f'let {TOKEN} = Door::open(id)\n    .await\n    .map_err(|_| Fault::Door)?;'),
+            "file read": ("a.rs", f'let {TOKEN} = fs::read_to_string(dir.join("door-{TOKEN}")).expect("the door {TOKEN}");'),
+            "format": ("a.rs", f'let {TOKEN} = format!("door {{}}", id);'),
+            "same name": ("a.rs", f'json!({{\n    "door_{SECRET}": door_{SECRET},\n    "open": open\n}})'),
+            "same last word": ("a.py", f"connect({PASS}=door_{PASS}, port=1)"),
+            "match arm": ("a.rs", f'match fault {{ Fault::{SECRET.title()} => "the drawer has a {SECRET} note", }}'),
+            "index": ("a.c", f"{PASS} = c->argv[1];"),
+            "named index": ("a.py", f'{PASS} = self.options["DOOR_{PASS.upper()}"]'),
+            "optional chain": ("a.ts", f'const {TOKEN} = request.headers.get("x-door")?.trim();'),
+        })
+
+    def test_literals_in_code_stay_hidden(self):
+        value = WORDS
+        self.hides({
+            "call argument": ("a.rs", f'let {TOKEN} = DoorPass::from("{value}");'),
+            "raw argument": ("a.rs", f'let {TOKEN} = DoorPass::from(r#"{value}"#);'),
+            "argument of a path that starts with the word": ("a.rs", f'open({TOKEN.title()}::from("{value}"));'),
+            "default for such a path": ("a.js", f'open({TOKEN.title()}::load_it(1) || "{value}")'),
+            "body of such a path": ("a.rs", f'open({TOKEN.title()}::FromText {{ text: "{value}" }});'),
+            "next to such a path": ("a.rs", f'open({TOKEN.title()}::PlainText, "{value}");'),
+            "lines after such a path": ("a.rs", f'open({TOKEN.title()}::PlainText,\n    3,\n    "{value}");'),
+            "added to such a path": ("a.rs", f'let next = {TOKEN.title()}::Opening\n    + "{value}";'),
+            "arm of such a path": ("a.rs", f'match next {{ {TOKEN.title()}::Opening =>\n    "{value}", }}'),
+            "later in such an arm": ("a.rs", f'match next {{ {TOKEN.title()}::Opening => door\n    .name()\n    .or("{value}"), }}'),
+            "nested argument": ("a.rs", f'let {TOKEN} = DoorPass::wrap(Some(Text::new("{value}")))?;'),
+            "second argument": ("a.py", f'{TOKEN} = options.get("door", "{value}").strip()'),
+            "default": ("a.rs", f'let {SECRET} = fields.get("{SECRET}").unwrap_or("{value}");'),
+            "default on the next line": ("a.rs", f'let {TOKEN} = DoorPass::load()\n    .unwrap_or("{value}");'),
+            "short default": ("a.rs", f'let {SECRET} = fields.get("{SECRET}").unwrap_or("fake4u");'),
+            "or": ("a.js", f"const {TOKEN} = Door::open() || '{value}';"),
+            "or on the next line": ("a.py", f'connect({TOKEN}=door.open(1).name\n    or "{value}")'),
+            "conditional": ("a.ts", f"const {TOKEN} = door.open(id).ok\n  ? '{value}'\n  : other;"),
+            "body": ("a.rs", f'let {TOKEN} = DoorPass::Raw {{ text: "{value}" }};'),
+            "typed value": ("a.rs", f'let {TOKEN}: Option<String> = Some("{value}".into());'),
+            "same name, other value": ("a.py", f'f(door_{TOKEN}=door_{TOKEN} or "{value}")'),
+            "comment in a call": ("a.rs", f'let {TOKEN} = DoorPass::load(1 /* " */, "{value}");'),
+            "format": ("a.rs", f'let {TOKEN} = format!("{value}{{}}", id);'),
+            "match arm": ("a.rs", f'match kind {{ Kind::{SECRET.title()} => "{value}", }}'),
+            "match arm with random words": ("a.rs", f'match kind {{ Kind::{SECRET.title()} => "fake horse lamp river", }}'),
+            "sentence for a plain name": ("a.rs", f'let {SECRET} = "the drawer is not a door";'),
+            "sentence for a key": ("a.php", f"<?php $a = [Key::{PASS.title()} => 'the drawer is not a door'];"),
+            "random name": ("a.rs", f"let {TOKEN} = Kind::{MIXED};"),
+        })
+
+    def test_code_shapes_in_text_stay_hidden(self):
+        shapes = {"closing bracket": "FakePhrase)", "path": "Fake::Phrase::Only", "call": "Fake::phrase(only)",
+                  "question mark": "FakePhrase?", "same last word": f"fake_{PASS}", "chain": "fake.phrase(only).again()"}
+        places = {
+            "line comment": ("a.rs", "// {}"), "after a quote": ("a.rs", "let q = '\"'; // {}"), "block": ("a.go", "/*\n{}\n*/"),
+            "nested block": ("a.rs", "/* /* a */\n{}\n*/"), "string": ("a.c", 'x = "host {} port";'),
+            "raw string": ("a.rs", 'let x = r#"\n"a" {}\n"#;'), "lines": ("a.rs", 'let x = "\n{}\n";'),
+            "python comment": ("a.py", "x = 1  # don't\ny = 2  # {}"), "docstring": ("a.py", '"""It\'s\n\n{}\n"""'),
+            "backtick": ("a.js", "const x = `${{a}}\n{}\n`;"), "go raw": ("a.go", "var a = `\\`\n// {}"),
+            "verbatim": ("a.cs", 'var x = @"a ""\n{}\n";'), "c++ raw": ("a.cpp", 'auto x = R"q(\n"{}\n)q";'),
+            "directive": ("a.c", "#error {}"), "disabled code": ("a.c", "#if 0\n{}\n#endif"),
+            "jsx": ("a.js", "f(<p>\n{}\n</p>);"), "jsx file": ("a.tsx", "{}"), "php": ("a.php", "{}"),
+            "text": ("a.txt", "{}"), "markdown": ("a.md", "{}"), "yaml": ("a.yaml", "{}"), "shell": ("a.sh", "{}"),
+        }
+        self.hides({f"{place}, {shape}": (name, form.format(f"{PASS}: {value}"))
+                    for place, (name, form) in places.items() for shape, value in shapes.items()})
+
+    def test_hidden_values_never_reach_an_answer(self):
+        (self.root / "hidden.rs").write_text(f'fn doorway() {{ let {TOKEN} = DoorPass::from("{WORDS}"); }}\n')
+        (self.root / "shown.rs").write_text(f"fn doorway() {{ let {TOKEN} = DoorPass::issue()?; }}\n")
+        calls = [{"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
+                     "protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "t", "version": "1"}}},
+                 {"jsonrpc": "2.0", "method": "notifications/initialized"},
+                 {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {
+                     "name": "context", "arguments": {"task": f"doorway {WORDS}", "budget": {"bytes": 8192}}}}]
+        command = [EXE, "mcp", "--root", str(self.root), "--state-dir", str(self.state)]
+        reply = json.loads(subprocess.run(command, input="".join(json.dumps(call) + "\n" for call in calls), text=True,
+                                          capture_output=True, timeout=30).stdout.splitlines()[-1])
+        answers = [reply["result"]["content"][0]["text"]]
+        answers += [self.run_cli("context", "--task", f"doorway {WORDS}", "--budget-bytes", "8192", *flags)
+                    for flags in ((), ("--compact",), ("--grouped",))]
+        for answer in answers:
+            answer = json.loads(answer)
+            answer.pop("task", None)
+            self.assertIn("shown.rs", json.dumps(answer))
+            self.assertNotIn("hidden.rs", json.dumps(answer))
+            self.assertNotIn(f'from(\\"{WORDS}', json.dumps(answer))
+        listing = self.run_cli("status", "--excluded")
+        self.assertIn("hidden.rs", listing)
+        self.assertNotIn(WORDS, listing)
+        self.assertEqual(self.leftovers(WORDS), 0)
+
+    @unittest.skipUnless(PREVIOUS, "BRANCHLORE_PREVIOUS_EXE is not set")
+    def test_new_rules_apply_to_an_existing_database(self):
+        (self.root / "code.rs").write_text(f"fn doorway() {{ let {TOKEN} = DoorPass::issue()?; }}\n")
+        (self.root / "hidden.rs").write_text(f'fn doorway() {{ let {TOKEN} = DoorPass::from("{WORDS}"); }}\n')
+        self.run_cli("index", exe=PREVIOUS)
+        self.assertEqual(json.loads(self.run_cli("status", exe=PREVIOUS))["excluded"], 2)
+        found = json.loads(self.run_cli("context", "--task", "doorway", "--budget-bytes", "8192"))["evidence"]
+        self.assertEqual({entry["path"] for entry in found}, {"code.rs"})
+        self.assertEqual(set(self.listed()), {"hidden.rs"})
+
     def test_hostile_input_is_quick(self):
         size = 4 * 1024 * 1024 - 64
         begin = "-----" + "BEGIN "
-        for unit in ("http://a ", "eyJ", "eyJ.", begin, f"{TOKEN}=(", f"{TOKEN}=a.b(", f'{TOKEN}=f"', f"{TOKEN}:=",
-                     f'{TOKEN}="""', f"{TOKEN}=`${{", f"a{TOKEN.title()}=x ", f"{PASS}: List[", f"a{TOKEN.title()}=(", f"{PASS}: a",
-                     "SG."):
-            for name in ("a.py", "a.sh"):
+        text = ("http://a ", "eyJ", "eyJ.", begin, f"{TOKEN}=(", f"{TOKEN}=a.b(", f'{TOKEN}=f"', f"{TOKEN}:=",
+                f'{TOKEN}="""', f"{TOKEN}=`${{", f"a{TOKEN.title()}=x ", f"{PASS}: List[", f"a{TOKEN.title()}=(", f"{PASS}: a",
+                "SG.")
+        code = (f"{TOKEN}=A::b(", f"{TOKEN}=A::b<", f"{TOKEN}=A::b\n", f"{TOKEN}=A.b('x')", 'R"', "/*", "a'")
+        for units, names in ((text, ("a.py", "a.sh")), (code, ("a.rs", "a.cpp"))):
+            for unit, name in ((unit, name) for unit in units for name in names):
                 with self.subTest(unit, name=name):
                     path = self.root / name
                     path.write_text((unit * (size // len(unit) + 1))[:size] + "\n")

@@ -226,8 +226,9 @@ and MCP server.
 
 ### Grouped results and focused reads
 
-Add `--grouped` to `--compact` to reduce repeated paths and overlapping
-context. First find a match, then request context for just that location:
+Use `--grouped` to reduce repeated paths and overlapping context. It is a form
+of compact search and implies `--compact`, with the same limits and the same
+default budget. First find a match, then request context for just that location:
 
 ```sh
 build/repomem context --compact --grouped --root tests/fixtures/registry \
@@ -397,6 +398,25 @@ nothing from a variable or command. In source files, camelCase names, dotted
 member access, quoted environment lookups, empty or quoted-argument calls and
 placeholders stay indexed, but a mixed-case value that looks random is treated
 as a literal.
+
+Rust, Go, Python, Java, Kotlin, Swift, Scala, C#, C, C++, JavaScript and
+TypeScript files also keep these unquoted values, outside comments and strings:
+
+- types and paths, such as `SecretName` before a closing bracket,
+  `Option<String>` and `Kind::Token`
+- calls on a path or value, such as `Pass::load(path)?` and
+  `map.get("token").unwrap_or("")`, also when the path itself starts with one of
+  the words, such as `Token`
+- a variable with the same name or the same last word, such as `db_secret` for
+  `"db_secret"` and `auth_password` for `password`
+
+They are not kept if a string in the call could be the credential or a default
+for it, or if more follows, such as `|| "..."`. A Rust match arm that turns an
+enum variant such as `Error::Secret` into a sentence is kept too. Some ordinary
+code is still excluded because it looks the same as a value in text: plain calls
+with arguments such as `parse(line, start)`, types such as `Optional[str]`, and
+other lower-case names, such as `secret_value` for `secret`.
+
 A user file that quotes a full private-key
 marker is excluded, including when the marker sits in JSON, a comment, a diff
 line, or a CR-only file. BranchLore's own sources split those marker literals

@@ -700,6 +700,26 @@ class Slice(unittest.TestCase):
         path.write_text("a\nneedleOne\n\nchanged\n")
         self.query("needleOne", *flags, *focus, error="invalid_focus")
 
+    def test_grouped_implies_compact(self):
+        plain = subprocess.check_output(self.command("context", "--task", "stale", "--grouped"))
+        both = subprocess.check_output(self.command("context", "--task", "stale", "--compact", "--grouped"))
+        self.assertEqual(plain, both)
+        self.assertIn("rows", json.loads(plain))
+        focus = ["--grouped", "--focus", "check.txt:2", "--around", "1"]
+        self.assertEqual(self.query("stale", *focus), self.query("stale", "--compact", *focus))
+        (self.root / "many.txt").write_text("manyMarker filler\n" * 1000)
+        self.assertLessEqual(len(subprocess.check_output(self.command("context", "--task", "manyMarker", "--grouped"))), 4096)
+        self.query("stale", "--grouped", "--delta", "on", error="invalid_arguments")
+        self.query("stale", "--grouped", "--view", "repo_map", error="invalid_arguments")
+        tools = [subprocess.run(self.command("mcp", *flags), text=True, capture_output=True, timeout=10, input="".join(
+            json.dumps({"jsonrpc": "2.0", **call}) + "\n" for call in (
+                {"id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18", "capabilities": {},
+                                                             "clientInfo": {"name": "grouped", "version": "1"}}},
+                {"method": "notifications/initialized"}, {"id": 2, "method": "tools/list"}))).stdout
+                 for flags in (["--grouped"], ["--compact", "--grouped"])]
+        self.assertIn("focus", tools[0])
+        self.assertEqual(*tools)
+
     def test_grouped_budget_and_coverage(self):
         path = self.root / "quotes.txt"
         path.write_text('quotedMarker "\u00e9"\n' * 14 + "x" * 4097)
