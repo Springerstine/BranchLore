@@ -411,11 +411,14 @@ TypeScript files also keep these unquoted values, outside comments and strings:
   `"db_secret"` and `auth_password` for `password`
 
 They are not kept if a string in the call could be the credential or a default
-for it, or if more follows, such as `|| "..."`. A Rust match arm that turns an
-enum variant such as `Error::Secret` into a sentence is kept too. Some ordinary
-code is still excluded because it looks the same as a value in text: plain calls
-with arguments such as `parse(line, start)`, types such as `Optional[str]`, and
-other lower-case names, such as `secret_value` for `secret`.
+for it, or if more follows, such as `|| "..."`. Braces in a string only count as
+filled in later when the function formats, as in `format!("door {}", id)`, and
+the text around and inside them must be shorter than 8 characters in total. A
+Rust match arm that turns an enum variant such as `Error::Secret` into a
+sentence is kept too. Some ordinary code is still excluded because it looks the
+same as a value in text: plain calls with arguments such as
+`parse(line, start)`, types such as `Optional[str]`, and other lower-case names,
+such as `secret_value` for `secret`.
 
 A user file that quotes a full private-key
 marker is excluded, including when the marker sits in JSON, a comment, a diff

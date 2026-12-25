@@ -37,18 +37,13 @@ class SecretFilter(unittest.TestCase):
 
     def excluded(self, files):
         """The labels of the files that a scan excludes, from {label: (file name, text)}."""
-        for number, (name, text) in enumerate(files.values()):
-            folder = self.root / f"case{number}"
-            folder.mkdir()
-            (folder / name).write_text(f"{text}\nmarkerline\n")
-        return {label for number, label in enumerate(files) if not self.indexed(f"case{number}")}
-
-    def indexed(self, scope):
-        result = subprocess.run([EXE, "context", "--root", str(self.root), "--state-dir", str(self.state), "--task",
-                                 "markerline", "--compact", "--scope", scope], capture_output=True, text=True, timeout=30)
-        if result.returncode:
-            self.assertIn('"invalid_scope"', result.stderr)
-        return result.returncode == 0
+        paths = {label: f"case{number}/{name}" for number, (label, (name, _)) in enumerate(files.items())}
+        for label, path in paths.items():
+            (self.root / path).parent.mkdir()
+            (self.root / path).write_text(f"{files[label][1]}\nmarkerline\n")
+        self.run_cli("index")
+        listed = self.listed()
+        return {label for label, path in paths.items() if path in listed}
 
     def hides(self, files):
         self.assertEqual(set(files) - self.excluded(files), set(), "still indexed")
@@ -167,6 +162,10 @@ class SecretFilter(unittest.TestCase):
             "call chain on lines": ("a.rs", f'let {TOKEN} = Door::open(id)\n    .await\n    .map_err(|_| Fault::Door)?;'),
             "file read": ("a.rs", f'let {TOKEN} = fs::read_to_string(dir.join("door-{TOKEN}")).expect("the door {TOKEN}");'),
             "format": ("a.rs", f'let {TOKEN} = format!("door {{}}", id);'),
+            "format of values": ("a.rs", f'let {TOKEN} = format!("{{:?}}-{{id}}", door);'),
+            "format in other languages": ("a.cpp", f'auto {TOKEN} = fmt::format("{{}}-{{}}", door, id);'),
+            "after a raw string": ("a.rs", f'let slash = r"\\"; let {TOKEN} = DoorPass::issue()?;'),
+            "after a division": ("a.js", f'const half = size / 2; const {TOKEN} = request.headers.get("x-door")?.trim();'),
             "same name": ("a.rs", f'json!({{\n    "door_{SECRET}": door_{SECRET},\n    "open": open\n}})'),
             "same last word": ("a.py", f"connect({PASS}=door_{PASS}, port=1)"),
             "match arm": ("a.rs", f'match fault {{ Fault::{SECRET.title()} => "the drawer has a {SECRET} note", }}'),
@@ -205,7 +204,25 @@ class SecretFilter(unittest.TestCase):
             "match arm with random words": ("a.rs", f'match kind {{ Kind::{SECRET.title()} => "fake horse lamp river", }}'),
             "sentence for a plain name": ("a.rs", f'let {SECRET} = "the drawer is not a door";'),
             "sentence for a key": ("a.php", f"<?php $a = [Key::{PASS.title()} => 'the drawer is not a door'];"),
+            "match arm outside rust": ("a.scala", f'x match {{ case Kind::{SECRET.title()} => "the drawer is not a door" }}'),
             "random name": ("a.rs", f"let {TOKEN} = Kind::{MIXED};"),
+        })
+
+    def test_braces_do_not_hide_a_literal(self):
+        guid = "{" + "0fake0fa-0fak-0fak-0fak-0fake0fake0f" + "}"
+        mixed = "a{" + "F9#kE2mA8pK4" + "}z"
+        values = {"guid": guid, "braces inside": mixed, "word": "{" + WORDS + "}", "escaped": "{{" + WORDS + "}}",
+                  "split": "{fake}{phra}{seon}", "around a hole": "fakephr{}ase"}
+        calls = {
+            "call": ("a.rs", 'let {} = Client::from("{}");'), "chain": ("a.py", '{} = Client.load("{}").value'),
+            "method": ("a.cs", 'var {} = Client.Load("{}").Value;'), "field": ("a.go", 'door.{} = api.New("{}").Value'),
+            "format": ("a.rs", 'let {} = format!("{}");'), "format function": ("a.cpp", 'auto {} = fmt::format("{}");'),
+        }
+        self.hides({f"{call}, {label}": (name, form.replace("{}", TOKEN, 1).replace("{}", value, 1))
+                    for call, (name, form) in calls.items() for label, value in values.items()} | {
+            "nested formats": ("a.rs", f'let {TOKEN} = format!("fake{{}}", format!("phra{{}}", format!("seon{{}}", x)));'),
+            "characters": ("a.rs", f"let {TOKEN} = DoorPass::from([{', '.join(map(repr, WORDS))}]);"),
+            "after a raw argument": ("a.rs", f'let {TOKEN} = format!(r"{{}}\\", "{WORDS}", "a");'),
         })
 
     def test_code_shapes_in_text_stay_hidden(self):
@@ -218,7 +235,20 @@ class SecretFilter(unittest.TestCase):
             "python comment": ("a.py", "x = 1  # don't\ny = 2  # {}"), "docstring": ("a.py", '"""It\'s\n\n{}\n"""'),
             "backtick": ("a.js", "const x = `${{a}}\n{}\n`;"), "go raw": ("a.go", "var a = `\\`\n// {}"),
             "verbatim": ("a.cs", 'var x = @"a ""\n{}\n";'), "c++ raw": ("a.cpp", 'auto x = R"q(\n"{}\n)q";'),
-            "directive": ("a.c", "#error {}"), "disabled code": ("a.c", "#if 0\n{}\n#endif"),
+            "after a raw string": ("a.rs", 'let x = r"\\"; let y = "{}, a";'),
+            "after a raw byte string": ("a.rs", 'let x = br"\\"; let y = "{}, a";'),
+            "after a raw c string": ("a.rs", 'let x = cr"\\"; let y = "{}, a";'),
+            "raw byte string": ("a.rs", 'let x = br#"a " {}, a "#;'), "raw c string": ("a.rs", 'let x = cr#"a " {}, a "#;'),
+            "more hashes": ("a.rs", 'let x = br##"a "# {}, a "##;'), "swift raw": ("a.swift", 'let x = #"a " {}, a "#'),
+            "escaped triple": ("a.py", 'x = """a \\"""\n{}, a\n"""'), "text block": ("a.java", 'x = """\na \\"""\n{}, a\n""";'),
+            "four quotes": ("a.cs", 'var x = """"\na """\n{}, a\n"""";'),
+            "after a last quote": ("a.kt", 'val x = """"a""""; val y = "{}, a"'),
+            "nested quotes": ("a.kt", 'val x = "${{f("{}, a")}}"'), "nested backticks": ("a.js", "x = `${{a ? `{}, a` : 1}}`;"),
+            "backticks after braces": ("a.js", "x = `${{a.map(b => {{ return 1; }}).concat(`{}, a`)}}`;"),
+            "regex after a division": ("a.js", "x = a / 2; f(/{}, a/);"),
+            "regex": ("a.js", "f(/[/]{}, a/);"), "after a regex": ("a.js", "f(/[/\"]/, \"{}, a\");"),
+            "after a long number": ("a.cpp", "int x = 1'000; char y = '\"'; auto z = \"{}, a\";"),
+            "comment on two lines": ("a.c", "// a \\\n{}, a"), "directive": ("a.c", "#error {}"), "disabled code": ("a.c", "#if 0\n{}\n#endif"),
             "jsx": ("a.js", "f(<p>\n{}\n</p>);"), "jsx file": ("a.tsx", "{}"), "php": ("a.php", "{}"),
             "text": ("a.txt", "{}"), "markdown": ("a.md", "{}"), "yaml": ("a.yaml", "{}"), "shell": ("a.sh", "{}"),
         }
@@ -266,7 +296,7 @@ class SecretFilter(unittest.TestCase):
         text = ("http://a ", "eyJ", "eyJ.", begin, f"{TOKEN}=(", f"{TOKEN}=a.b(", f'{TOKEN}=f"', f"{TOKEN}:=",
                 f'{TOKEN}="""', f"{TOKEN}=`${{", f"a{TOKEN.title()}=x ", f"{PASS}: List[", f"a{TOKEN.title()}=(", f"{PASS}: a",
                 "SG.")
-        code = (f"{TOKEN}=A::b(", f"{TOKEN}=A::b<", f"{TOKEN}=A::b\n", f"{TOKEN}=A.b('x')", 'R"', "/*", "a'")
+        code = (f"{TOKEN}=A::b(", f"{TOKEN}=A::b<", f"{TOKEN}=A::b\n", f"{TOKEN}=A.b('x')", 'R"', "/*", "a'", 'br#"')
         for units, names in ((text, ("a.py", "a.sh")), (code, ("a.rs", "a.cpp"))):
             for unit, name in ((unit, name) for unit in units for name in names):
                 with self.subTest(unit, name=name):
