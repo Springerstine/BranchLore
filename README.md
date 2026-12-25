@@ -157,6 +157,7 @@ build/repomem context --root "$repo" --task 'Where are retries configured?' \
 | Command | Purpose |
 |---|---|
 | `index`, `status` | Refresh local state and inspect source mode, coverage, generation and capabilities |
+| `status --excluded` | Also list every excluded or partly indexed entry with the reason |
 | `context`, `expand` | Find evidence and reread selected lines by handle |
 | `explore`, `report` | Guided next steps, or a local HTML graph, architecture, change, or review report |
 | `mcp` | Run the stdio server for one project |
@@ -379,20 +380,56 @@ files are filtered conservatively. A UTF-8 BOM is stripped before the check.
 A file is excluded when it contains a PEM begin marker followed later by a
 private-key end marker (any key type), a PGP private-key block marker,
 an AWS `AKIA` or `ASIA` access-key id, a GitHub token, an OpenAI-style `sk-`
-key, a JWT, a URL with an embedded password (`http`, `https`, `mongodb+srv`,
-`rediss`, `amqps` and the earlier database schemes, including uppercase), or
-a password, secret, token or API-key assignment of at least eight characters.
-JSON keys, compound names such as `DB_PASSWORD`, and unquoted `.env` or YAML
-values are included. Quoted assigned values are treated as secrets unless
-they are known placeholders or a strict uppercase `${VAR}` / `$VAR` template.
-In config files, unquoted identifier-shaped values are treated as literals.
-In source files, camelCase names, dotted member access, quoted environment
-lookups, empty or quoted-argument calls and placeholders stay indexed.
+key, a token with a known prefix from Slack, Stripe, Google, GitLab, npm, PyPI,
+SendGrid, Hugging Face, Docker Hub, DigitalOcean or Shopify, a JWT, a URL with
+an embedded password (`http`, `https`, `mongodb+srv`, `rediss`, `amqps` and the
+earlier database schemes, including uppercase), or a password, secret, token or
+API-key assignment of at least eight characters.
+JSON keys, compound names such as `DB_PASSWORD` or `dbPassword`, and unquoted
+`.env` or YAML values are included. So are assignments with `:=` or `=>`, with
+a type (`password: str = "..."`), and string literals with a prefix such as
+`b"..."`, in triple quotes or in backticks. Quoted assigned values are treated
+as secrets unless they are known placeholders or a strict uppercase `${VAR}` /
+`$VAR` template.
+In config files, unquoted identifier-shaped values are treated as literals. In
+shell scripts, Makefiles and Dockerfiles, so are unquoted values that take
+nothing from a variable or command. In source files, camelCase names, dotted
+member access, quoted environment lookups, empty or quoted-argument calls and
+placeholders stay indexed, but a mixed-case value that looks random is treated
+as a literal.
 A user file that quotes a full private-key
 marker is excluded, including when the marker sits in JSON, a comment, a diff
 line, or a CR-only file. BranchLore's own sources split those marker literals
-so they stay indexed. This is still not a general secret detector: split,
-encoded, custom, or short credentials can be missed.
+so they stay indexed.
+
+When an indexed file becomes excluded, its text is also erased from the database
+file: from the search index, from stored receipts and from unused space. The
+first `index`, `status`, `context`, `expand` or `explore` after an upgrade does
+the same once for text that an older build left behind, and `rebuild` and
+`purge` do it too. This rewrites the file with `VACUUM` after the answer is
+ready, which took about 0.2 seconds for a 9 MiB database, 2 seconds for 83 MiB
+and 5 seconds for 218 MiB. It needs free disk space for a second copy, and extra
+memory of up to that size. If the rewrite fails, for example without enough
+space or while another program reads the database, the answer is still returned
+and the next of these commands tries again. Decisions and reports are kept. If
+an older build changes the index later, the next command erases once more.
+Copies outside the database, such as backups and blocks that the disk has not
+yet reused, are not erased. A deleted file leaves the index without this
+rewrite.
+
+This is still not a general secret detector. Split, encoded, custom or short
+credentials can be missed. Known gaps:
+
+- unquoted mixed-case values made of ordinary words, such as `CorrectHorse`, in
+  a text file or source comment, and a few percent of random mixed-case tokens
+- values inside a call or expression (`getenv("TOKEN", "...")`, `a or "..."`),
+  in a comparison, on the line after the name, or in several assignments at once
+- XML elements, SQL, `#define`, `.netrc`, command-line flags such as
+  `--password X`, and `Authorization: Bearer` headers
+- names where the word is not last (`secretKey`, `tokens`) or is another word
+  (`passphrase`)
+- tokens of other providers, and passwords in URLs with other schemes
+
 Files over 4 MiB and lines over 4,096 bytes reduce reported coverage.
 
 Compact lexical search loads indexed lines only for candidate files and
@@ -415,6 +452,32 @@ and a warning in `unknowns`. Each skipped directory counts once; names and
 contents are not returned. `index` and `status` always report the top-level
 `excluded` count. A search miss does not establish absence in excluded or
 partially indexed files.
+
+`repomem status --root "$repo" --excluded` adds `excluded_entries`, one entry for
+each path that `excluded` and `partial_paths` count:
+
+```json
+{"path":"src/client.py","reason":"secret","rule":"assigned_secret","line":12}
+```
+
+| `reason` | Meaning |
+|---|---|
+| `secret` | A secret rule matched. `rule` is `private_key`, `aws_key`, `github_token`, `api_key`, `jwt`, `url_password`, `assigned_secret` or `provider_token`, and `line` is where the match starts |
+| `hidden_name`, `blocked_name` | The name starts with a dot, or is on the built-in list, such as `build`, `vendor` or `*.pem` |
+| `gitignored` | Git ignores it |
+| `symlink`, `hard_link`, `special_file`, `nested_repository` | Links, devices, sockets and pipes, and folders with their own `.git` |
+| `binary`, `not_utf8` | The content has a NUL byte or is not UTF-8 |
+| `too_large`, `path_too_long`, `name_not_utf8` | Over 4 MiB, over 2,048 bytes, or a name that is not UTF-8 |
+| `long_line` | The file is indexed except for lines over 4,096 bytes. `line` is the first of them |
+
+It never shows the matched value or any text from the file. Only the first match
+found in a file is given, so there may be more. A folder is listed once, with
+`"directory":true`, and its contents are not. The list itself is never cut. It is
+computed during the command and not stored, and no `context`, `expand` or MCP
+result contains it, so agents are not pointed at files that may hold credentials.
+Characters outside printable ASCII are written as `\uXXXX`. A name that is not
+UTF-8 is written with `\xNN` for each such byte and `\\` for a backslash, and has
+`"path_escaped":true`.
 
 ## Structure and history
 

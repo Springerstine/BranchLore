@@ -8,6 +8,8 @@ namespace lore {
 class Database {
     std::unique_ptr<sqlite3, decltype(&sqlite3_close)> db{nullptr, sqlite3_close};
     PassedChecks passed;
+    // The state to mark as erased once erase() is done, or empty if nothing has to be erased.
+    string leftover;
     void load_passed();
 public:
     explicit Database(const fs::path& path) {
@@ -30,6 +32,13 @@ public:
     // Keeps the hashes of files this scan found eligible, and forgets all others.
     void store_passed(const Inventory&);
     void forget_passed();
+    // Whether the last write was by a build that erases, and it finished. Any index write by another build ends this.
+    bool erased() const;
+    void mark_erased();
+    // Asks for erase() to run after COMMIT.
+    void request_erase();
+    // Rewrites the file, so that no deleted text stays in it. If that fails, the next query tries again.
+    void erase();
     sqlite3* get() const { return db.get(); }
     void exec(const char* sql) {
         if (sqlite3_exec(get(), sql, nullptr, nullptr, nullptr) != SQLITE_OK)
@@ -85,7 +94,8 @@ public:
 
 string scalar(Database&, const char* sql);
 json::object object_from(const string&, const char* error = "storage_corrupt");
-void update_files(Database&, const Inventory&, Embeddings&, bool replace);
+// Returns whether it removed a file that is now excluded, so that its text must not stay in the database file.
+bool update_files(Database&, const Inventory&, Embeddings&, bool replace);
 void record_facts(Database&, const Inventory&);
 json::array history(Database&, const Inventory&, const std::vector<const Span*>&);
 }

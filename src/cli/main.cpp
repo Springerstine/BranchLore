@@ -1,12 +1,39 @@
 #include "memory/memory.hpp"
 
 #include <charconv>
+#include <cstdint>
+#include <cstdio>
 #include <fstream>
 #include <iostream>
 #include <set>
 #include <sys/stat.h>
 
 namespace lore {
+namespace {
+// Writes the same JSON without raw control, direction or other characters that could change what a terminal shows.
+string ascii(const string& text) {
+    string result;
+    auto escape = [&](uint32_t unit) {
+        char buffer[16];
+        std::snprintf(buffer, sizeof buffer, "\\u%04x", static_cast<unsigned>(unit));
+        result += buffer;
+    };
+    for (size_t i = 0; i < text.size(); ) {
+        const auto lead = static_cast<unsigned char>(text[i++]);
+        if (lead < 0x7f) { result += static_cast<char>(lead); continue; }
+        uint32_t code = lead < 0x80 ? lead : lead < 0xe0 ? lead & 0x1f : lead < 0xf0 ? lead & 0x0f : lead & 0x07;
+        while (i < text.size() && (static_cast<unsigned char>(text[i]) & 0xc0) == 0x80)
+            code = code << 6 | (static_cast<unsigned char>(text[i++]) & 0x3f);
+        if (code < 0x10000) escape(code);
+        else {
+            escape(0xd800 + ((code - 0x10000) >> 10));
+            escape(0xdc00 + ((code - 0x10000) & 0x3ff));
+        }
+    }
+    return result;
+}
+}
+
 int cli(int argc, char** argv) {
     if (argc < 2) throw Error("missing_operation");
     string op = argv[1];
@@ -23,6 +50,7 @@ int cli(int argc, char** argv) {
             throw Error("duplicate_argument");
         if (flag == "--json" && op != "mcp") continue;
         if ((flag == "--compact" || flag == "--grouped") && (op == "context" || op == "mcp")) continue;
+        if (flag == "--excluded" && op == "status") continue;
         if (++i == argc || !*argv[i]) throw Error("invalid_arguments");
         string value = argv[i];
         if (!utf8(value)) throw Error("invalid_arguments");
@@ -101,6 +129,7 @@ int cli(int argc, char** argv) {
     auto project = bind(root, state, model);
     project.compact = seen.contains("--compact");
     project.grouped = seen.contains("--grouped");
+    project.list_excluded = seen.contains("--excluded");
     project.graph = options.graph;
     project.contrast = options.contrast;
     project.memory = options.memory;
@@ -152,7 +181,8 @@ int cli(int argc, char** argv) {
         return 0;
     }
     auto result = run(project, op, args);
-    std::cout << json::serialize(result) << '\n';
+    const auto text = json::serialize(result);
+    std::cout << (project.list_excluded ? ascii(text) : text) << '\n';
     return result.contains("errors") ? 1 : 0;
 }
 }

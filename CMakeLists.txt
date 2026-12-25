@@ -129,6 +129,8 @@ if(BUILD_TESTING)
     "${CMAKE_CURRENT_SOURCE_DIR}/tests/first_slice.py" $<TARGET_FILE:repomem> -v)
   add_test(NAME content_checks COMMAND Python3::Interpreter
     "${CMAKE_CURRENT_SOURCE_DIR}/tests/content_checks.py" $<TARGET_FILE:repomem> -v)
+  add_test(NAME secret_filter COMMAND Python3::Interpreter
+    "${CMAKE_CURRENT_SOURCE_DIR}/tests/secret_filter.py" $<TARGET_FILE:repomem> -v)
   add_test(NAME memory COMMAND Python3::Interpreter
     "${CMAKE_CURRENT_SOURCE_DIR}/tests/memory.py" $<TARGET_FILE:repomem> -v)
   add_test(NAME structure COMMAND Python3::Interpreter
@@ -142,6 +144,7 @@ if(BUILD_TESTING)
   add_test(NAME roadmap COMMAND Python3::Interpreter
     "${CMAKE_CURRENT_SOURCE_DIR}/tests/roadmap.py" $<TARGET_FILE:repomem> -v)
   set_tests_properties(snapshot first_slice content_checks memory structure evaluation changes change_aware roadmap PROPERTIES TIMEOUT 60)
+  set_tests_properties(secret_filter PROPERTIES TIMEOUT 180)
   find_program(NODE_EXECUTABLE node)
   if(NODE_EXECUTABLE)
     add_test(NAME node_client COMMAND "${NODE_EXECUTABLE}"

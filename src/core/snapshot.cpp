@@ -55,18 +55,18 @@ string without_bom(string text) {
     return text;
 }
 
-bool pem_private_key(string text) {
+constexpr size_t none = string::npos;
+
+// Every rule below returns the offset of its first match, or none.
+size_t pem_private_key(const string& text) {
     // Fail closed on a substring match. Line position, JSON quoting, comments and
     // CR-only files must not hide a key. Marker literals are split so this source stays indexed.
-    text = without_bom(std::move(text));
     const string begin = string("-----") + "BEGIN ";
     const string key = string("PRIVATE ") + "KEY-----";
     const string pgp = string("PGP PRIVATE ") + "KEY BLOCK-----";
-    if (text.find(pgp) != string::npos) return true;
-    for (size_t pos = 0; (pos = text.find(begin, pos)) != string::npos; ++pos) {
-        if (text.find(key, pos + begin.size()) != string::npos) return true;
-    }
-    return false;
+    if (auto at = text.find(pgp); at != none) return at;
+    const auto first = text.find(begin), last = text.rfind(key);
+    return first != none && last != none && first + begin.size() <= last ? first : none;
 }
 
 bool token_char(char c) {
@@ -79,7 +79,7 @@ bool bounded(const string& text, size_t pos, size_t len) {
     return true;
 }
 
-bool aws_prefix(const string& text, string_view prefix) {
+size_t aws_prefix(const string& text, string_view prefix) {
     for (size_t pos = 0; (pos = text.find(prefix, pos)) != string::npos; ++pos) {
         if (pos + 20 > text.size() || !bounded(text, pos, 20)) continue;
         bool ok = true;
@@ -87,44 +87,88 @@ bool aws_prefix(const string& text, string_view prefix) {
             char c = text[pos + i];
             if (!((c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9'))) { ok = false; break; }
         }
-        if (ok) return true;
+        if (ok) return pos;
     }
-    return false;
+    return none;
 }
 
-bool aws_key(const string& text) {
-    return aws_prefix(text, "AKIA") || aws_prefix(text, "ASIA");
-}
-
-bool prefixed_token(const string& text, string_view prefix, size_t min_len) {
+size_t prefixed_token(const string& text, string_view prefix, size_t min_len) {
     for (size_t pos = 0; (pos = text.find(prefix, pos)) != string::npos; ++pos) {
         size_t end = pos + prefix.size();
         while (end < text.size() && token_char(text[end])) ++end;
-        if (end - pos >= min_len && bounded(text, pos, end - pos)) return true;
+        if (end - pos >= min_len && bounded(text, pos, end - pos)) return pos;
         pos = end ? end - 1 : pos;
     }
-    return false;
+    return none;
 }
 
-bool jwt_token(const string& text) {
+size_t jwt_token(const string& text) {
     for (size_t pos = 0; (pos = text.find("eyJ", pos)) != string::npos; ++pos) {
+        if (pos && token_char(text[pos - 1])) continue;
         size_t end = pos;
         int dots = 0;
-        while (end < text.size() && (token_char(text[end]) || text[end] == '.')) {
+        while (end < text.size() && dots < 3 && (token_char(text[end]) || text[end] == '.')) {
             if (text[end] == '.') ++dots;
             ++end;
         }
-        if (dots == 2 && end - pos >= 20 && bounded(text, pos, end - pos)) return true;
+        if (dots == 2 && end - pos >= 20) return pos;
     }
-    return false;
+    return none;
+}
+
+// Keys of other providers: a fixed prefix, then at least `least` characters, only letters and digits if `plain`.
+struct TokenShape {
+    string_view prefix;
+    size_t least;
+    bool plain;
+};
+constexpr TokenShape providers[] = {
+    {"xoxb-", 20, false}, {"xoxp-", 20, false}, {"xoxa-", 20, false}, {"xoxe-", 20, false}, {"xoxr-", 20, false},
+    {"xoxs-", 20, false}, {"xapp-", 20, false},                                                // Slack
+    {"sk_live_", 24, true}, {"sk_test_", 24, true}, {"rk_live_", 24, true}, {"rk_test_", 24, true},
+    {"whsec_", 32, true},                                                                      // Stripe
+    {"AIza", 35, false}, {"GOCSPX-", 28, false},                                               // Google
+    {"glpat-", 20, false}, {"gldt-", 20, false}, {"glrt-", 20, false},                         // GitLab
+    {"npm_", 36, true}, {"pypi-AgE", 50, false}, {"hf_", 34, true}, {"dckr_pat_", 27, false},  // Registries and hubs
+    {"dop_v1_", 64, true}, {"doo_v1_", 64, true}, {"dor_v1_", 64, true},                       // DigitalOcean
+    {"shpat_", 32, true}, {"shpss_", 32, true}, {"shpca_", 32, true}, {"shppa_", 32, true},    // Shopify
+};
+
+size_t provider_token(const string& text) {
+    // A bounded token is a whole run of token characters, so one pass over the runs is enough.
+    for (size_t pos = 0, end = 0; pos < text.size(); pos = end + 1) {
+        for (end = pos; end < text.size() && token_char(text[end]); ) ++end;
+        const auto run = string_view(text).substr(pos, end - pos);
+        if (run.size() < 24) {
+            // SendGrid keys are "SG", 22 characters and 43 characters, with dots between them.
+            if (run.size() == 2 && run == "SG" && text.size() - end >= 67 && text[end] == '.' && text[end + 23] == '.' &&
+                std::all_of(text.begin() + end + 1, text.begin() + end + 23, token_char) &&
+                std::all_of(text.begin() + end + 24, text.begin() + end + 67, token_char)) return pos;
+            continue;
+        }
+        for (const auto& shape : providers) {
+            if (!run.starts_with(shape.prefix)) continue;
+            const auto rest = run.substr(shape.prefix.size());
+            // Examples such as xoxb-xxxx-xxxx repeat a few characters. A real key does not.
+            if (rest.size() >= shape.least && (!shape.plain || rest.find_first_of("_-") == string_view::npos) &&
+                std::set<char>(rest.begin(), rest.end()).size() >= 8) return pos;
+        }
+    }
+    // The secret part of a Slack webhook follows its channel in the path.
+    const string hook = string("hooks.slack.com/") + "services/T";
+    for (size_t pos = 0; (pos = text.find(hook, pos)) != string::npos; ++pos) {
+        size_t end = pos + hook.size();
+        while (end < text.size() && (token_char(text[end]) || text[end] == '/')) ++end;
+        if (end - pos >= hook.size() + 36) return pos;
+    }
+    return none;
 }
 
 bool scheme_char(char c) {
     return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '+' || c == '-' || c == '.';
 }
 
-bool url_password(const string& text) {
-    auto lower_text = lower(text);
+size_t url_password(const string& text, const string& lower_text) {
     for (auto scheme : {"postgres://", "postgresql://", "mysql://", "mongodb://", "mongodb+srv://",
                         "redis://", "rediss://", "amqp://", "amqps://", "http://", "https://"}) {
         size_t pos = 0;
@@ -137,15 +181,13 @@ bool url_password(const string& text) {
                    text[end] != '\n' && text[end] != '\r' && text[end] != '"' && text[end] != '\'' &&
                    text[end] != '`')
                 ++end;
-            auto at = text.find('@', start);
-            if (at != string::npos && at < end) {
-                auto colon = text.find(':', start);
-                if (colon != string::npos && colon < at && at - colon > 1) return true;
-            }
+            const auto user = string_view(text).substr(start, end - start);
+            const auto at = user.find('@'), colon = user.substr(0, at).find(':');
+            if (at != string_view::npos && colon != string_view::npos && at - colon > 1) return pos;
             ++pos;
         }
     }
-    return false;
+    return none;
 }
 
 bool name_char(char c) {
@@ -178,6 +220,47 @@ bool digit_run(string_view value) {
         if (c >= '0' && c <= '9') {
             if (++run >= 2) return true;
         } else run = 0;
+    }
+    return false;
+}
+
+bool ident_has_upper(string_view value) {
+    for (char c : value) if (c >= 'A' && c <= 'Z') return true;
+    return false;
+}
+
+bool upper_char(char c) { return c >= 'A' && c <= 'Z'; }
+bool lower_char(char c) { return c >= 'a' && c <= 'z'; }
+bool digit_char(char c) { return c >= '0' && c <= '9'; }
+
+// Tells a random token from a mixed-case name, whose words are mostly long, have vowels and hold no lone digits.
+// Under 1% of the distinct names in 13 public repositories look random, and about 3% of random tokens do not.
+bool random_name(string_view value) {
+    size_t odd = 0, in_words = 0;
+    for (size_t i = 0; i < value.size(); ) {
+        if (digit_char(value[i])) { ++odd; ++i; continue; }
+        const size_t start = i;
+        while (i < value.size() && upper_char(value[i])) ++i;
+        const size_t capitals = i - start;
+        while (i < value.size() && lower_char(value[i])) ++i;
+        const auto word = value.substr(start, i - start);
+        if (word.empty()) { ++i; continue; }
+        const size_t small = word.size() - capitals;
+        if (small >= 4) in_words += small;
+        odd += (small == 1 || small == 2) + (capitals == 2 || capitals == 3) +
+               (small && word.find_first_of("aeiouyAEIOUY") == string_view::npos);
+        for (char c : word) odd += string_view("jqxzJQXZ").find(c) != string_view::npos;
+    }
+    return 6 * odd >= value.size() + in_words + 4;
+}
+
+bool random_part(string_view value) {
+    while (!value.empty()) {
+        const auto dot = value.find('.');
+        const auto part = value.substr(0, dot);
+        if ((dot == string_view::npos || part.size() >= 12) && part.size() >= 8 && ident_has_upper(part) &&
+            random_name(part)) return true;
+        value.remove_prefix(dot == string_view::npos ? value.size() : dot + 1);
     }
     return false;
 }
@@ -251,11 +334,6 @@ bool quoted_lookup(string_view value, string_view prefix, char close) {
     return quoted_text(value.substr(prefix.size(), value.size() - prefix.size() - 1));
 }
 
-bool ident_has_upper(string_view value) {
-    for (char c : value) if (c >= 'A' && c <= 'Z') return true;
-    return false;
-}
-
 bool config_path(string_view path) {
     auto lowered = lower(string(path));
     if (lowered.find(".env.") != string::npos || lowered.ends_with(".env") ||
@@ -264,6 +342,13 @@ bool config_path(string_view path) {
     for (auto suffix : {".yaml", ".yml", ".json", ".ini", ".cfg", ".conf", ".toml", ".properties"})
         if (lowered.ends_with(suffix)) return true;
     return false;
+}
+
+// Files where an unquoted word is text, never the name of something else in the code.
+bool bare_text_path(string_view path) {
+    auto name = lower(string(path.substr(path.rfind('/') + 1)));
+    for (auto suffix : {".sh", ".bash", ".zsh", ".ksh", ".mk"}) if (name.ends_with(suffix)) return true;
+    return name == "makefile" || name == "gnumakefile" || name.starts_with("dockerfile") || name == "containerfile";
 }
 
 bool lookup_form(string_view value) {
@@ -298,9 +383,10 @@ bool member_ref(string_view value) {
 
 bool source_reference(string_view value) {
     if (lookup_form(value)) return true;
+    if (random_part(value)) return false;
     if (member_ref(value) && value.find('.') != string_view::npos) return true;
     // Source references keep camelCase/PascalCase names. All-lowercase and
-    // snake_case unquoted values are treated as literals.
+    // snake_case unquoted values are treated as literals, and so are random tokens.
     return ident_name(value) && ident_has_upper(value) && !digit_run(value);
 }
 
@@ -346,45 +432,188 @@ string unquoted_assigned_value(const string& text, size_t begin) {
     return text.substr(begin, i - begin);
 }
 
-bool assigned_secret(const string& text, bool config) {
-    auto lower_text = lower(text);
-    for (auto key : {"password", "passwd", "pwd", "secret", "api_key", "apikey", "api-key", "token"}) {
-        size_t pos = 0;
-        string needle = key;
-        while ((pos = lower_text.find(needle, pos)) != string::npos) {
-            if (!secret_key_at(lower_text, pos, needle.size())) { ++pos; continue; }
-            size_t i = pos + needle.size();
-            if (i < text.size() && (text[i] == '"' || text[i] == '\'')) ++i;
-            while (i < text.size() && (text[i] == ' ' || text[i] == '\t')) ++i;
-            if (i < text.size() && (text[i] == '=' || text[i] == ':')) {
-                ++i;
-                while (i < text.size() && (text[i] == ' ' || text[i] == '\t')) ++i;
-                string value;
-                bool quoted = false;
-                if (i < text.size() && (text[i] == '"' || text[i] == '\'')) {
-                    quoted = true;
-                    char quote = text[i++];
-                    size_t begin = i;
-                    while (i < text.size() && text[i] != quote && text[i] != '\n' && text[i] != '\r') ++i;
-                    if (i < text.size() && text[i] == quote) value = text.substr(begin, i - begin);
-                } else {
-                    value = unquoted_assigned_value(text, i);
-                }
-                if (value.size() >= 8 && !reference_value(value, quoted, config)) return true;
-            }
-            ++pos;
-        }
+bool blank(char c) { return c == ' ' || c == '\t'; }
+
+// Reads the string literal at `i`, with an optional prefix such as b, rb, f, @, $, L or r#. Triple quotes may put a
+// single-line value on its own line. What an interpolated string takes from variables is left out.
+std::optional<string> string_literal(const string& text, size_t i) {
+    constexpr size_t longest = 4096;
+    bool holes = false;
+    size_t prefix = 0;
+    while (i < text.size() && prefix < 3 && string_view("bBfFrRuUL8@$c&").find(text[i]) != string_view::npos) {
+        holes = holes || text[i] == 'f' || text[i] == 'F' || text[i] == '$';
+        ++i;
+        ++prefix;
     }
-    return false;
+    while (prefix && i < text.size() && text[i] == '#' && prefix < 8) { ++i; ++prefix; }
+    if (i >= text.size() || (text[i] != '"' && text[i] != '\'' && text[i] != '`')) return std::nullopt;
+    const char quote = text[i];
+    if (quote == '\'' && prefix && text[i - 1] == '&') return std::nullopt;   // A Rust lifetime.
+    string value;
+    if (quote != '`' && text.compare(i, 3, string(3, quote)) == 0) {
+        const auto window = string_view(text).substr(i + 3, longest);
+        const auto end = window.find(string(3, quote));
+        if (end == string_view::npos) return std::nullopt;
+        auto body = window.substr(0, end);
+        while (!body.empty() && (blank(body.front()) || body.front() == '\n' || body.front() == '\r')) body.remove_prefix(1);
+        while (!body.empty() && (blank(body.back()) || body.back() == '\n' || body.back() == '\r')) body.remove_suffix(1);
+        if (body.find('\n') != string_view::npos) return std::nullopt;
+        value = body;
+    } else {
+        const size_t begin = ++i;
+        while (i < text.size() && i - begin < longest && text[i] != quote && text[i] != '\n' && text[i] != '\r') ++i;
+        if (i >= text.size() || text[i] != quote) return std::nullopt;
+        value = text.substr(begin, i - begin);
+    }
+    const string open = quote == '`' ? "${" : "{";
+    if (holes || quote == '`')
+        for (size_t at = 0; (at = value.find(open, at)) != string::npos; ) {
+            const auto close = value.find('}', at);
+            if (close == string::npos) break;
+            value.erase(at, close - at + 1);
+        }
+    return value;
 }
 
-bool sensitive(const string& text, const string& path) {
-    return pem_private_key(text) || aws_key(text) ||
-           prefixed_token(text, "ghp_", 40) || prefixed_token(text, "gho_", 40) ||
-           prefixed_token(text, "ghu_", 40) || prefixed_token(text, "ghs_", 40) ||
-           prefixed_token(text, "ghr_", 40) || prefixed_token(text, "github_pat_", 20) ||
-           prefixed_token(text, "sk-proj-", 20) || prefixed_token(text, "sk-", 32) ||
-           jwt_token(text) || url_password(text) || assigned_secret(text, config_path(path));
+// Skips a type such as Optional[str] or &'static str and returns the offset after the `=` that follows it, or none.
+size_t after_type(const string& text, size_t i) {
+    int depth = 0;
+    for (const size_t end = std::min(text.size(), i + 64); i < end; ++i) {
+        const char c = text[i];
+        if (c == '=') {
+            if (depth || (i + 1 < text.size() && (text[i + 1] == '=' || text[i + 1] == '>'))) return none;
+            return i + 1;
+        }
+        if (c == '[' || c == '<' || c == '(') ++depth;
+        else if (c == ']' || c == '>' || c == ')') { if (--depth < 0) return none; }
+        else if (!ident_char(c) && !blank(c) && !(c == ',' && depth) &&
+                 string_view("&'.:|?!*").find(c) == string_view::npos) return none;
+    }
+    return none;
+}
+
+// True for a literal given to a name that ends at `i` in a way that assigned_secret does not read: after `:=` or `=>`,
+// after a type, with a string prefix, in triple quotes or in backticks.
+bool declared_literal(const string& text, size_t i, bool camel, const string& path, size_t& work) {
+    auto skip = [&]() { while (i < text.size() && blank(text[i])) ++i; };
+    auto next = [&](string_view sign) { return text.compare(i, sign.size(), sign) == 0; };
+    if (i < text.size() && (text[i] == '"' || text[i] == '\'')) ++i;
+    if (i < text.size() && (text[i] == '?' || text[i] == '!')) ++i;
+    if (next("[")) {
+        // The size of a C array.
+        const auto close = text.find_first_not_of("0123456789", i + 1);
+        if (close == string::npos || text[close] != ']') return false;
+        i = close + 1;
+    }
+    skip();
+    bool typed = false, arrow = false;
+    if (next(":=") || next("=>")) {
+        arrow = text[i] == '=';
+        i += 2;
+    } else if (next("string") && i + 6 < text.size() && blank(text[i + 6])) {   // Go puts the type after the name.
+        i += 6;
+        skip();
+        if (!next("=") || next("==")) return false;
+        ++i;
+    } else if (next("=")) {
+        ++i;
+        if (next("=") || next("~")) return false;
+    } else if (next(":")) {
+        ++i;
+        if (next(":")) return false;
+        typed = true;
+    } else return false;
+    skip();
+    // In JavaScript, token => `...` is a function that uses a token.
+    if (arrow && i < text.size() && text[i] == '`') return false;
+    auto literal = string_literal(text, i);
+    if (!literal && typed) {
+        if (auto after = after_type(text, i); after != none) {
+            i = after;
+            skip();
+            literal = string_literal(text, i);
+        }
+    }
+    if (!literal) {
+        // Only where an unquoted word is text, or when it looks random.
+        const bool bare = bare_text_path(path) || (camel && config_path(path));
+        if (!bare && !camel) return false;
+        const auto value = unquoted_assigned_value(text, i);
+        work += value.size();
+        if (bare)
+            return value.size() >= 8 && !placeholder_value(value) && !env_template(value) && !lookup_form(value) &&
+                   value.find('$') == string::npos;
+        return ident_name(value) && random_part(value);
+    }
+    return literal->size() >= 8 && !reference_value(*literal, true, false);
+}
+
+// The start of an assignment that gives a literal to a password, secret, token or API key.
+size_t assigned_secret(const string& text, const string& lower_text, const string& path, bool other_forms) {
+    const bool config = config_path(path);
+    // Values that contain each other could make this quadratic. No real file comes near the limit, so stop and exclude.
+    size_t work = 0;
+    constexpr size_t most = size_t{16} << 20;
+    for (string_view key : {"password", "passwd", "pwd", "secret", "api_key", "apikey", "api-key", "token"}) {
+        for (size_t pos = 0; (pos = lower_text.find(key, pos)) != string::npos; ++pos) {
+            size_t i = pos + key.size();
+            const bool whole = secret_key_at(lower_text, pos, key.size());
+            if (other_forms) {
+                // dbPassword and APIToken, but not tokens or passwordless.
+                const bool camel = !whole && upper_char(text[pos]) && lower_char(text[pos + 1]) &&
+                                   (i == text.size() || !name_char(text[i]));
+                if ((whole || camel) && (declared_literal(text, i, camel, path, work) || work > most)) return pos;
+                continue;
+            }
+            if (!whole) continue;
+            if (i < text.size() && (text[i] == '"' || text[i] == '\'')) ++i;
+            while (i < text.size() && blank(text[i])) ++i;
+            if (i >= text.size() || (text[i] != '=' && text[i] != ':')) continue;
+            ++i;
+            while (i < text.size() && blank(text[i])) ++i;
+            string value;
+            bool quoted = false;
+            if (i < text.size() && (text[i] == '"' || text[i] == '\'')) {
+                quoted = true;
+                char quote = text[i++];
+                size_t begin = i;
+                while (i < text.size() && text[i] != quote && text[i] != '\n' && text[i] != '\r') ++i;
+                if (i < text.size() && text[i] == quote) value = text.substr(begin, i - begin);
+            } else {
+                value = unquoted_assigned_value(text, i);
+            }
+            if (value.size() >= 8 && !reference_value(value, quoted, config)) return pos;
+            if ((work += value.size()) > most) return pos;
+        }
+    }
+    return none;
+}
+
+struct Secret {
+    string_view rule;
+    size_t at = none;
+};
+
+// The first rule that finds a secret, and where its match starts. `at` is none if no rule does.
+Secret find_secret(const string& text, const string& path) {
+    const auto lower_text = lower(text);
+    Secret found;
+    auto check = [&](string_view rule, auto&& find) {
+        if (found.at == none) found = {rule, find()};
+    };
+    check("private_key", [&] { return pem_private_key(text); });
+    for (auto prefix : {"AKIA", "ASIA"}) check("aws_key", [&] { return aws_prefix(text, prefix); });
+    for (auto prefix : {"ghp_", "gho_", "ghu_", "ghs_", "ghr_"})
+        check("github_token", [&] { return prefixed_token(text, prefix, 40); });
+    check("github_token", [&] { return prefixed_token(text, "github_pat_", 20); });
+    check("api_key", [&] { return prefixed_token(text, "sk-proj-", 20); });
+    check("api_key", [&] { return prefixed_token(text, "sk-", 32); });
+    check("jwt", [&] { return jwt_token(text); });
+    check("url_password", [&] { return url_password(text, lower_text); });
+    check("assigned_secret", [&] { return assigned_secret(text, lower_text, path, false); });
+    check("provider_token", [&] { return provider_token(text); });
+    check("assigned_secret", [&] { return assigned_secret(text, lower_text, path, true); });
+    return found;
 }
 
 bool blocked(const string& name) {
@@ -475,21 +704,36 @@ void walk(Descriptor& owner, const string& base, Walk& w, Inventory& inv) {
         struct stat st{};
         if (fstatat(directory, name.c_str(), &st, AT_SYMLINK_NOFOLLOW)) throw Error("snapshot_changed");
         bool dir = S_ISDIR(st.st_mode);
-        if (blocked(lower(name)) || (!dir && !S_ISREG(st.st_mode)) || w.git.ignored(path)) {
+        auto exclude = [&](string_view reason, string_view rule = {}, size_t line = 0) {
             inv.unavailable.push_back(path);
             ++inv.excluded;
+            inv.exclusions.push_back({path, reason, rule, line, dir});
+        };
+        auto skip = [&](string_view reason) {
+            ++inv.partial;
+            inv.exclusions.push_back({path, reason, {}, 0, dir});
+        };
+        if (blocked(lower(name))) {
+            exclude(name.starts_with('.') ? "hidden_name" : "blocked_name");
+            continue;
+        }
+        if (!dir && !S_ISREG(st.st_mode)) {
+            exclude(S_ISLNK(st.st_mode) ? "symlink" : "special_file");
+            continue;
+        }
+        if (w.git.ignored(path)) {
+            exclude("gitignored");
             continue;
         }
         if (!utf8(name) || path.size() > 2048) {
-            ++inv.partial;
+            skip(utf8(name) ? "path_too_long" : "name_not_utf8");
             continue;
         }
         if (dir) {
             Descriptor child(openat(directory, name.c_str(), O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC | O_RDONLY));
             if (child.fd < 0) throw Error("blocked_path");
             if (fstatat(child.fd, ".git", &st, AT_SYMLINK_NOFOLLOW) == 0) {
-                inv.unavailable.push_back(path);
-                ++inv.excluded;
+                exclude("nested_repository");
             } else {
                 if (errno != ENOENT) throw Error("blocked_path");
                 walk(child, path + "/", w, inv);
@@ -498,12 +742,11 @@ void walk(Descriptor& owner, const string& base, Walk& w, Inventory& inv) {
         }
         constexpr size_t limit = 4 * 1024 * 1024;
         if (st.st_nlink != 1) {
-            inv.unavailable.push_back(path);
-            ++inv.excluded;
+            exclude("hard_link");
             continue;
         }
         if (st.st_size < 0 || static_cast<size_t>(st.st_size) > limit) {
-            ++inv.partial;
+            skip("too_large");
             continue;
         }
         auto text = read_entry(directory, name, limit);
@@ -522,10 +765,18 @@ void walk(Descriptor& owner, const string& base, Walk& w, Inventory& inv) {
             passed = known != w.passed->end() && known->second == sha256;
         }
         ++(passed ? w.skipped : w.checked);
-        if (!passed && (text->find('\0') != string::npos || !utf8(*text) || sensitive(without_bom(*text), path))) {
-            inv.unavailable.push_back(path);
-            ++inv.excluded;
-            continue;
+        if (!passed) {
+            const bool binary = text->find('\0') != string::npos;
+            if (binary || !utf8(*text)) {
+                exclude(binary ? "binary" : "not_utf8");
+                continue;
+            }
+            const auto body = without_bom(*text);
+            if (const auto match = find_secret(body, path); match.at != none) {
+                const auto lines = std::count(body.begin(), body.begin() + static_cast<std::ptrdiff_t>(match.at), '\n');
+                exclude("secret", match.rule, static_cast<size_t>(lines) + 1);
+                continue;
+            }
         }
         if (w.expected) {
             if (!w.expected->files.contains(path)) throw Error("snapshot_changed");
@@ -641,10 +892,12 @@ std::optional<string> read_local(const fs::path& root, const fs::path& relative,
 namespace {
 void note_partial_lines(Inventory& inv) {
     for (const auto& [path, text] : inv.files) {
-        for (size_t start = 0; start < text.size();) {
+        size_t number = 1;
+        for (size_t start = 0; start < text.size(); ++number) {
             auto end = text.find('\n', start);
             if ((end == string::npos ? text.size() : end) - start > max_line) {
                 ++inv.partial;
+                inv.exclusions.push_back({path, "long_line", {}, number});
                 break;
             }
             if (end == string::npos) break;

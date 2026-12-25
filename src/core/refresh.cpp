@@ -3,10 +3,23 @@
 #include <set>
 
 namespace lore {
-void update_files(Database& db, const Inventory& inv, Embeddings& embeddings, bool replace) {
+bool update_files(Database& db, const Inventory& inv, Embeddings& embeddings, bool replace) {
     std::set<string> reused;
     std::vector<string> removed;
+    std::set<string_view> excluded;
+    for (const auto& entry : inv.exclusions) excluded.insert(entry.path);
+    // The path itself may be excluded, or a folder above it.
+    auto now_excluded = [&](string_view path) {
+        for (auto end = path.size(); end != string_view::npos; end = path.rfind('/', end - 1))
+            if (excluded.contains(path.substr(0, end))) return true;
+        return false;
+    };
+    bool left = replace, erase = false;
     if (replace) {
+        {
+            Statement old(db, "SELECT path FROM docs");
+            while (old.row()) erase = erase || now_excluded(old.text(0));
+        }
         db.exec("DELETE FROM docs; DELETE FROM spans; DELETE FROM syntax_outputs");
     } else {
         Statement old(db, "SELECT path,body FROM docs ORDER BY path");
@@ -22,7 +35,11 @@ void update_files(Database& db, const Inventory& inv, Embeddings& embeddings, bo
     Statement remove_syntax(db, "DELETE FROM syntax_outputs WHERE path=?");
     size_t changed = inv.files.size() - reused.size();
     for (const auto& path : removed) {
-        if (!inv.files.contains(path)) ++changed;
+        if (!inv.files.contains(path)) {
+            ++changed;
+            left = true;
+            erase = erase || now_excluded(path);
+        }
         remove_doc.bind(1, path);
         remove_doc.write();
         remove_spans.bind(1, path);
@@ -69,6 +86,8 @@ void update_files(Database& db, const Inventory& inv, Embeddings& embeddings, bo
         });
     }
     flush();
+    // Deleting a row leaves its words in the search index, and receipts copy lines.
+    if (left) db.exec("INSERT INTO docs(docs) VALUES('optimize'); DELETE FROM receipts");
     string prior;
     {
         Statement current(db, "SELECT snapshot FROM meta");
@@ -81,5 +100,6 @@ void update_files(Database& db, const Inventory& inv, Embeddings& embeddings, bo
     update.bind(3, embeddings.key);
     update.bind(4, static_cast<int>(changed));
     update.write();
+    return erase;
 }
 }
