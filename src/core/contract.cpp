@@ -48,8 +48,7 @@ const Parameter impact_hops{.key = "impact_hops", .flag = "--impact-hops", .kind
     .about = "How many calls impact_slice follows back.", .setting = true};
 const Parameter retrieval{.key = "retrieval", .flag = "--retrieval", .kind = Kind::choice,
     .choices = {"hybrid", "bm25", "dense", "graph", "graph_spans"}, .fallback = "hybrid",
-    .value = "MODE", .about = "How lines are found. hybrid adds vectors when a model is loaded; mode in the answer says "
-                              "which was used."};
+    .value = "MODE", .about = "hybrid uses words, and vectors if a model is loaded. graph returns only links."};
 const Parameter kind{.key = "kind", .flag = "--kind", .kind = Kind::choice,
     .choices = {"graph", "architecture", "changes", "review"},
     .value = "KIND", .about = "What to draw.", .setting = true};
@@ -67,21 +66,20 @@ Parameter text(string_view key, string_view flag, int64_t most, string_view abou
 const Parameter task = text("task", "--task", max_line, "Words or names to look for.", "invalid_task");
 const Parameter from = text("task", "--from", 192, "The symbol to start from.", "invalid_task", "NAME");
 const Parameter explained = text("task", "--symbol", 192, "The symbol to explain.", "invalid_task", "NAME");
-const Parameter to = text("to", "--to", 192, "The destination symbol. Only for view path, where `task` is the start.",
+const Parameter to = text("to", "--to", 192, "Needed for view path only.",
                           "invalid_arguments", "NAME");
 const Parameter destination = text("to", "--to", 192, "The symbol to reach.", "invalid_arguments", "NAME");
 const Parameter drawn = text("task", "--task", max_line, "Words or names to draw. Needed except for --kind review.", "invalid_task");
-const Parameter scope = text("scope", "--scope", 2048, "Search only this project-relative directory.", "invalid_scope", "DIR");
+const Parameter scope = text("scope", "--scope", 2048, "Only this project-relative directory.", "invalid_scope", "DIR");
 const Parameter focus = text("focus", "--focus", 2060, "Return only this match, as path:line from an earlier answer.",
                              "invalid_focus", "PATH:LINE");
-const Parameter since = text("since", "--since", 256, "Prefer files that changed since a branch started, by its base ref: "
-                                                      "a branch, tag or commit such as main or HEAD~3. Counts uncommitted "
-                                                      "changes. Later changes weigh more.", "invalid_ref", "REF");
+const Parameter since = text("since", "--since", 256, "Prefer files changed since HEAD left this branch, tag or commit, such as "
+                                                      "main or HEAD~3. Includes uncommitted changes.", "invalid_ref", "REF");
 const Parameter since_mode{.key = "since_mode", .flag = "--since-mode", .kind = Kind::choice, .choices = {"prefer", "only"},
-    .fallback = "prefer", .value = "MODE", .about = "prefer ranks changed files higher. only leaves out all others. Needs since."};
+    .fallback = "prefer", .value = "MODE", .about = "With since: prefer ranks changed files higher, only leaves out the rest."};
 const Parameter records{.key = "records", .flag = "--records", .kind = Kind::toggle, .choices = {"on", "off"}, .fallback = "on",
-    .value = on_off, .about = "Add decision records and design documents that name the files or symbols found."};
-const Parameter phase = text("phase", "--phase", 64, "A label that is copied to the answer.");
+    .value = on_off, .about = "Add design documents that name what was found."};
+const Parameter phase = text("phase", "--phase", 64, "A label to copy to the answer.");
 const Parameter receipt = text("prior_receipt", "--prior-receipt", 128, "The receipt of the answer you already have.",
                                "invalid_arguments", "ID");
 const Parameter revision = text("id", "--id", 32, "The revision ID of a decision.", "invalid_arguments", "ID");
@@ -92,47 +90,46 @@ const Parameter around{.key = "around", .flag = "--around", .kind = Kind::intege
 const Parameter view{.key = "view", .flag = "--view", .kind = Kind::choice,
     .choices = {"find_code", "repo_map", "impact_slice", "symbol_history", "path", "explain"}, .fallback = "find_code",
     .error = "unsupported_view", .value = "VIEW",
-    .about = "find_code: matching lines. repo_map: an overview. impact_slice: callers. symbol_history: revisions. "
-             "path: calls from `task` to `to`. explain: the symbol in `task`."};
+    .about = "repo_map: an overview. impact_slice: callers. symbol_history: revisions. path: calls from `task` to `to`. "
+             "explain: callers and callees of `task`."};
 const Parameter anchors{.key = "anchors", .flag = "--anchor", .kind = Kind::paths, .most = 2048,
     .value = "PATH", .about = "Project-relative files to include.", .items = 16};
 const Parameter handles{.key = "handles", .flag = "--handle", .kind = Kind::texts, .most = 128,
-    .error = "invalid_handle", .value = "HANDLE", .about = "Values of handle from evidence in the latest answer.",
+    .error = "invalid_handle", .value = "HANDLE", .about = "Handles from evidence in the latest answer.",
     .items = max_handles};
 const Parameter proposed{.key = "proposed_changes", .flag = "--proposed-changes", .kind = Kind::rename, .most = 2048,
     .value = "JSON",
-    .about = "A rename to consider, as {\"from\":PATH,\"to\":PATH}. Nothing is written."};
+    .about = "A rename to consider. Nothing is written."};
 const Parameter budget{.key = "budget", .flag = "--budget-bytes", .kind = Kind::budget, .least = 1, .most = max_budget,
-    .fallback = "4096", .error = "invalid_budget", .value = "N", .about = "The most bytes to return, newline included."};
+    .fallback = "4096", .error = "invalid_budget", .value = "N", .about = "The most to return, with the newline."};
 const Parameter tokens{.key = "budget_tokens", .flag = "--budget-tokens", .kind = Kind::integer, .least = 1, .most = max_tokens,
     .error = "invalid_budget", .value = "N",
     .about = "The same limit in estimated tokens of 4 bytes. Use one of the two."};
-const Parameter sliced = text("symbol", "--symbol", 192, "The function or type to read. Type.method and Type::method are "
-                                                         "accepted. If several have the name, they are listed.",
+const Parameter sliced = text("symbol", "--symbol", 192, "A function or type, also as Type.method or Type::method.",
                               "invalid_arguments", "NAME");
-const Parameter affected = text("symbol", "--symbol", 256, "The function or type that changes. Also the key of a command, an event "
-                                                           "or a route, such as /users/{id}.", "invalid_arguments", "NAME");
+const Parameter affected = text("symbol", "--symbol", 256, "A function or type, or the key of a command, an event or a route such as "
+                                                           "/users/{id}.", "invalid_arguments", "NAME");
 const Parameter affected_path{.key = "path", .flag = "--path", .kind = Kind::text, .most = 2048, .value = "PATH",
-    .about = "The project-relative file that defines the symbol, if several do."};
+    .about = "The project-relative file of the symbol, if several define it."};
 const Parameter hops{.key = "hops", .flag = "--hops", .kind = Kind::integer, .least = 1, .most = max_hops, .fallback = "2", .value = "N",
-    .about = "How many calls to follow, across commands, events and routes."};
+    .about = "How many calls to follow."};
 const Parameter file_path{.key = "path", .flag = "--path", .kind = Kind::text, .most = 2048, .value = "PATH",
-    .about = "A project-relative file. Alone, it lists what the file defines."};
+    .about = "A project-relative file. Alone, lists what it defines."};
 const Parameter line{.key = "line", .flag = "--line", .kind = Kind::integer, .least = 1, .most = max_file_line, .value = "N",
-    .about = "Read the innermost definition around this line of the path."};
+    .about = "Read the innermost definition around this line of `path`."};
 const Parameter end_line{.key = "end_line", .flag = "--end-line", .kind = Kind::integer, .least = 1, .most = max_file_line,
-    .value = "N", .about = "Read exactly the lines from line to this one instead."};
+    .value = "N", .about = "Read the lines from `line` to this one instead."};
 const Parameter outer{.key = "outer", .flag = "--outer", .kind = Kind::integer, .least = 0, .most = 16, .fallback = "0",
-    .value = "N", .about = "How many definitions to go outward, such as 1 for the class of a method."};
+    .value = "N", .about = "Definitions to go outward: 1 for the class of a method."};
 const Parameter include{.key = "include", .flag = "--include", .kind = Kind::texts, .most = 16,
     .choices = {"header", "callers", "callees"}, .value = "PART",
-    .about = "What to add if it fits after the text. header: imports, enclosing signatures and the comment above.",
+    .about = "Added if it fits. header: imports, enclosing signatures and the comment above.",
     .items = 3};
 const Parameter decision_anchors{.key = "anchors", .flag = {}, .kind = Kind::paths, .most = 2048,
-    .about = "Project-relative files that the lesson depends on. It is withheld when they change.", .items = 16};
+    .about = "Project-relative files it depends on. A change to them withholds it.", .items = 16};
 const Parameter lesson = text("lesson", {}, 1024, "What to do.");
 const Parameter rationale = text("rationale", {}, 1024, "Why.");
-const Parameter decision_scope = text("scope", {}, 1024, "The words of a task that this applies to.");
+const Parameter decision_scope = text("scope", {}, 1024, "Task words it applies to.");
 const Parameter example = text("example", {}, 1024, "A case where it applies.");
 const Parameter counterexample = text("counterexample", {}, 1024, "A case where it does not.");
 const Parameter rejected = text("rejected_alternative", {}, 1024, "What was considered and not chosen.");
@@ -169,12 +166,12 @@ const std::vector<Operation> table{
            {{&retrieval, both | without_compact}, {&records, both | without_compact}}, branch, layout, compact_only, toggles, place, written})},
     {"explore", {}, "Find source lines, and add the next steps and an explanation of the symbol.",
      join({{{&task, in_cli | required}}, limit, {{&view, in_cli}}, branch, ordinary, toggles, place, written})},
-    {"expand", "expand", "Read the current text of lines by their handles.",
+    {"expand", "expand", "Read the current text of lines by handle.",
      join({{{&handles, both | required}}, limit, place, written})},
-    {"slice", "read_symbol", "Read one function, type or range of lines in full, up to the budget.",
+    {"slice", "read_symbol", "Read a whole function, type or range of lines. Give `symbol`, `path` or both.",
      join({{{&sliced, both}, {&file_path, both}, {&line, both}, {&end_line, both}, {&outer, both}, {&include, both}},
            limit, place, written})},
-    {"impact", "impact", "List what a change reaches: callers, callees, and links by command, event or route name.",
+    {"impact", "impact", "List what a change reaches: callers, callees, and users of a command, event or route.",
      join({{{&affected, both | required}, {&affected_path, both}, {&hops, both}}, limit, place, written})},
     {"path", {}, "Follow calls from one symbol to another.",
      join({{{&from, in_cli | required}, {&destination, in_cli | required}}, large, {{&phase, in_cli}}, place, written})},
@@ -182,7 +179,7 @@ const std::vector<Operation> table{
      join({{{&explained, in_cli | required}}, large, {{&phase, in_cli}}, place, written})},
     {"index", {}, "Update the index and describe it.", join({place, written})},
     {"status", {}, "Describe the index. It is updated first.", join({{{&excluded, in_cli}}, place, written})},
-    {"stats", "stats", "Show how many bytes and tokens answers used, against the full size of the files they quote.",
+    {"stats", "stats", "Compare the bytes and tokens of answers with the full files they quote.",
      join({place, written})},
     {"rebuild", {}, "Build the index again. Decisions and reports are kept. Asks for confirmation.", join({place, written})},
     {"purge", {}, "Erase everything stored for this project. Asks for confirmation.", join({place, written})},
@@ -526,7 +523,7 @@ object value_schema(const Parameter& p) {
         case Kind::flag: schema = {{"type", "boolean"}}; break;
         case Kind::budget: {
             auto count = number(tokens);
-            count["description"] = "Estimated, 4 bytes each.";
+            count["description"] = "4 bytes each.";
             schema = {{"type", "object"}, {"additionalProperties", false}, {"minProperties", 1}, {"maxProperties", 1},
                       {"properties", object{{"bytes", number(p)}, {"tokens", std::move(count)}}}};
             break;
