@@ -1,0 +1,51 @@
+#pragma once
+#include "core/code_map.hpp"
+
+// Links between code that shares only a text key, such as the name of a command, an event or a route.
+namespace lore {
+// One place that offers something under a key, or that asks for it.
+struct Site {
+    string_view protocol;
+    string key;
+    string_view method;         // Of an HTTP route, or empty when it is not known.
+    Place place;                // The function that answers, or the one that asks.
+    int line = 0;
+    bool handler = false;
+    bool sure = false;          // Whether the code shows that this is this protocol, and not only a function with the same name.
+    size_t arguments = 0;       // Where the first argument ends, or 0.
+};
+
+struct Link {
+    const Site *use = nullptr, *handler = nullptr;
+    size_t candidates = 1;      // Handlers that the key can mean.
+    bool certain = false;
+    string_view reason;
+};
+
+class Boundaries {
+    const CodeMap& map;
+    std::vector<Site> sites;
+    std::map<std::pair<string_view, string_view>, std::vector<size_t>> handlers, uses;   // By protocol and key.
+    std::map<Place, std::vector<size_t>> at;
+    std::unordered_map<string, std::vector<size_t>> routes;     // Handlers of HTTP routes by their last fixed part.
+    std::set<string, std::less<>> registered;                   // Commands in a list of handlers.
+    void read(int file);
+    void add(Site);
+    std::map<size_t, std::vector<Link>> routed;                 // The routes that each handler answers and each client asks for.
+    std::vector<Link> resolve(const Site& use) const;
+    std::vector<Link> route_links(const Site& use, size_t& work) const;
+public:
+    size_t dynamic = 0;         // Calls whose key is not written as a text.
+    bool complete = true;
+    explicit Boundaries(const CodeMap&);
+    // What a function asks for, and who asks for it.
+    std::vector<Link> outgoing(Place) const;
+    std::vector<Link> incoming(Place) const;
+    // Every link of a key, and the sites with this key that have no other side.
+    std::vector<Link> keyed(string_view key, std::vector<const Site*>& alone) const;
+    // Compares the keys of the arguments on both sides. Empty when they cannot be read.
+    json::object arguments(const Link&) const;
+};
+
+json::object impact(Database&, const Inventory&, const json::object& args);
+}

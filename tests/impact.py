@@ -1,0 +1,228 @@
+#!/usr/bin/env python3
+"""impact lists callers, callees and links by key, and says which links are certain."""
+import json
+import time
+import unittest
+
+from support import ProjectTest
+
+RUST = """\
+use serde::{Deserialize, Serialize};
+use tauri::{AppHandle, State};
+
+#[derive(Serialize, Deserialize)]
+pub struct UserProfile { id: String }
+
+fn load_row(user_id: &str) -> UserProfile { UserProfile { id: user_id.into() } }
+
+#[tauri::command]
+async fn get_user(state: State<'_, Db>, user_id: String, with_posts: Option<bool>) -> Result<UserProfile, String> {
+    Ok(load_row(&user_id))
+}
+
+#[cfg_attr(feature = "shell", tauri::command(rename_all = "snake_case"))]
+fn save_user(app: AppHandle, user_id: String) { app.emit("user-saved", user_id); }
+
+#[tauri::command]
+fn orphan() {}
+
+fn main() {
+    tauri::Builder::default()
+        .invoke_handler(tauri::generate_handler![get_user, commands::save_user])
+        .run(tauri::generate_context!());
+}
+"""
+
+TS = """\
+import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
+
+export interface UserProfile { id: string }
+
+export async function fetchUser(userId: string) {
+  return invoke<UserProfile>("get_user", { userId, extra: 1 });
+}
+
+export function saveUser(id: string) {
+  // invoke("get_user") in a comment
+  return invoke('save_user', { user_id: id });
+}
+
+export function callOrphan() { return invoke("orphan"); }
+
+export function anything(name: string) { return invoke(name); }
+
+export function watch() { return listen("user-saved", () => {}); }
+
+export function openPage() { return fetchUser("1"); }
+export function start() { return openPage(); }
+"""
+
+
+class Impact(ProjectTest):
+    def app(self):
+        self.write("src-tauri/src/main.rs", RUST)
+        self.write("src/api.ts", TS)
+
+    def impact(self, symbol, *flags):
+        return self.cli("impact", "--symbol", symbol, "--budget-bytes", "16384", *flags)
+
+    def test_a_tauri_command_is_linked_with_its_arguments(self):
+        self.app()
+        packet = self.impact("get_user", "--hops", "3")
+        link, = packet["bindings"]
+        self.assertEqual((link["protocol"], link["role"], link["path"], link["symbol"], link["certainty"], link["reason"]),
+                         ("tauri_command", "used_by", "src/api.ts", "fetchUser", "certain", "exact_key"))
+        self.assertEqual(link["arguments"], {"matched": ["userId"], "unknown": ["extra"]})
+        self.assertEqual([(c["symbol"], c["hop"]) for c in packet["callers"]], [("fetchUser", 1), ("openPage", 2), ("start", 3)])
+        # A link by name after a certain one is not certain.
+        self.assertEqual([c["certainty"] for c in packet["callers"]], ["certain", "inferred", "inferred"])
+        self.assertEqual([c["symbol"] for c in packet["callees"]], ["load_row"])
+        self.assertEqual(packet["dynamic_keys"], 1)
+        self.assertTrue(packet["complete"])
+
+    def test_the_other_direction_and_the_snake_case_option(self):
+        self.app()
+        link, = self.impact("saveUser")["bindings"]
+        self.assertEqual((link["role"], link["path"], link["symbol"]), ("uses", "src-tauri/src/main.rs", "save_user"))
+        self.assertEqual(link["arguments"], {"matched": ["user_id"]})
+        packet = self.impact("start", "--hops", "4")
+        self.assertIn("load_row", [c["symbol"] for c in packet["callees"]])
+
+    def test_what_is_not_certain(self):
+        self.app()
+        link, = self.impact("orphan")["bindings"]
+        self.assertEqual((link["certainty"], link["reason"]), ("inferred", "not_registered"))
+        self.write("src/local.ts", "import { invoke } from './mine';\nexport function other() { return invoke('get_user', { ...rest }); }\n")
+        link = next(b for b in self.impact("get_user")["bindings"] if b["path"] == "src/local.ts")
+        self.assertEqual((link["certainty"], link["reason"]), ("inferred", "same_key"))
+        self.assertNotIn("arguments", link)
+        self.write("two/main.rs", RUST)
+        packet = self.impact("fetchUser")
+        self.assertEqual({(b["reason"], b["certainty"], b["candidates"]) for b in packet["bindings"]}, {("ambiguous", "inferred", 2)})
+        self.assertNotIn("load_row", [c.get("symbol") for c in packet["callees"]])
+        self.assertTrue(self.impact("get_user")["ambiguous"])
+        self.assertEqual(self.impact("get_user", "--path", "two/main.rs")["path"], "two/main.rs")
+
+    def test_events_and_shared_types(self):
+        self.app()
+        packet = self.impact("user-saved")
+        self.assertEqual(packet["kind"], "key")
+        link, = packet["bindings"]
+        self.assertEqual((link["symbol"], link["handler"]["symbol"], link["certainty"]), ("save_user", "watch", "inferred"))
+        packet = self.impact("UserProfile", "--path", "src/api.ts")
+        self.assertEqual([(b["protocol"], b["path"], b["certainty"]) for b in packet["bindings"]], [("shared_type", "src-tauri/src/main.rs", "inferred")])
+
+    def test_a_rust_client_with_its_own_name_for_invoke(self):
+        self.app()
+        self.write("ui/src/bind.rs", '#[wasm_bindgen]\nextern "C" {\n    #[wasm_bindgen(js_namespace = ["__TAURI__", "core"], js_name = invoke, catch)]\n'
+                                     '    async fn invoke_args(cmd: &str, args: JsValue) -> Result<JsValue, JsValue>;\n}\n'
+                                     'pub async fn save_from_rust() {\n    invoke_args(\n        "save_user", object()).await\n}\n')
+        self.assertIn(("save_from_rust", "certain"), {(b["symbol"], b["certainty"]) for b in self.impact("save_user")["bindings"]})
+
+    def test_electron(self):
+        self.write("main.js", "const { ipcMain } = require('electron');\nfunction openFile() { return 1; }\n"
+                              "function setup(win) {\n  ipcMain.handle('open-file', () => openFile());\n  win.webContents.send('ready', 1);\n}\n")
+        self.write("preload.js", "const { ipcRenderer } = require('electron');\nfunction open() { return ipcRenderer.invoke('open-file'); }\n"
+                                 "function onReady(f) { ipcRenderer.on('ready', f); }\n")
+        link, = self.impact("open")["bindings"]
+        self.assertEqual((link["protocol"], link["path"], link["certainty"]), ("electron_ipc", "main.js", "certain"))
+        link, = self.impact("ready")["bindings"]
+        self.assertEqual((link["protocol"], link["path"], link["handler"]["path"]), ("electron_message", "main.js", "preload.js"))
+
+    def test_routes(self):
+        self.write("server/api.py", "@app.get('/users/{user_id}')\ndef read_user(user_id):\n    return find(user_id)\n\n"
+                                    "@app.post('/users')\ndef create_user():\n    return 1\n\n@app.get('/users/me')\ndef read_me():\n    return 2\n")
+        self.write("server/main.rs", "async fn list_items() {}\nasync fn add_item() {}\n#[get(\"/health\")]\nasync fn health() {}\n"
+                                     "fn routes() { Router::new().route(\"/items\", get(list_items).post(add_item)); }\n")
+        self.write("server/app.js", "function showOrder(req, res) {}\napp.get('/orders/:id', auth, showOrder);\n")
+        self.write("web/client.ts", "export const user = (id: string) => fetch(`${BASE}/api/users/${id}`);\n"
+                                    "export const me = () => fetch('/users/me');\n"
+                                    "export const create = () => fetch('/users', { method: 'POST', body: x });\n"
+                                    "export const items = () => axios.get('https://example.test/items?page=1');\n"
+                                    "export const add = () => axios.post('/items', {});\n"
+                                    "export const health = () => axios.get('/health');\n"
+                                    "export const order = (id) => axios.get('/orders/' + id);\n"
+                                    "export const order2 = (id) => axios.get(`/orders/${id}`);\n")
+        def users(symbol, *flags):
+            return {(b["symbol"], b["reason"]) for b in self.impact(symbol, *flags)["bindings"]}
+        self.assertEqual(users("read_user"), {("user", "route_suffix")})
+        self.assertEqual(users("read_me"), {("me", "same_route")})
+        self.assertEqual(users("create_user"), {("create", "same_route")})
+        self.assertEqual(users("list_items"), {("items", "same_route")})
+        self.assertEqual(users("add_item"), {("add", "same_route")})
+        self.assertEqual(users("health", "--path", "server/main.rs"), {("health", "same_route")})
+        self.assertEqual(users("showOrder"), {("order2", "same_route")})
+        packet = self.impact("/users/:id")
+        self.assertEqual(packet["bindings"][0]["handler"]["symbol"], "read_user")
+        for symbol in ("read_user", "list_items"):
+            self.assertEqual({b["certainty"] for b in self.impact(symbol)["bindings"]}, {"inferred"})
+
+    def test_a_type_counts_the_callers_of_its_methods(self):
+        self.write("a.py", "class Store:\n    def save(self):\n        return self.check()\n    def check(self):\n        return 1\n\n"
+                           "def use(store):\n    return Store().save()\n")
+        packet = self.impact("Store")
+        self.assertEqual(packet["members"], 2)
+        self.assertEqual([c["symbol"] for c in packet["callers"]], ["use"])
+
+    def test_a_module_name_tells_same_names_apart(self):
+        self.write("one.py", "def load():\n    return 1\n")
+        self.write("two/__init__.py", "def load():\n    return 2\n")
+        self.write("use.py", "import one, two\ndef first():\n    return one.load()\ndef second():\n    return two.load()\n")
+        for path, caller in (("one.py", "first"), ("two/__init__.py", "second")):
+            packet = self.impact("load", "--path", path)
+            self.assertEqual([(c["symbol"], c["reason"], c["certainty"]) for c in packet["callers"]], [(caller, "named_module", "inferred")])
+
+    def test_recursion_ends_and_hops_are_limited(self):
+        self.write("a.py", "def a():\n    b()\n\ndef b():\n    c()\n\ndef c():\n    a()\n")
+        packet = self.impact("a", "--hops", "6")
+        self.assertEqual([c["symbol"] for c in packet["callers"]], ["c", "b"])
+        self.assertEqual([c["symbol"] for c in self.impact("a", "--hops", "1")["callers"]], ["c"])
+        self.assertIn("6", self.cli("impact", "--symbol", "a", "--hops", "7", error="invalid_arguments")["message"])
+
+    def test_errors_and_excluded_files(self):
+        self.app()
+        self.write(".env", "SECRET=1\n")
+        self.cli("impact", "--symbol", "nothing_like_this", error="symbol_not_found")
+        for path in (".env", "missing.py", "../x.py", "/etc/passwd"):
+            self.cli("impact", "--symbol", "get_user", "--path", path, error="blocked_path")
+        token = "ghp_" + "a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8"
+        self.write("src/hidden.ts", f"const token = \"{token}\";\nexport function hidden() {{ return invoke('get_user'); }}\n")
+        self.assertNotIn("hidden", json.dumps(self.impact("get_user")))
+
+    def test_every_budget_is_a_hard_limit(self):
+        self.app()
+        whole = len(self.run_cli("impact", "--symbol", "get_user", "--budget-bytes", "16384").stdout)
+        self.assertTrue(self.cli("impact", "--symbol", "get_user", "--budget-bytes", whole)["complete"])
+        answered = False
+        for budget in range(200, whole + 4):
+            result = self.run_cli("impact", "--symbol", "get_user", "--budget-bytes", budget)
+            if result.returncode:
+                self.assertFalse(answered, budget)
+                self.assertEqual(json.loads(result.stderr)["error"], "budget_too_small")
+                continue
+            answered = True
+            self.assertLessEqual(len(result.stdout), budget)
+            packet = json.loads(result.stdout)
+            missing = sum(v for k, v in packet.items() if k.endswith("_omitted"))
+            self.assertEqual(packet["complete"], not missing)
+
+    def test_mcp(self):
+        self.app()
+        self.assertEqual(self.call("impact", symbol="get_user")["bindings"][0]["symbol"], "fetchUser")
+        self.call("impact", symbol="get_user", hops=9, error="invalid_arguments")
+
+    def test_hostile_sizes(self):
+        many = "".join(f"@app.get('/{'a/' * 20}{{x}}')\ndef f{i}():\n    pass\n" for i in range(3000))
+        self.write("a.py", many)
+        self.write("b.ts", "".join(f"export const g{i} = () => fetch('/{'a/' * 20}{i}');\n" for i in range(3000)))
+        self.write("c.rs", "fn m() { generate_handler![" + "[" * 60000 + "\n}\n" + "#[tauri::command]\nfn z(" + "<" * 60000 + "\n")
+        self.write("d.ts", "invoke('z', {" + "{" * 60000 + "\n" + "invoke(`${" * 20000)
+        begin = time.monotonic()
+        packet = self.impact("f1")
+        self.assertLess(time.monotonic() - begin, 20)
+        self.assertIn("impact_limit", packet["gaps"])
+
+
+if __name__ == "__main__":
+    unittest.main()

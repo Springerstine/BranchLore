@@ -31,32 +31,6 @@ struct Lines {
     }
 };
 
-bool fits(const object& packet, int64_t budget) { return static_cast<int64_t>(json_size(packet)) + 1 <= budget; }
-
-// Moves items into a list that the packet already has, as many as fit, and counts the others of `total`.
-void fill(object& packet, string_view key, array items, size_t total, int64_t budget) {
-    const auto note = string(key) + "_omitted";
-    auto size = static_cast<int64_t>(json_size(packet)) + 1;
-    auto& list = packet.at(key).as_array();
-    size_t added = 0;
-    for (; added < items.size(); ++added) {
-        const auto more = static_cast<int64_t>(json_size(items[added])) + !list.empty();
-        // With the last one, the count of the others goes away.
-        const auto less = added + 1 == total ? json_size(note) + json_size(packet.at(note)) + 2 : 0;
-        if (size + more - static_cast<int64_t>(less) > budget) break;
-        size += more;
-        list.push_back(std::move(items[added]));
-    }
-    if (added == total) packet.stable_erase(note);
-    else packet[note] = total - added;
-}
-
-// A list that has room only for the number of its items until fill() is called.
-void reserve(object& packet, string_view key, size_t count) {
-    packet[key] = array{};
-    if (count) packet[string(key) + "_omitted"] = count;
-}
-
 // The comment above a definition, the first lines of what is around it, and the imports of the file.
 array header(const CodeFile& file, const Lines& lines, int first, int around) {
     array rows;
@@ -120,7 +94,35 @@ array related(const CodeMap& map, Place chosen, bool callers, size_t& total) {
     return items;
 }
 
-object start(const Inventory& inv, int64_t budget) {
+}
+
+bool fits(const object& packet, int64_t budget) { return static_cast<int64_t>(json_size(packet)) + 1 <= budget; }
+
+// Moves items into a list that the packet already has, as many as fit, and counts the others of `total`.
+void fill(object& packet, string_view key, array items, size_t total, int64_t budget) {
+    const auto note = string(key) + "_omitted";
+    auto size = static_cast<int64_t>(json_size(packet)) + 1;
+    auto& list = packet.at(key).as_array();
+    size_t added = 0;
+    for (; added < items.size(); ++added) {
+        const auto more = static_cast<int64_t>(json_size(items[added])) + !list.empty();
+        // With the last one, the count of the others goes away.
+        const auto less = added + 1 == total ? json_size(note) + json_size(packet.at(note)) + 2 : 0;
+        if (size + more - static_cast<int64_t>(less) > budget) break;
+        size += more;
+        list.push_back(std::move(items[added]));
+    }
+    if (added == total) packet.stable_erase(note);
+    else packet[note] = total - added;
+}
+
+// A list that has room only for the number of its items until fill() is called.
+void reserve(object& packet, string_view key, size_t count) {
+    packet[key] = array{};
+    if (count) packet[string(key) + "_omitted"] = count;
+}
+
+object begin_packet(const Inventory& inv, int64_t budget) {
     object packet{{"schema_version", 1}, {"snapshot", inv.snapshot},
                   {"coverage", object{{"complete", !inv.partial}, {"partial_paths", inv.partial}}},
                   {"cost", object{{"unit", "bytes"}, {"limit", budget}}}};
@@ -144,8 +146,6 @@ string signature(const CodeFile& file, const Definition& item) {
     }
     return all;
 }
-}
-
 object describe(const CodeFile& file, const Definition& item) {
     object out{{"path", file.path}, {"line", item.first}, {"end_line", item.last}, {"symbol", item.name}, {"kind", item.kind}};
     if (item.parent >= 0) out["parent"] = file.outline.definitions[static_cast<size_t>(item.parent)].name;
@@ -184,10 +184,10 @@ object slice(Database& db, const Inventory& inv, const object& args) {
     if (!path.empty() && found == inv.files.end()) throw Error("blocked_path");
 
     std::optional<CodeMap> map;
-    auto packet = start(inv, budget);
+    auto packet = begin_packet(inv, budget);
     CodeFile file;
     int chosen = -1;
-    if (!path.empty()) file = {found->first, source_language(path), &found->second, parsed_outline(path, found->second)};
+    if (!path.empty()) file = {found->first, source_language(path), &found->second, parsed_outline(path, found->second), {}};
     // Lists definitions instead of the text of one.
     auto list = [&](size_t count, auto get) {
         array rows;
@@ -222,7 +222,7 @@ object slice(Database& db, const Inventory& inv, const object& args) {
             }
             const auto& source = map->file(places[0]);
             const auto name_at = map->definition(places[0])->name_at;
-            file = {source.path, source.language, source.text, parsed_outline(source.path, *source.text)};
+            file = {source.path, source.language, source.text, parsed_outline(source.path, *source.text), {}};
             for (size_t i = 0; i < file.outline.definitions.size(); ++i)
                 if (file.outline.definitions[i].name_at == name_at) chosen = static_cast<int>(i);
             if (chosen < 0) {

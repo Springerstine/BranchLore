@@ -12,6 +12,7 @@ struct CodeFile {
     string_view path, language;
     const string* text = nullptr;
     Outline outline;
+    std::vector<Call> written;  // The calls without a parser, which say where the arguments start. Empty if `calls` has them.
 };
 
 // A definition, or the top level of a file when `item` is -1.
@@ -54,6 +55,13 @@ public:
     std::vector<Reference> callees(Place) const;
 };
 
+// Pieces of an answer that is no longer than its budget, with the newline at its end.
+json::object begin_packet(const Inventory&, int64_t budget);
+bool fits(const json::object& packet, int64_t budget);
+// Adds a list that has room only for the number of its items, and then as many of its items as fit.
+void reserve(json::object& packet, string_view key, size_t count);
+void fill(json::object& packet, string_view key, json::array items, size_t total, int64_t budget);
+string signature(const CodeFile&, const Definition&);
 json::object describe(const CodeFile&, const Definition&);
 // Keeps the definitions with this name. Leaves out declarations and `impl` blocks if there is something better.
 std::vector<int> matching(const Outline&, string_view symbol);

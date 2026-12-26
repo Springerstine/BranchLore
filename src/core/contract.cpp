@@ -110,6 +110,12 @@ const Parameter tokens{.key = "budget_tokens", .flag = "--budget-tokens", .kind 
 const Parameter sliced = text("symbol", "--symbol", 192, "The function or type to read. Type.method and Type::method are "
                                                          "accepted. If several have the name, they are listed.",
                               "invalid_arguments", "NAME");
+const Parameter affected = text("symbol", "--symbol", 256, "The function or type that changes. Also the key of a command, an event "
+                                                           "or a route, such as /users/{id}.", "invalid_arguments", "NAME");
+const Parameter affected_path{.key = "path", .flag = "--path", .kind = Kind::text, .most = 2048, .value = "PATH",
+    .about = "The project-relative file that defines the symbol, if several do."};
+const Parameter hops{.key = "hops", .flag = "--hops", .kind = Kind::integer, .least = 1, .most = max_hops, .fallback = "2", .value = "N",
+    .about = "How many calls to follow, across commands, events and routes."};
 const Parameter file_path{.key = "path", .flag = "--path", .kind = Kind::text, .most = 2048, .value = "PATH",
     .about = "A project-relative file. Alone, it lists what the file defines."};
 const Parameter line{.key = "line", .flag = "--line", .kind = Kind::integer, .least = 1, .most = max_file_line, .value = "N",
@@ -168,6 +174,8 @@ const std::vector<Operation> table{
     {"slice", "read_symbol", "Read one function, type or range of lines in full, up to the budget.",
      join({{{&sliced, both}, {&file_path, both}, {&line, both}, {&end_line, both}, {&outer, both}, {&include, both}},
            limit, place, written})},
+    {"impact", "impact", "List what a change reaches: callers, callees, and links by command, event or route name.",
+     join({{{&affected, both | required}, {&affected_path, both}, {&hops, both}}, limit, place, written})},
     {"path", {}, "Follow calls from one symbol to another.",
      join({{{&from, in_cli | required}, {&destination, in_cli | required}}, large, {{&phase, in_cli}}, place, written})},
     {"explain", {}, "Show the direct callers and callees of a symbol.",

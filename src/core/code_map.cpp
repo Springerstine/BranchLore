@@ -37,6 +37,19 @@ int rank(const Outline& outline, const Definition& item) {
     return !item.body ? 2 : item.kind == "impl" || item.name == item.owner || item.name == around;
 }
 
+// The name that other files use for a file, which is the name of its folder if it stands for the folder.
+string_view module_name(string_view path) {
+    auto slash = path.rfind('/');
+    auto name = path.substr(slash == string_view::npos ? 0 : slash + 1);
+    name = name.substr(0, name.find('.'));
+    if (slash != string_view::npos && (name == "mod" || name == "index" || name == "__init__" || path.ends_with(".go"))) {
+        path = path.substr(0, slash);
+        slash = path.rfind('/');
+        name = path.substr(slash == string_view::npos ? 0 : slash + 1);
+    }
+    return name;
+}
+
 bool callable(const Definition& item) {
     return item.kind != "impl" && item.kind != "module" && item.kind != "variable" && item.kind != "type";
 }
@@ -64,7 +77,7 @@ CodeMap::CodeMap(const Inventory& inv, Database& db, const Bindings& bindings, s
             continue;
         }
         left -= text.size();
-        all.push_back({path, language, &text, {}});
+        all.push_back({path, language, &text, {}, {}});
     }
     std::vector<string_view> paths;
     for (const auto& file : all) paths.push_back(file.path);
@@ -75,6 +88,7 @@ CodeMap::CodeMap(const Inventory& inv, Database& db, const Bindings& bindings, s
         auto& outline = file.outline = lore::outline(file.path, *file.text);
         if (!calls[i]) return;
         // Where a parser has read the file, its calls count. It does not report `new Type(...)`.
+        file.written = outline.calls;
         auto& found = outline.calls;
         std::erase_if(found, [&](const Call& call) {
             auto end = string_view(outline.code).substr(0, call.at).find_last_not_of(" \t");
@@ -153,6 +167,9 @@ Reference CodeMap::refer(int file_id, int call_id) const {
     if (!receiver.empty() && std::ranges::any_of(targets, [&](Place place) { return type_of(place) == receiver; })) {
         std::erase_if(targets, [&](Place place) { return type_of(place) != receiver; });
         out.reason = "named_type";
+    } else if (!receiver.empty() && std::ranges::any_of(targets, [&](Place place) { return module_name(file(place).path) == receiver; })) {
+        std::erase_if(targets, [&](Place place) { return module_name(file(place).path) != receiver; });
+        out.reason = "named_module";
     } else if (call.member || on) {
         out.reason = "unknown_receiver";
     } else if (targets.size() > 1 &&
