@@ -670,6 +670,9 @@ object problem(const Error& failure, const Operation* op, const Project& project
             {"invalid_budget", "The budget is outside its range."},
             {"invalid_scope", "The scope must be a project-relative directory with at least one indexed file."},
             {"invalid_focus", "The focus is not a current match. Search again and use path:line from that answer."},
+            {"invalid_ignore", "A .gitignore or .git/info/exclude of this project contains a NUL byte, or a rule with more than five \"**/\"."},
+            {"invalid_user_ignore", "Your own ignore file, ~/.config/git/ignore or $XDG_CONFIG_HOME/git/ignore, cannot be read, is over "
+                                    "1 MiB, or contains a NUL byte or a rule with more than five \"**/\"."},
             {"invalid_input", "The input or output file cannot be used. Give a regular file and no other request options."},
             {"invalid_model_path", "The model must be an absolute path."},
             {"invalid_root", "The root must be an existing directory."},

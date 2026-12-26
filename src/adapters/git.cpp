@@ -289,13 +289,32 @@ bool matches(const Repository& repo, const string& path) {
 }
 
 // Whether libgit2 can read these rules itself. It never finishes with a line that starts with a vertical tab or a form
-// feed, and it crashes on a line that has nothing to include again, such as !// or a backslash after the mark.
+// feed, and it crashes on a line that has nothing to include again, such as !// or a backslash after the mark. It skips
+// carriage returns in front of a line, so one that does not end a line could hide such a mark.
 bool safe_rules(string_view rules) {
     if (rules.starts_with("\xef\xbb\xbf")) rules.remove_prefix(3);
     if (rules.find_first_of("\v\f") != string_view::npos) return false;
+    for (auto i = rules.find('\r'); i != string_view::npos; i = rules.find('\r', i + 1))
+        if (!rules.substr(i + 1).starts_with('\n')) return false;
     for (size_t i = 0; i < rules.size(); i = std::min(rules.find('\n', i), rules.size()) + 1)
         if (rules[i] == '!' && rules.find_first_not_of("!/\\ \t\r", i) == rules.find('\n', i)) return false;
     return true;
+}
+
+// Every **/ in a rule multiplies the time to match a deep path, in Git too, and many of them exhaust the stack in libgit2.
+void check_rules(string_view rules, const char* error) {
+    constexpr int most = 5;
+    if (rules.find('\0') != string_view::npos) throw Error(error);
+    while (!rules.empty()) {
+        const auto line = rules.substr(0, rules.find('\n'));
+        rules.remove_prefix(std::min(line.size() + 1, rules.size()));
+        if (line.starts_with('#')) continue;
+        int count = 0;
+        for (auto i = line.find("**"); i != string_view::npos; i = line.find("**", i)) {
+            i = std::min(line.find_first_not_of('*', i), line.size());
+            if ((line.substr(i).starts_with('/') || line.substr(i).starts_with("\\/")) && ++count > most) throw Error(error);
+        }
+    }
 }
 
 // Git before 2.52 compares the text in front of the first special character by itself. So for it, two stars there can
@@ -370,11 +389,11 @@ string user_rules() {
     Fd file(open(path.c_str(), O_RDONLY | O_NONBLOCK | O_CLOEXEC));
     if (file.fd < 0 && (errno == ENOENT || errno == ENOTDIR || errno == EACCES || errno == EPERM || errno == ELOOP)) return "";
     struct stat st{};
-    if (file.fd < 0 || fstat(file.fd, &st) != 0) throw Error("invalid_ignore");
+    if (file.fd < 0 || fstat(file.fd, &st) != 0) throw Error("invalid_user_ignore");
     if (!S_ISREG(st.st_mode)) return "";    // Such as a link to /dev/null. Reading a pipe could wait forever.
-    if (st.st_size > (1 << 20)) throw Error("invalid_ignore");
-    auto rules = read_verified(file.fd, static_cast<size_t>(st.st_size), "invalid_ignore");
-    if (rules.find('\0') != string::npos) throw Error("invalid_ignore");
+    if (st.st_size > (1 << 20)) throw Error("invalid_user_ignore");
+    auto rules = read_verified(file.fd, static_cast<size_t>(st.st_size), "snapshot_changed");
+    check_rules(rules, "invalid_user_ignore");
     return rules;
 }
 }
@@ -385,7 +404,7 @@ GitScope::GitScope(const fs::path& root) {
     // Borrow Git's ignore matcher, not its discovery, target config or worktree redirects.
     std::optional<string> excludes;
     if (!identity.empty()) excludes = read_local(root, ".git/info/exclude", 1 << 20);
-    if (excludes && excludes->find('\0') != string::npos) throw Error("invalid_ignore");
+    if (excludes) check_rules(*excludes, "invalid_ignore");
     auto add = [&](bool ignore_case) {
         auto config = settings(ignore_case);
         auto all = matcher(config);
@@ -408,6 +427,7 @@ GitScope::GitScope(const fs::path& root) {
 }
 
 void GitScope::enter(const string& folder, const string& rules) {
+    check_rules(rules, "invalid_ignore");
     const auto text = readable_rules(rules);
     const bool safe = safe_rules(rules);
     for (auto& view : views) {

@@ -561,7 +561,9 @@ Add such rules to `.gitignore` or `.git/info/exclude` instead. The default ignor
 file can be a link, for example into a dotfiles folder. As in Git, its rules come
 last, and it does not apply if it is missing or not permitted to be read. If it is
 over 1 MiB, contains a NUL byte or cannot be read for another reason, commands
-fail with `invalid_ignore`.
+fail with `invalid_user_ignore`. A rule with more than five `**/` is refused in
+every ignore file, because the time to match it grows very fast with the depth of
+a path.
 
 Hidden, ignored, vendor, generated, binary, linked and common secret-bearing
 files are filtered conservatively. A UTF-8 BOM is stripped before the check.
@@ -956,6 +958,7 @@ or retrieval gains were verified. The current filesystem adapter uses POSIX APIs
 | `state_inside_root` or `state_not_private` | Choose a separate directory owned by you with mode `0700`, or omit `--state-dir`. |
 | `budget_too_small` | Increase the byte limit or narrow the request. The server will not return a clipped JSON document. |
 | `stale_handle` or `snapshot_changed` | Let edits settle, repeat `context`, then use the new handle. |
+| `invalid_ignore` or `invalid_user_ignore` | Correct the ignore file that the message names. |
 | No guidance appears | Inspect revision status, branch, HEAD, anchors and coverage. A pending or drifted decision is not current guidance. |
 | MCP appears idle | Start it from a stdio client and finish initialization. It does not print a startup banner or open a port. |
 

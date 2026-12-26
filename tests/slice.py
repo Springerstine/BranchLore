@@ -337,7 +337,8 @@ class SliceTest(ProjectTest):
                  ({".gitignore": "bin\\\na.py\n"}, "a.py"), ({".gitignore": "a.py\n!a.py\t\n"}, "a.py"), ({".gitignore": "a.py\n!a.py\r\r\n"}, "a.py"),
                  ({".gitignore": "a.py\n!a.py\\/\n"}, "a.py"), ({exclude: "\ufeffa.py\n"}, "a.py"), ({".gitignore": "\fa\na.py\n"}, "a.py"),
                  ({exclude: "!\v\na.py\n"}, "a.py"), ({".gitignore": "*.py\n!//\n"}, "a.py"), ({"src/.gitignore": "*.py\n!\\\r\n"}, "src/a.py"),
-                 ({exclude: "*.py\n!\\/ \n"}, "a.py"), ({".gitignore": "s**/**/*.py\n"}, "src/deep/a.py")]
+                 ({exclude: "*.py\n!\\/ \n"}, "a.py"), ({".gitignore": "s**/**/*.py\n"}, "src/deep/a.py"),
+                 ({".gitignore": "*.py\n\r!//\n"}, "a.py"), ({exclude: "*.py\n\r\r!//\n"}, "a.py"), ({"src/.gitignore": "*.py\r\n\r!\\/\r\n"}, "src/a.py")]
         for rules, name in cases:
             for config in ("", "[core]\n\tignorecase = true\n"):
                 with self.subTest(rules, config=config):
@@ -384,9 +385,20 @@ class SliceTest(ProjectTest):
             self.assertEqual(self.compare_with_git({})[1], set())
             # Files that this one excludes are not returned because it is too large or not text.
             os.environ["XDG_CONFIG_HOME"] = ""
-            for text in ("a.py\n" + "#\n" * (1 << 19), "a.py\n\0"):
+            for text in ("a.py\n" + "#\n" * (1 << 19), "a.py\n\0", "**/" * 6 + "a.py"):
                 (self.base / "rules").write_text(text)
-                self.slice("--path", "a.py", error="invalid_ignore")
+                self.assertIn("~/.config/git/ignore", self.slice("--path", "a.py", error="invalid_user_ignore")["message"])
+
+    def test_a_rule_that_takes_too_long_is_refused(self):
+        self.write("a/" * 30 + "a.py", "x = 1\n")
+        subprocess.run(["git", "init", "-q", self.root], check=True)
+        for name in (".gitignore", "a/.gitignore", ".git/info/exclude"):
+            for text in ("**/" * 100000 + "q", "!/" + "**/*/" * 6, "x\n" + "***\\/" * 6 + "q"):
+                with self.subTest(name, text=text[:20]):
+                    self.write(name, text)
+                    self.assertIn(".gitignore", self.cli("status", error="invalid_ignore")["message"])
+            self.write(name, "#" + "**/" * 9 + "\n" + "**/" * 5 + "q\n**/*.log/**\n")
+            self.cli("status")
 
     def test_random_ignore_files_against_git(self):
         chance = random.Random(7)
