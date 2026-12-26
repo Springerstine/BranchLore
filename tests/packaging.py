@@ -14,6 +14,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import time
 import unittest
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -154,6 +155,47 @@ class Archive(Case):
                 digest = hashlib.sha256(archive.read_bytes()).hexdigest()
                 Path(f"{archive}.sha256").write_text(f"{digest}  {archive.name}\n" + "".join(lines[1:]))
                 self.refused(message, "verify", archive)
+
+    def test_a_hostile_archive_is_refused_at_once(self):
+        archive = self.packed()
+        good, manifest = archive.read_bytes(), Path(f"{archive}.sha256")
+        lines = manifest.read_text().splitlines(keepends=True)
+        top = "repomem-1-linux-x86_64"
+
+        def header(kind, size, name=f"{top}/a", magic=b"ustar\x0000"):
+            block = bytearray(512)
+            block[:len(name)], block[100:108], block[156:157] = name.encode(), b"0000644\0", kind
+            block[124:136], block[136:148] = tarfile.itn(size, 12, tarfile.GNU_FORMAT), b"00000000000\0"
+            block[257:265] = magic
+            if kind == b"S":
+                block[483:495] = tarfile.itn(1 << 40, 12, tarfile.GNU_FORMAT)
+            block[148:156] = b" " * 8
+            block[148:156] = b"%06o\0 " % sum(block)
+            return bytes(block)
+        end = bytes(1024)
+        zeros = gzip.compress(bytes(1 << 24)) * 64       # 1 GiB in 64 gzip members.
+        cases = {
+            "special entry": [gzip.compress(header(b"S", 0, magic=b"ustar  \0") + end), gzip.compress(header(b"x", 1 << 31) + end),
+                              gzip.compress(header(b"L", 1 << 31, magic=b"ustar  \0") + end), gzip.compress(header(b"g", 1 << 31) + end),
+                              gzip.compress(header(b"3", 0) + end)],
+            "unpacks to more than": [gzip.compress(header(b"0", 1 << 40)) + zeros, gzip.compress(end) + zeros,
+                                     gzip.compress(header(b"0", (1 << 30) - 512)) + zeros],
+            "more than 1000 files": [gzip.compress(b"".join(header(b"0", 0, f"{top}/{i}") for i in range(1001)) + end),
+                                     gzip.compress(header(b"0", -512) + end)],
+            "ends too early": [gzip.compress(header(b"0", 1 << 28)), gzip.compress(b""), gzip.compress(bytes(100))],
+            "data after its end": [gzip.compress(gzip.decompress(good) + b"more")],
+            "cannot be read": [b"not gzip", gzip.compress(b"x" * 512), good[:-9]],
+        }
+        for message, archives in cases.items():
+            for number, data in enumerate(archives):
+                for right in (True, False):
+                    with self.subTest(message, number=number, right_hash=right):
+                        archive.write_bytes(data)
+                        digest = hashlib.sha256(data).hexdigest() if right else "0" * 64
+                        manifest.write_text(f"{digest}  {archive.name}\n" + "".join(lines[1:]))
+                        begin = time.monotonic()
+                        self.refused(message if right else f"changed: {archive.name}", "verify", archive)
+                        self.assertLess(time.monotonic() - begin, 20 if right else 5)
 
     def test_malformed_manifests(self):
         archive = self.packed()

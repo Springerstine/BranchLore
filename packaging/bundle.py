@@ -29,6 +29,8 @@ import zlib
 ROOT = Path(__file__).resolve().parent.parent
 SUFFIX = ".tar.gz"
 ALGORITHMS = {"ed25519": "ED25519", "mldsa65": "ML-DSA-65"}
+# Limits for reading an archive, far above any bundle: one is about 15 MiB unpacked, in fewer than 40 files.
+BLOCK, MOST_BYTES, MOST_FILES = 512, 512 << 20, 1000
 
 # Reasons are checked facts about the source. Remove one only together with a tested build for that system.
 UNSUPPORTED = {
@@ -145,15 +147,43 @@ def read_manifest(data):
     return archive, digest, dict(entries[1:])
 
 
-def archived_hashes(path):
-    found = {}
+def archived_hashes(stream):
+    """{name: hash} of an archive as `pack` writes it: plain files only, each one 512-byte header and its data.
+
+    `tarfile` is not used to read, because it follows what the archive says: a sparse entry of a few bytes can stand
+    for terabytes, and a long name is read into memory whatever its size.
+    """
+    found, left = {}, MOST_BYTES
+
+    def read(size, last=False):
+        nonlocal left
+        left -= size
+        if left < 0:
+            raise Failure(f"the archive unpacks to more than {MOST_BYTES} bytes")
+        data = tar.read(size)
+        if len(data) != size and not last:
+            raise Failure("the archive cannot be read: it ends too early")
+        return data
+
     try:
-        with tarfile.open(path, "r:gz") as tar:
-            for entry in tar:
-                if not entry.isreg() or entry.name in found:
+        with gzip.GzipFile(fileobj=stream) as tar:
+            while (header := read(BLOCK)) != bytes(BLOCK):
+                entry = tarfile.TarInfo.frombuf(header, "utf-8", "strict")
+                if entry.type != tarfile.REGTYPE or entry.name in found:
                     raise Failure(f"the archive has a repeated name, a link or a special entry: {entry.name!r}")
-                found[entry.name] = sha256(tar.extractfile(entry))
-    except (tarfile.TarError, EOFError, OSError, zlib.error) as error:
+                if entry.size < 0 or len(found) == MOST_FILES:
+                    raise Failure(f"the archive has more than {MOST_FILES} files or a wrong size")
+                digest, rest = hashlib.sha256(), entry.size
+                while rest:
+                    data = read(min(rest, 1 << 20))
+                    digest.update(data)
+                    rest -= len(data)
+                read(-entry.size % BLOCK)
+                found[entry.name] = digest.hexdigest()
+            while data := read(1 << 16, last=True):
+                if data.strip(b"\0"):
+                    raise Failure("the archive has data after its end")
+    except (tarfile.TarError, ValueError, EOFError, OSError, zlib.error) as error:
         raise Failure(f"the archive cannot be read: {error}") from None
     return found
 
@@ -162,7 +192,6 @@ def check(path, manifest):
     """Compares an archive, or a directory unpacked from it, with the bytes of its manifest."""
     path = Path(path)
     archive, digest, expected = read_manifest(manifest)
-    problems = []
     if path.is_dir():
         top = archive[:-len(SUFFIX)]
         found = {}
@@ -171,15 +200,14 @@ def check(path, manifest):
                 found[f"{top}/{name}"] = sha256(stream)
     else:
         if path.name != archive:
-            problems.append(f"the manifest is for {archive}, not {path.name}")
+            raise Failure(f"the manifest is for {archive}, not {path.name}")
         with open(path, "rb") as stream:
+            # Nothing of an archive that is not the one in the manifest is unpacked.
             if sha256(stream) != digest:
-                problems.append(f"changed: {archive}")
-        try:
-            found = archived_hashes(path)
-        except Failure as error:
-            raise Failure("; ".join([*problems, str(error)])) from None
-    problems += [f"missing: {name}" for name in sorted(expected.keys() - found.keys())]
+                raise Failure(f"verification failed\n  changed: {archive}")
+            stream.seek(0)
+            found = archived_hashes(stream)
+    problems = [f"missing: {name}" for name in sorted(expected.keys() - found.keys())]
     problems += [f"not in the manifest: {name!r}" for name in sorted(found.keys() - expected.keys())]
     problems += [f"changed: {name}" for name in sorted(expected.keys() & found.keys()) if expected[name] != found[name]]
     if problems:
