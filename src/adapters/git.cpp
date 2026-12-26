@@ -296,17 +296,19 @@ bool safe_rules(string_view rules) {
     return true;
 }
 
-// Git compares the text in front of the first special character by itself. So for Git, two stars there can stand for
-// folders although no slash is in front of them: a**/b also matches a/x/b and ab. For libgit2, that takes two rules.
+// Git before 2.52 compares the text in front of the first special character by itself. So for it, two stars there can
+// stand for folders although no slash is in front of them: a**/b also matches a/x/b and ab. For libgit2, that takes two
+// rules. A rule that includes again keeps the narrow meaning that newer versions give it, because that excludes more.
 std::vector<string> split_rule(string_view line) {
-    string head = line.starts_with('!') ? "!/" : "/";
-    auto rule = line.substr(head.size() - 1);
+    if (line.starts_with('!')) return {string(line)};
+    string head = "/";
+    auto rule = line;
     if (rule.starts_with('/')) rule.remove_prefix(1);
     const string_view end = rule.ends_with('/') ? "/" : "";
     rule.remove_suffix(end.size());
     const auto star = rule.find_first_of("*?[\\");
     if (star == 0 || star == string_view::npos || rule[star - 1] == '/' || !rule.substr(star).starts_with("**") ||
-        (rule.find('/') == string_view::npos && line.substr(head.size() - 1).front() != '/')) return {string(line)};
+        (rule.find('/') == string_view::npos && line.front() != '/')) return {string(line)};
     auto rest = rule.substr(std::min(rule.find_first_not_of('*', star), rule.size()));
     if (!rest.empty() && rest[0] != '/') return {string(line)};
     // More stars for any folders add nothing.

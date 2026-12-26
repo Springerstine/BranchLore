@@ -342,6 +342,9 @@ class SliceTest(ProjectTest):
                 with self.subTest(rules, config=config):
                     self.assertIn(name, self.compare_with_git(rules, config)[0])
                     self.slice("--path", name, error="blocked_path")
+        # Git 2.52 and later exclude src/a.py here, and earlier ones do not. The form feed keeps libgit2 from reading the files itself.
+        self.compare_with_git({".gitignore": "/*\n!/s**/**\n", exclude: "\fq\n"})
+        self.slice("--path", "src/a.py", error="blocked_path")
         # A rule that includes a file again still works, in the same file and in one below.
         for rules in ({".gitignore": "*.py\n!a.py\n"}, {".gitignore": "*.py\n", "src/.gitignore": "!a.*\n"}, {".gitignore": "*\n!*/\n!a.py\n"}):
             with self.subTest(rules):
