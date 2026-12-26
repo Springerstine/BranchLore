@@ -186,6 +186,7 @@ if(BUILD_TESTING)
   if("${CMAKE_CXX_FLAGS}" MATCHES "-fsanitize=")
     # Sanitizers make the program many times slower. Only then do the timed tests get three times as long.
     set_tests_properties(secret_filter PROPERTIES TIMEOUT 540)
+    set_tests_properties(impact PROPERTIES TIMEOUT 360)
     set_property(TEST secret_filter impact APPEND PROPERTY ENVIRONMENT BRANCHLORE_TEST_SLOWDOWN=3)
   endif()
   find_program(NODE_EXECUTABLE node)
