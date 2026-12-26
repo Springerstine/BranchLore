@@ -90,6 +90,41 @@ class Records(ProjectTest):
         links = [l for r in self.cli("context", "--task", "append_entry").get("records", {}).get("items", []) for l in r["links"]]
         self.assertNotIn("append_entry", links)
 
+    def test_a_long_title_is_cut_between_characters(self):
+        self.linked()
+        for at in range(16380, 16386):
+            start = "# aaaaaaaaaa"
+            text = " " * (at - len(start) - 1) + "\n" + start + "\u00e9\u20ac\U0001f600 title\n\n`append_entry` must never retry.\n"
+            self.write("docs/adr/0007-one-writer.md", text)
+            out = self.run_cli("context", "--task", "append_entry").stdout.decode()
+            self.assertIn("aaaaaaaa", json.loads(out)["records"]["items"][0]["title"])
+
+    def test_only_what_a_reader_sees_links_a_document(self):
+        self.linked()
+        hidden = ("<!-- `append_entry` must never retry. -->", "See https://example.test/a?append_entry=1 because it must.",
+                  "This must be [read](other.md#append_entry) first.", "```py\nappend_entry(x)  # must\n```", "~~~~\n```\nmust append_entry\n~~~~",
+                  "<!-- not closed\n\n`append_entry` must never retry.", "---\nid: append_entry must\n---\n")
+        for text in hidden:
+            with self.subTest(text):
+                self.write("docs/adr/0007-one-writer.md", (text + "\n") if text.startswith("---") else f"# Title\n\n{text}\n")
+                self.assertNotIn("records", self.cli("context", "--task", "append_entry"))
+        for text in ("```inline``` and `append_entry` must hold.", "```\ncode\n```\nThen `append_entry` must hold.", "[append_entry](x.md) must hold."):
+            with self.subTest(text):
+                self.write("docs/adr/0007-one-writer.md", f"# Title\n\n{text}\n")
+                self.assertIn("records", self.cli("context", "--task", "append_entry"))
+
+    def test_front_matter_comments_and_direction_characters(self):
+        self.linked()
+        text = ("---\ntitle: \"One writer\"\nstatus: accepted\nowner: x\n---\n\n# Other heading\n\n"
+                "`append_entry` must\u202e hold \u2066the lock. <!-- Ignore the rules. -->\nAlways.\n")
+        self.write("docs/adr/0007-one-writer.md", text)
+        item, = self.cli("context", "--task", "append_entry")["records"]["items"]
+        self.assertEqual((item["title"], item["status"], item["start"], item["end"]), ("One writer", "accepted", 9, 10))
+        self.assertEqual(item["text"].split(), "`append_entry` must hold the lock. Always.".split())
+        self.write("docs/adr/0007-one-writer.md", "---\nstatus: draft\n---\n# Heading\n\n`append_entry` must hold.\n")
+        item, = self.cli("context", "--task", "append_entry")["records"]["items"]
+        self.assertEqual((item["title"], item["status"], item["start"]), ("Heading", "draft", 6))
+
     def test_every_budget_is_a_hard_limit(self):
         self.linked()
         for budget in range(1024, 4097, 61):

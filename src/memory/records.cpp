@@ -126,15 +126,83 @@ string_view shortened(string_view text, size_t most) {
     return text.substr(0, most);
 }
 
+// A document as a reader sees it. Every byte keeps its place, so that a quote has the lines of the file.
+struct Page {
+    string shown;           // Without comments, front matter and characters that change the direction of text.
+    string linked;          // Also without code blocks, addresses and link targets, which name things by chance.
+    string title, status;   // From the front matter.
+};
+
+void blank_out(string& text, size_t from, size_t to) {
+    for (; from < to; ++from) if (text[from] != '\n' && text[from] != '\r') text[from] = ' ';
+}
+
+Page page(string_view path, string_view text) {
+    Page out{string(text), {}, {}, {}};
+    auto& shown = out.shown;
+    // U+202A to U+202E and U+2066 to U+2069.
+    for (size_t i = shown.find('\xe2'); i != string::npos && i + 2 < shown.size(); i = shown.find('\xe2', i + 1)) {
+        const auto a = static_cast<unsigned char>(shown[i + 1]), b = static_cast<unsigned char>(shown[i + 2]);
+        if ((a == 0x80 && b >= 0xaa && b <= 0xae) || (a == 0x81 && b >= 0xa6 && b <= 0xa9)) blank_out(shown, i, i + 3);
+    }
+    const auto type = path.substr(path.rfind('.'));
+    const bool markdown = type == ".md" || type == ".mdx" || type == ".markdown";
+    auto line_end = [&](size_t i) { return std::min(shown.find('\n', i), shown.size()); };
+    if (markdown && trimmed(string_view(shown).substr(0, line_end(0)), " \t\r") == "---") {
+        string title, status;
+        for (size_t i = line_end(0) + 1; i < shown.size();) {
+            const auto end = line_end(i);
+            const auto line = string_view(shown).substr(i, end - i);
+            if (const auto mark = trimmed(line, " \t\r"); mark == "---" || mark == "...") {
+                out.title = std::move(title);
+                out.status = std::move(status);
+                blank_out(shown, 0, end);
+                break;
+            }
+            const auto colon = line.find(':');
+            const auto key = colon == string_view::npos ? string{} : lower(string(line.substr(0, colon)));
+            if (key == "title" || key == "status")
+                (key == "title" ? title : status) = shortened(trimmed(line.substr(colon + 1), " \t\r\"'"), key == "title" ? 160 : 80);
+            i = end + 1;
+        }
+    }
+    if (markdown)
+        for (auto i = shown.find("<!--"); i != string::npos; i = shown.find("<!--", i)) {
+            const auto end = shown.find("-->", i + 4);
+            blank_out(shown, i, end == string::npos ? shown.size() : end + 3);
+        }
+    auto& linked = out.linked = shown;
+    char fence = 0;
+    size_t length = 0;
+    for (size_t i = 0; i < linked.size(); i = line_end(i) + 1) {
+        const auto end = line_end(i);
+        const auto at = std::min(linked.find_first_not_of(" \t", i), end);
+        size_t run = 0;
+        if (at < end && (linked[at] == '`' || linked[at] == '~')) while (at + run < end && linked[at + run] == linked[at]) ++run;
+        const bool mark = run >= 3 && (fence ? linked[at] == fence && run >= length :
+                                               linked[at] == '~' || linked.find('`', at + run) >= end);
+        if (mark && !fence) {
+            fence = linked[at];
+            length = run;
+        } else if (mark) fence = 0;
+        if (mark || fence) blank_out(linked, i, end);
+    }
+    auto target = [&](size_t i, string_view stops) { return std::min(linked.find_first_of(stops, i), linked.size()); };
+    for (auto i = linked.find("://"); i != string::npos; i = linked.find("://", i + 3)) blank_out(linked, i, target(i, " \t\r\n<>\"`)]"));
+    for (auto i = linked.find("]("); i != string::npos; i = linked.find("](", i + 2)) blank_out(linked, i + 2, target(i + 2, "\n)"));
+    return out;
+}
+
 // The first heading, and what comes after the word "Status".
-std::pair<string_view, string_view> heading(string_view text) {
-    string_view title, status;
+std::pair<string_view, string_view> heading(const Page& page) {
+    string_view title = page.title, status = page.status;
     bool next = false;
     size_t count = 0;
-    each_line(text.substr(0, 16384), [&](int, string_view line) {
-        if (++count > 60 || !status.empty()) return;
+    each_line(shortened(page.shown, 16384), [&](int, string_view line) {
+        if (++count > 60 || (!title.empty() && !status.empty())) return;
         const auto plain = trimmed(line);
         if (title.empty() && !plain.empty() && plain != "status") title = shortened(plain, 160);
+        if (!status.empty()) return;
         if (next && !plain.empty()) status = shortened(plain, 80);
         if (plain.size() >= 6 && std::ranges::equal(plain.substr(0, 6), string_view("status"), {}, fold)) {
             const auto rest = plain.substr(6);
@@ -193,6 +261,7 @@ Quote quote(string_view text, size_t at) {
 object records(const Inventory& inv, const string& task, const std::vector<const Span*>& spans, size_t limit) {
     struct Found {
         const string *path, *text;
+        Page page;
         Sort sort;
         int score = 0;
         size_t at = string::npos;
@@ -206,14 +275,20 @@ object records(const Inventory& inv, const string& task, const std::vector<const
         const auto sort = sort_of(path);
         if (sort == Sort::none || cited.contains(path) || text.size() > left) continue;
         left -= text.size();
-        found.push_back({&path, &text, sort, 0, string::npos, {}});
+        found.push_back({&path, &text, {}, sort, 0, string::npos, {}});
     }
     if (found.empty()) return {};
     const auto wanted = targets(task, spans);
+    for (auto& item : found)
+        if (std::ranges::any_of(wanted, [&](const Target& target) { return mention(*item.text, target) != string::npos; }))
+            item.page = page(*item.path, *item.text);
+    auto text_for = [](const Found& item, const Target& target) -> const string& {
+        return target.path ? item.page.shown : item.page.linked;
+    };
     for (const auto& target : wanted) {
         std::vector<Found*> hits;
         for (auto& item : found)
-            if (mention(*item.text, target) != string::npos) hits.push_back(&item);
+            if (mention(text_for(item, target), target) != string::npos) hits.push_back(&item);
         // What most documents name does not tell them apart.
         if (hits.size() > std::max<size_t>(3, found.size() / 4)) continue;
         for (auto* item : hits) {
@@ -228,17 +303,19 @@ object records(const Inventory& inv, const string& task, const std::vector<const
         // Quote the paragraph that names most of them, and one that gives a reason before one that does not.
         int best = 0;
         for (const auto* target : item.links) {
-            size_t at = mention(*item.text, *target);
+            const auto& text = text_for(item, *target);
+            size_t at = mention(text, *target);
             for (int tries = 0; at != string::npos && tries < 16; ++tries) {
-                const string part(quote(*item.text, at).text);
+                const auto place = quote(item.page.shown, at).text;
+                const string part(place), names = item.page.linked.substr(static_cast<size_t>(place.data() - item.page.shown.data()), place.size());
                 const bool why = reasons(part);
                 int score = why ? 3 : 0;
-                for (const auto* other : item.links) if (mention(part, *other) != string::npos) score += other->weight;
+                for (const auto* other : item.links) if (mention(other->path ? part : names, *other) != string::npos) score += other->weight;
                 if ((why || item.sort == Sort::decision) && score > best) {
                     best = score;
                     item.at = at;
                 }
-                at = mention(*item.text, *target, at + 1);
+                at = mention(text, *target, at + 1);
             }
         }
         item.score += best + (item.sort == Sort::decision ? 1 : 0);
@@ -252,8 +329,8 @@ object records(const Inventory& inv, const string& task, const std::vector<const
     for (const auto& item : found) {
         auto& items = out.at("items").as_array();
         if (items.size() == most_records) break;
-        const auto [title, status] = heading(*item.text);
-        const auto part = quote(*item.text, item.at);
+        const auto [title, status] = heading(item.page);
+        const auto part = quote(item.page.shown, item.at);
         array links;
         for (const auto* link : item.links) if (links.size() < 4) links.emplace_back(link->text);
         object entry{{"path", *item.path}, {"title", title}, {"start", part.first}, {"end", part.last},
