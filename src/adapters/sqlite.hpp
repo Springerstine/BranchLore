@@ -96,6 +96,8 @@ string scalar(Database&, const char* sql);
 json::object object_from(const string&, const char* error = "storage_corrupt");
 // Returns whether it removed a file that is now excluded, so that its text must not stay in the database file.
 bool update_files(Database&, const Inventory&, Embeddings&, bool replace);
+// Removes the files that are now excluded, for a command that reads no index. Returns whether there were any.
+bool drop_excluded(Database&, const Inventory&);
 void record_facts(Database&, const Inventory&);
 json::array history(Database&, const Inventory&, const std::vector<const Span*>&);
 }

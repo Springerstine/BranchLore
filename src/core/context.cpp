@@ -602,6 +602,13 @@ json::object run(const Project& project, string_view op, const json::object& arg
     if (op == "propose" || op == "review" || op == "inspect" || op == "revoke" ||
         op == "import" || op == "purge") return publish(operate(db,inv,op,args));
     if (op == "slice" || op == "impact") {
+        // First, because the file that is asked for may be the one that is now excluded.
+        if (drop_excluded(db, inv)) {
+            verify_snapshot(project.root, inv);
+            db.exec("COMMIT");
+            db.erase();
+            db.exec("BEGIN IMMEDIATE");
+        }
         db.store_passed(inv);
         return publish(op == "slice" ? slice(db, inv, args) : impact(db, inv, args));
     }

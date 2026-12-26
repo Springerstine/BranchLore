@@ -355,6 +355,39 @@ class SecretFilter(unittest.TestCase):
         self.assertEqual([e for e in packet["evidence"] if e["path"] == "a.go"], [])
         self.assertEqual(self.leftovers(WORDS), 0)
 
+    def test_slice_and_impact_erase_what_is_now_excluded(self):
+        target = self.root / "a.go"
+        (self.root / "b.go").write_text("package main\nfunc door() {}\n")
+        for query, code in ((("slice", "--path", "b.go"), 0), (("impact", "--symbol", "door"), 0), (("slice", "--path", "a.go"), 1)):
+            with self.subTest(query):
+                target.write_text(f'other := "{WORDS}"\n')
+                self.run_cli("index")
+                db = self.database()
+                before = db.execute("SELECT snapshot,generation FROM meta").fetchone()
+                self.assertGreater(self.leftovers(WORDS), 0)
+                target.write_text(f'{PASS} = "{WORDS}"\n')
+                result = subprocess.run([EXE, *query, "--root", str(self.root), "--state-dir", str(self.state)], capture_output=True, timeout=30)
+                self.assertEqual(result.returncode, code, result.stderr)
+                self.assertEqual(self.leftovers(WORDS), 0)
+                self.assertIsNone(self.erases())
+                # The rest of the index was kept, and the snapshot before this one is still known.
+                self.assertEqual(db.execute("SELECT prior_snapshot FROM meta").fetchone(), before[:1])
+                self.assertEqual(db.execute("SELECT path FROM docs").fetchall(), [("b.go",)])
+                # With the old text back, the file is indexed again, although the snapshot is the first one again.
+                target.write_text(f'{PASS} = "{WORDS}"\n')
+                self.run_cli("index")
+
+    def test_an_index_that_lost_a_file_is_completed(self):
+        target = self.root / "a.go"
+        (self.root / "b.go").write_text("package main\n")
+        target.write_text(f'other := "{WORDS}"\n')
+        self.run_cli("index")
+        target.write_text(f'{PASS} = "{WORDS}"\n')
+        self.run_cli("slice", "--path", "b.go")
+        target.write_text(f'other := "{WORDS}"\n')
+        found = json.loads(self.run_cli("context", "--task", WORDS, "--budget-bytes", "8192"))["evidence"]
+        self.assertEqual([entry["path"] for entry in found], ["a.go"])
+
     def test_newly_excluded_file_leaves_no_text(self):
         self.excluded_later(EXE)
 
