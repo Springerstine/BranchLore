@@ -141,6 +141,42 @@ a missing llama.cpp package is a configuration error. CPU is the default;
 configure `-DBRANCHLORE_GPU_LAYERS=99` to request GPU offload with a suitable
 backend. A requested layer count isn't proof of device use.
 
+### Release bundles
+
+```sh
+python3 packaging/bundle.py build --out /path/to/bundles
+python3 packaging/bundle.py verify /path/to/bundles/NAME.tar.gz
+```
+
+`build` compiles the current commit in a temporary directory and writes an
+archive with `repomem`, its libraries and every license, and a SHA-256
+manifest of the archive and each file in it. The same commit and toolchain
+give the same bytes, wherever the checkout is. It uses the sources that the
+setup scripts above left in `build-deps/` and downloads only those that are
+missing. `verify` fails if a file is missing, extra or changed.
+
+Bundles are made **on Linux only**. For macOS and Windows the command stops and
+says what is missing.
+
+Signing is optional and offline, and needs OpenSSL 3.5 or later. A signature is
+always a pair, Ed25519 and ML-DSA-65, over the manifest. Verification needs both
+and never accepts one alone. Make the keys once, outside the repository:
+
+```sh
+umask 077
+openssl genpkey -algorithm ED25519 -aes256 -out KEYS/ed25519.pem
+openssl genpkey -algorithm ML-DSA-65 -aes256 -out KEYS/mldsa65.pem
+openssl pkey -in KEYS/ed25519.pem -pubout -out KEYS/ed25519.pub
+openssl pkey -in KEYS/mldsa65.pem -pubout -out KEYS/mldsa65.pub
+python3 packaging/bundle.py sign NAME.tar.gz \
+  --ed25519-key KEYS/ed25519.pem --mldsa65-key KEYS/mldsa65.pem
+python3 packaging/bundle.py verify NAME.tar.gz \
+  --ed25519-public KEYS/ed25519.pub --mldsa65-public KEYS/mldsa65.pub
+```
+
+Get the public keys from somewhere other than the archive. Without them,
+`verify` finds damage but cannot tell who made the archive.
+
 ## Read evidence
 
 For your own project, replace the example path with a directory you are
