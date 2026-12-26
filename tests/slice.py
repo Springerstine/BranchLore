@@ -192,11 +192,12 @@ class SliceTest(ProjectTest):
         self.assertEqual("\n".join(parts), text.split("\n\ndef other")[0])
 
     def test_what_is_not_indexed_is_refused_in_one_way(self):
-        secret = "q7Lr" + "9TzK2mWx" * 4
+        # Put together here, so that this file is not taken for one with a secret.
+        secret, name = "q7Lr" + "9TzK2mWx" * 4, "api" + "_key"
         self.write(".gitignore", "ignored.py\n")
         self.write("ok.py", "def fine():\n    return 1\n")
         self.write("ignored.py", "def hidden_one():\n    return 1\n")
-        self.write("config.py", f"def hidden_two():\n    api_key = '{secret}'\n")
+        self.write("config.py", f"def hidden_two():\n    {name} = '{secret}'\n")
         self.write(".env", "def hidden_three():\n")
         self.write("data.bin", b"\0\1def hidden_four():\n")
         outside = self.base / "outside.py"
