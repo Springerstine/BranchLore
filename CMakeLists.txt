@@ -8,6 +8,8 @@ add_executable(repomem
   src/mcp/server.cpp
   src/core/contract.cpp
   src/core/context.cpp
+  src/core/code_map.cpp
+  src/core/slice.cpp
   src/core/select.cpp
   src/core/refresh.cpp
   src/memory/facts.cpp
@@ -19,6 +21,7 @@ add_executable(repomem
   src/adapters/reports.cpp
   src/core/snapshot.cpp
   src/adapters/git.cpp
+  src/adapters/outline.cpp
   src/adapters/sqlite.cpp
   src/adapters/embeddings.cpp)
 include(cmake/Structure.cmake)
@@ -137,7 +140,7 @@ if(BUILD_TESTING)
   add_test(NAME structure COMMAND Python3::Interpreter
     "${CMAKE_CURRENT_SOURCE_DIR}/tests/structure.py" $<TARGET_FILE:repomem>)
   # Each needs only the program and the helpers in support.py.
-  foreach(_name IN ITEMS contract)
+  foreach(_name IN ITEMS contract slice)
     add_test(NAME ${_name} COMMAND Python3::Interpreter -B
       "${CMAKE_CURRENT_SOURCE_DIR}/tests/${_name}.py" $<TARGET_FILE:repomem> -v)
     set_tests_properties(${_name} PROPERTIES TIMEOUT 120)

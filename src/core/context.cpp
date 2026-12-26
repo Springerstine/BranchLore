@@ -1,5 +1,6 @@
 #include "core/contract.hpp"
 #include "memory/memory.hpp"
+#include "core/code_map.hpp"
 #include "core/select.hpp"
 #include "adapters/git.hpp"
 #ifdef BRANCHLORE_STRUCTURE
@@ -565,6 +566,10 @@ json::object run(const Project& project, string_view op, const json::object& arg
     };
     if (op == "propose" || op == "review" || op == "inspect" || op == "revoke" ||
         op == "import" || op == "purge") return publish(operate(db,inv,op,args));
+    if (op == "slice") {
+        db.store_passed(inv);
+        return publish(slice(db, inv, args));
+    }
     auto req = validate(op, args);
     if (!req.prefix.empty()) {
         auto first = inv.files.lower_bound(req.prefix);

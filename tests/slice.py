@@ -1,0 +1,271 @@
+#!/usr/bin/env python3
+"""slice and read_symbol return exact text, only from indexed files, within the budget."""
+import json
+import os
+import threading
+import unittest
+
+from support import ProjectTest
+
+RUST = """\
+use std::fmt;
+
+/// Counts things.
+#[derive(Debug)]
+pub struct Counter { value: u32 }
+
+impl Counter {
+    /// Adds one.
+    #[inline]
+    pub fn bump(&mut self) -> u32 {
+        // } not the end
+        let text = "}";
+        self.value += 1;
+        self.value
+    }
+}
+
+trait Shape {
+    fn area(&self) -> f64;
+}
+
+fn main() {
+    let mut c = Counter { value: 0 };
+    c.bump();
+}
+"""
+
+TS = """\
+import { invoke } from "./api";
+
+export interface User { id: string }
+
+export class Store {
+  async load(id: string): Promise<{ user: User }> {
+    return { user: await fetchUser(id) };
+  }
+}
+
+export const fetchUser = async (id: string): Promise<User> => {
+  return invoke("get_user", { id });
+};
+"""
+
+SAMPLES = {
+    "a.py": ("class A:\n    @cached\n    def run(self):\n        return 1\n\n    x = 2\n", "run", 2, 4),
+    "a.go": ("package a\n\nfunc (s *Server) Serve(n int) error {\n\treturn nil\n}\n", "Serve", 3, 5),
+    "a.java": ("class A {\n  @Override\n  public int size() {\n    return 1;\n  }\n}\n", "size", 2, 5),
+    "a.kt": ("class A {\n  fun size(): Int {\n    return 1\n  }\n}\n", "size", 2, 4),
+    "a.cs": ("namespace N {\n class A {\n  public int Size() {\n    return 1;\n  }\n }\n}\n", "Size", 3, 5),
+    "a.swift": ("class A {\n  func size() -> Int {\n    return 1\n  }\n}\n", "size", 2, 4),
+    "a.scala": ("object A {\n  def size(): Int = {\n    1\n  }\n}\n", "size", 2, 4),
+    "a.php": ("<?php\nclass A {\n  public function size() {\n    return 1;\n  }\n}\n", "size", 3, 5),
+    "a.rb": ("class A\n  def size\n    1\n  end\nend\n", "size", 2, 4),
+    "a.c": ("struct p { int x; };\n\nstatic int size(struct p *q)\n{\n  return q->x;\n}\n", "size", 3, 6),
+    "a.cpp": ("namespace n {\ntemplate <class T>\nT size(T x) {\n  return x;\n}\n}\n", "size", 2, 5),
+    "a.js": ("export function size(a) {\n  return `${a} }`;\n}\n", "size", 1, 3),
+}
+
+
+class SliceTest(ProjectTest):
+    def slice(self, *args, **options):
+        return self.cli("slice", *args, **options)
+
+    def lines(self, path, first, last):
+        return b"\n".join((self.root / path).read_bytes().split(b"\n")[first - 1:last]).decode()
+
+    def test_a_symbol_is_read_in_full(self):
+        self.write("src/lib.rs", RUST)
+        self.write("web/store.ts", TS)
+        for symbol, path, first, last, kind in [
+                ("Counter", "src/lib.rs", 4, 5, "struct"), ("bump", "src/lib.rs", 9, 15, "function"),
+                ("Counter::bump", "src/lib.rs", 9, 15, "function"), ("Shape", "src/lib.rs", 18, 20, "trait"),
+                ("Store", "web/store.ts", 5, 9, "class"), ("Store.load", "web/store.ts", 6, 8, "function"),
+                ("fetchUser", "web/store.ts", 11, 13, "function"), ("User", "web/store.ts", 3, 3, "interface")]:
+            with self.subTest(symbol=symbol):
+                answer = self.slice("--symbol", symbol)
+                self.assertEqual((answer["path"], answer["start"], answer["end"], answer["kind"]),
+                                 (path, first, last, kind))
+                self.assertEqual(answer["text"], self.lines(path, first, last))
+                self.assertTrue(answer["complete"])
+                self.assertEqual(self.call("read_symbol", symbol=symbol, path=path), self.slice(
+                    "--symbol", symbol, "--path", path))
+
+    def test_languages(self):
+        for path, (text, symbol, first, last) in SAMPLES.items():
+            self.write(path, text)
+            answer = self.slice("--path", path, "--symbol", symbol)
+            self.assertEqual((answer["start"], answer["end"], answer["kind"]), (first, last, "function"), path)
+            self.assertEqual(answer["text"], self.lines(path, first, last))
+
+    def test_line_range_and_enclosing_definition(self):
+        self.write("src/lib.rs", RUST)
+        at = ["--path", "src/lib.rs", "--line", 13]
+        self.assertEqual(self.slice(*at)["symbol"], "bump")
+        outer = self.slice(*at, "--outer", 1)
+        self.assertEqual((outer["kind"], outer["start"], outer["end"]), ("impl", 7, 16))
+        self.assertEqual(self.slice(*at, "--outer", 9)["start"], 7)
+        exact = self.slice(*at, "--end-line", 14)
+        self.assertEqual((exact["text"], exact["kind"]), (self.lines("src/lib.rs", 13, 14), "lines"))
+        whole = self.slice("--path", "src/lib.rs", "--line", 1, "--end-line", 4194304)
+        self.assertEqual(whole["text"] + "\n", RUST)
+        self.assertEqual(self.slice("--path", "src/lib.rs", "--line", 99, error="invalid_arguments")["lines"], 25)
+        self.slice("--path", "src/lib.rs", "--line", 2, error="no_definition")
+
+    def test_exact_bytes(self):
+        text = "x\r\n\tdef  é \U0001f600 \"q\" \\ \r\n\n  z  \r\n"
+        self.write("notes.txt", text)
+        answer = self.slice("--path", "notes.txt", "--line", 1, "--end-line", 4)
+        self.assertEqual(answer["text"] + "\r\n", text)
+        long = "y" * 5000
+        self.write("long.txt", long)
+        self.assertEqual(self.slice("--path", "long.txt", "--line", 1, "--end-line", 1, "--budget-bytes", 9000)["text"], long)
+
+    def test_names_that_several_have_are_listed(self):
+        self.write("a.py", "def run():\n    return 1\n")
+        self.write("b.py", "class B:\n    def run(self):\n        return 2\n")
+        answer = self.slice("--symbol", "run")
+        self.assertTrue(answer["ambiguous"])
+        self.assertNotIn("text", answer)
+        self.assertEqual([(d["path"], d["line"]) for d in answer["definitions"]], [("a.py", 1), ("b.py", 2)])
+        self.assertEqual(self.slice("--symbol", "B.run")["path"], "b.py")
+        self.assertEqual(self.slice("--symbol", "run", "--path", "a.py")["path"], "a.py")
+        self.slice("--symbol", "C.run", error="symbol_not_found")
+        self.slice("--symbol", "...", error="symbol_not_found")
+
+    def test_a_path_alone_lists_definitions(self):
+        self.write("src/lib.rs", RUST)
+        answer = self.slice("--path", "src/lib.rs")
+        self.assertEqual([d["symbol"] for d in answer["definitions"]],
+                         ["Counter", "Counter", "bump", "Shape", "area", "main"])
+        self.assertIn("fn bump(&mut self) -> u32", answer["definitions"][2]["signature"])
+        self.assertNotIn("text", answer)
+
+    def test_context(self):
+        self.write("src/lib.rs", RUST)
+        parts = ["--include", "header", "--include", "callers", "--include", "callees"]
+        answer = self.slice("--symbol", "bump", *parts)
+        self.assertEqual(answer["header"], [[1, "use std::fmt;"], [7, "impl Counter {"], [8, "    /// Adds one."]])
+        caller, = answer["callers"]
+        self.assertEqual((caller["symbol"], caller["call_line"], caller["certainty"]), ("main", 24, "inferred"))
+        self.assertEqual(answer["callees"], [])
+        self.assertEqual(self.slice("--symbol", "main", *parts)["callees"][0]["symbol"], "bump")
+        # The text comes first. What does not fit is counted.
+        small = self.slice("--symbol", "bump", *parts, "--budget-bytes", len(json.dumps(answer)) - 200)
+        self.assertTrue(small["complete"])
+        self.assertEqual((small["callers"], small["callers_omitted"]), ([], 1))
+
+    def test_every_budget(self):
+        body = "".join(f"    v{i} = 'é{i}\\n\"'\n" + "\n" * (i % 3) for i in range(12))
+        self.write("a.py", f"# Notes\ndef run():\n{body}\ndef go():\n    run()\n")
+        lines = (self.root / "a.py").read_text().split("\n")
+        ask = ["--symbol", "run", "--include", "callers", "--include", "header"]
+        size = len(self.run_cli("slice", *ask).stdout) - 1     # "limit" has one digit less.
+        seen = 0
+        for budget in range(300, size + 3):
+            result = self.run_cli("slice", *ask, "--budget-bytes", budget)
+            if result.returncode:
+                self.assertEqual((json.loads(result.stderr)["error"], seen), ("budget_too_small", 0))
+                continue
+            self.assertLessEqual(len(result.stdout), budget)
+            answer = json.loads(result.stdout)
+            last = answer["end"]
+            self.assertEqual(answer["text"], "\n".join(lines[1:last]))
+            self.assertGreaterEqual(last, seen, "a larger budget never returns less")
+            seen = last
+            if not answer["complete"]:
+                self.assertEqual(answer["next"], {"line": last + 1, "end_line": last + answer["omitted_lines"]})
+            if budget == size:
+                self.assertEqual(result.stdout, self.run_cli("slice", *ask).stdout.replace(b"4096", b"%d" % budget))
+        self.assertTrue(answer["complete"])
+        self.assertNotIn("callers_omitted", answer)
+
+    def test_a_long_text_can_be_read_in_steps(self):
+        text = "def run():\n" + "".join(f"    x{i} = {i}\n" for i in range(400)) + "\ndef other():\n    pass\n"
+        self.write("a.py", text)
+        answer = self.slice("--symbol", "run", "--budget-bytes", 1500)
+        parts = [answer["text"]]
+        while not answer["complete"]:
+            answer = self.slice("--path", "a.py", "--line", answer["next"]["line"], "--end-line",
+                                answer["next"]["end_line"], "--budget-bytes", 1500)
+            parts.append(answer["text"])
+        self.assertEqual("\n".join(parts), text.split("\n\ndef other")[0])
+
+    def test_what_is_not_indexed_is_refused_in_one_way(self):
+        secret = "q7Lr" + "9TzK2mWx" * 4
+        self.write(".gitignore", "ignored.py\n")
+        self.write("ok.py", "def fine():\n    return 1\n")
+        self.write("ignored.py", "def hidden_one():\n    return 1\n")
+        self.write("config.py", f"def hidden_two():\n    api_key = '{secret}'\n")
+        self.write(".env", "def hidden_three():\n")
+        self.write("data.bin", b"\0\1def hidden_four():\n")
+        outside = self.base / "outside.py"
+        outside.write_text("def hidden_five():\n    return 1\n")
+        (self.root / "link.py").symlink_to(outside)
+        (self.root / "linked").symlink_to(self.base)
+        paths = ["ignored.py", "config.py", ".env", "data.bin", "link.py", "linked/outside.py", "missing.py",
+                 "../outside.py", str(outside), "./ok.py", "src/../ok.py", ".git/config", "ok.py/", "ok.py\n"]
+        failures = set()
+        for path in paths:
+            for more in ([], ["--line", "1"], ["--symbol", "fine"], ["--line", "1", "--end-line", "2"]):
+                result = self.run_cli("slice", "--path", path, *more)
+                self.assertEqual((result.returncode, result.stdout), (1, b""), path)
+                failures.add(result.stderr)
+        self.assertEqual({json.loads(failure)["error"] for failure in failures}, {"blocked_path"})
+        self.assertEqual(len(failures), 1, "the reason must not differ")
+        replies = self.session([("tools/call", {"name": "read_symbol", "arguments": {"path": path, "line": 1}})
+                                for path in paths])
+        errors = {json.dumps(reply["error"]) for reply in replies}
+        self.assertEqual(len(errors), 1)
+        for word in ("secret", "ignored", "symlink", "status", "--excluded"):
+            self.assertNotIn(word, errors.copy().pop())
+        for name in ("hidden_one", "hidden_two", "hidden_three", "hidden_four", "hidden_five"):
+            self.slice("--symbol", name, error="symbol_not_found")
+
+    def test_a_link_that_is_swapped_in_is_never_followed(self):
+        path = self.write("a.py", "def run():\n    return 'inside'\n")
+        outside = self.base / "outside.py"
+        outside.write_text("def run():\n    return 'outside'\n")
+        done = threading.Event()
+
+        def swap():
+            spare = self.root / "spare"
+            while not done.is_set():
+                spare.symlink_to(outside)
+                os.replace(spare, path)
+                spare.write_text("def run():\n    return 'inside'\n")
+                os.replace(spare, path)
+
+        thread = threading.Thread(target=swap)
+        thread.start()
+        try:
+            for _ in range(60):
+                result = self.run_cli("slice", "--symbol", "run")
+                self.assertNotIn(b"'outside'", result.stdout + result.stderr)
+                if result.returncode:
+                    self.assertIn(json.loads(result.stderr)["error"], ("snapshot_changed", "symbol_not_found", "blocked_path"))
+        finally:
+            done.set()
+            thread.join()
+
+    def test_arguments_that_do_not_fit_together(self):
+        self.write("a.py", "def run():\n    pass\n")
+        for args in ([], ["--line", 1], ["--path", "a.py", "--symbol", "run", "--line", 1],
+                     ["--path", "a.py", "--end-line", 2], ["--path", "a.py", "--line", 2, "--end-line", 1],
+                     ["--path", "a.py", "--outer", 1], ["--path", "a.py", "--include", "callers"],
+                     ["--symbol", "run", "--include", "nothing"],
+                     ["--path", "a.py", "--line", 1, "--end-line", 2, "--outer", 1]):
+            self.slice(*args, error="invalid_arguments")
+        self.assertIn("callers", self.call("read_symbol", symbol="run", include=["x"], error="invalid_arguments")["message"])
+
+    def test_reading_leaves_the_index_alone(self):
+        self.write("a.py", "def run():\n    pass\n")
+        generation = self.cli("status")["generation"]
+        self.write("b.py", "def run_two():\n    run()\n")
+        self.assertEqual(self.slice("--symbol", "run", "--include", "callers")["callers"][0]["path"], "b.py")
+        self.assertNotEqual(self.cli("status")["generation"], generation)
+        self.assertEqual(self.slice("--symbol", "run_two")["text"], "def run_two():\n    run()")
+
+
+if __name__ == "__main__":
+    unittest.main()

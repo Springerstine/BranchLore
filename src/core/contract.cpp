@@ -11,6 +11,7 @@ using json::array;
 using json::object;
 
 constexpr int64_t max_tokens = max_budget / token_bytes;
+constexpr int64_t max_file_line = 4194304;
 constexpr string_view on_off = "on|off";
 
 const Parameter root{.key = "root", .flag = "--root", .kind = Kind::text, .most = max_line,
@@ -99,6 +100,21 @@ const Parameter budget{.key = "budget", .flag = "--budget-bytes", .kind = Kind::
 const Parameter tokens{.key = "budget_tokens", .flag = "--budget-tokens", .kind = Kind::integer, .least = 1, .most = max_tokens,
     .error = "invalid_budget", .value = "N",
     .about = "The same limit in estimated tokens of 4 bytes. Use one of the two."};
+const Parameter sliced = text("symbol", "--symbol", 192, "The function or type to read. Type.method and Type::method are "
+                                                         "accepted. If several have the name, they are listed.",
+                              "invalid_arguments", "NAME");
+const Parameter file_path{.key = "path", .flag = "--path", .kind = Kind::text, .most = 2048, .value = "PATH",
+    .about = "A project-relative file. Alone, it lists what the file defines."};
+const Parameter line{.key = "line", .flag = "--line", .kind = Kind::integer, .least = 1, .most = max_file_line, .value = "N",
+    .about = "Read the innermost definition around this line of the path."};
+const Parameter end_line{.key = "end_line", .flag = "--end-line", .kind = Kind::integer, .least = 1, .most = max_file_line,
+    .value = "N", .about = "Read exactly the lines from line to this one instead."};
+const Parameter outer{.key = "outer", .flag = "--outer", .kind = Kind::integer, .least = 0, .most = 16, .fallback = "0",
+    .value = "N", .about = "How many definitions to go outward, such as 1 for the class of a method."};
+const Parameter include{.key = "include", .flag = "--include", .kind = Kind::texts, .most = 16,
+    .choices = {"header", "callers", "callees"}, .value = "PART",
+    .about = "What to add if it fits after the text. header: imports, enclosing signatures and the comment above.",
+    .items = 3};
 const Parameter decision_anchors{.key = "anchors", .flag = {}, .kind = Kind::paths, .most = 2048,
     .about = "Project-relative files that the lesson depends on. It is withheld when they change.", .items = 16};
 const Parameter lesson = text("lesson", {}, 1024, "What to do.");
@@ -141,6 +157,9 @@ const std::vector<Operation> table{
      join({{{&task, in_cli | required}}, limit, {{&view, in_cli}}, ordinary, toggles, place, written})},
     {"expand", "expand", "Read the current text of lines by their handles.",
      join({{{&handles, both | required}}, limit, place, written})},
+    {"slice", "read_symbol", "Read one function, type or range of lines in full, up to the budget.",
+     join({{{&sliced, both}, {&file_path, both}, {&line, both}, {&end_line, both}, {&outer, both}, {&include, both}},
+           limit, place, written})},
     {"path", {}, "Follow calls from one symbol to another.",
      join({{{&from, in_cli | required}, {&destination, in_cli | required}}, large, {{&phase, in_cli}}, place, written})},
     {"explain", {}, "Show the direct callers and callees of a symbol.",
@@ -191,6 +210,7 @@ string expected(const Parameter& p, bool mcp) {
         case Kind::rename: return "an object with the paths \"from\" and \"to\"";
         case Kind::texts:
         case Kind::paths:
+            if (!p.choices.empty()) return (mcp ? "a list of any of " : "one of ") + listed(p.choices);
             return (mcp ? "a list of 1 to " + std::to_string(p.items) + " texts" : string("a text")) + " of " + length +
                    (p.kind == Kind::paths ? ", each a project-relative path" : "");
         case Kind::text: return "a text of " + length + " that is not blank";
@@ -226,7 +246,7 @@ void add_limits(object& detail, const Parameter& p) {
         detail["minimum"] = p.least;
         detail["maximum"] = p.most;
     }
-    if (p.kind == Kind::choice || p.kind == Kind::toggle) detail["choices"] = strings(p.choices);
+    if (!p.choices.empty()) detail["choices"] = strings(p.choices);
 }
 
 UsageError bad_value(const Parameter& p, bool mcp) {
@@ -301,7 +321,10 @@ void check_value(const json::value& value, const Parameter& p, bool mcp) {
         case Kind::paths: {
             auto* items = value.if_array();
             good = items && !items->empty() && items->size() <= static_cast<size_t>(p.items) &&
-                   std::ranges::all_of(*items, [&](const auto& item) { return plain_text(item, p); });
+                   std::ranges::all_of(*items, [&](const auto& item) {
+                       return plain_text(item, p) && (p.choices.empty() || std::ranges::find(p.choices, string_view(
+                           item.get_string())) != p.choices.end());
+                   });
             if (good && p.kind == Kind::paths)
                 for (const auto& item : *items) check_path(string(item.get_string()));
             break;
@@ -495,7 +518,10 @@ object value_schema(const Parameter& p) {
                       {"properties", object{{"from", text()}, {"to", text()}}}};
             break;
         case Kind::texts:
-        case Kind::paths: schema = {{"type", "array"}, {"minItems", 1}, {"maxItems", p.items}, {"items", text()}}; break;
+        case Kind::paths:
+            schema = {{"type", "array"}, {"minItems", 1}, {"maxItems", p.items},
+                      {"items", p.choices.empty() ? text() : object{{"type", "string"}, {"enum", strings(p.choices)}}}};
+            break;
     }
     return schema;
 }
@@ -623,9 +649,12 @@ object problem(const Error& failure, const Operation* op, const Project& project
             {"input_inside_root", "The input or output file must be outside the project."},
             {"interactive_required", "A person has to run this in a terminal and confirm it."},
             {"snapshot_changed", "Files changed during the request. Try again."},
+            {"no_definition", "No definition is around this line. Give an end line to read lines as they are."},
             {"state_inside_root", "The state directory must be outside the project."},
             {"state_not_private", "The state directory must belong to you, with mode 0700."},
             {"storage_unavailable", "The index is in use or cannot be written. Try again."},
+            {"symbol_not_found", "No indexed source file defines this name. Search for it with context, or give a path alone "
+                                 "to list what a file defines."},
             {"too_many_terms", "Use at most 128 different words."},
             {"unknown_revision", "There is no decision with this ID. List them with \"repomem inspect\"."},
             {"unsupported_schema", "A newer version of BranchLore wrote this index. Use that version."},
@@ -646,6 +675,8 @@ object problem(const Error& failure, const Operation* op, const Project& project
     }
     if (code == "invalid_arguments" || code == "invalid_budget" || code == "duplicate_argument")
         result[mcp ? "valid_arguments" : "valid_flags"] = strings(valid_names(*op, mcp, project));
+    // Only a person is told how to list what is excluded.
+    if (!mcp && code == "blocked_path") result["help"] = "repomem status --excluded";
     if (!mcp && dynamic_cast<const UsageError*>(&failure)) result["help"] = "repomem " + string(op->name) + " --help";
     return result;
 }
