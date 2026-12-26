@@ -465,12 +465,24 @@ Command parse_command(int argc, char** argv) {
     return command;
 }
 
+namespace {
+// JSON Schema counts 1.0 as an integer, and some clients write it so.
+void make_whole(json::value& value) {
+    constexpr double most = int64_t{1} << 53;
+    if (auto* number = value.if_double(); number && std::abs(*number) <= most && std::trunc(*number) == *number)
+        value = static_cast<int64_t>(*number);
+}
+}
+
 Project prepare(const Operation& op, object& args, const Project& project, bool mcp) {
-    for (const auto& item : args) {
+    for (auto&& item : args) {
         auto* use = use_of(op, [&](const Use& u) {
             return offered(u, mcp, project) && !u.parameter->setting && u.parameter->key == string_view(item.key());
         });
         if (!use) throw UsageError("invalid_arguments", in_quotes(op.name) + " was given an argument that it does not have.");
+        if (use->parameter->kind == Kind::integer) make_whole(item.value());
+        if (use->parameter->kind == Kind::budget && item.value().is_object())
+            for (auto&& amount : item.value().get_object()) make_whole(amount.value());
         check_value(item.value(), *use->parameter, mcp);
     }
     for (const auto& use : op.uses) {
@@ -614,7 +626,7 @@ string help_text(const Operation* op) {
     return text + "\nOptions:\n" + optional + "  --help, -h\n      Show this text.\n";
 }
 
-object help_json() {
+object help_json(const Operation* only) {
     array all;
     auto describe = [&](const Operation& op, bool command) {
         object entry{{"name", op.name}, {"description", op.about}};
@@ -639,8 +651,8 @@ object help_json() {
         }
         all.emplace_back(std::move(entry));
     };
-    for (const auto& op : table) describe(op, true);
-    describe(search, false);
+    for (const auto& op : table) if (!only || only == &op) describe(op, true);
+    if (!only) describe(search, false);
     return {{"commands", std::move(all)}};
 }
 

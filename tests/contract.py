@@ -47,6 +47,11 @@ class ContractTest(ProjectTest):
                     self.assertIn(f"from {schema['minimum']} to {schema['maximum']}", text)
         self.assertEqual(ask("context", "--root", "/nowhere", "--help").returncode, 0)
 
+    def test_help_as_json_is_for_the_command_that_was_named(self):
+        for name, entry in COMMANDS.items():
+            for args in ([name, "--help", "--json"], ["help", name, "--json"]):
+                self.assertEqual(json.loads(ask(*args).stdout), {"commands": [entry]}, args)
+
     def test_help_is_not_taken_from_a_value(self):
         self.write("notes.txt", "help me\n")
         self.assertEqual(self.cli("context", "--task", "--help")["evidence"][0]["text"], "help me")
@@ -129,6 +134,13 @@ class ContractTest(ProjectTest):
                     self.assertEqual(" takes " in message, not allowed, reply)
                     if not allowed:
                         self.assertEqual(reply["error"]["code"], -32602)
+
+    def test_a_whole_number_may_have_a_fraction_of_zero(self):
+        self.assertEqual(self.call("context", task="needle", budget={"bytes": 2048.0})["cost"]["limit"], 2048)
+        self.assertEqual(self.call("context", task="needle", budget={"tokens": 512.0})["cost"]["limit"], 2048)
+        self.assertEqual(self.call("read_symbol", path="app.py", line=1.0), self.call("read_symbol", path="app.py", line=1))
+        for line in (1.5, 0.0, -1.0, 1e300, 4194305.0):
+            self.call("read_symbol", path="app.py", line=line, error="invalid_arguments")
 
     def test_first_call_without_a_budget_works(self):
         self.write("many.txt", "needle in a long line of filler text\n" * 2000)

@@ -38,7 +38,7 @@ string ascii(const string& text) {
 int cli(int argc, char** argv, const Operation*& op, std::optional<Usage>& usage) {
     auto command = parse_command(argc, argv);
     if (command.help) {
-        std::cout << (command.json ? json::serialize(help_json()) + "\n" : help_text(command.operation));
+        std::cout << (command.json ? json::serialize(help_json(command.operation)) + "\n" : help_text(command.operation));
         return 0;
     }
     op = command.operation;
