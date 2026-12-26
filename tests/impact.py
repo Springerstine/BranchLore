@@ -1,10 +1,13 @@
 #!/usr/bin/env python3
 """impact lists callers, callees and links by key, and says which links are certain."""
 import json
+import os
 import time
 import unittest
 
 from support import ProjectTest
+
+SLOWDOWN = int(os.environ.get("BRANCHLORE_TEST_SLOWDOWN", 1))    # CMake sets it for sanitizer builds.
 
 RUST = """\
 use serde::{Deserialize, Serialize};
@@ -237,14 +240,14 @@ class Impact(ProjectTest):
                 self.write("many.ts", text)
                 begin = time.monotonic()
                 self.impact(symbol)
-                self.assertLess(time.monotonic() - begin, 45)
+                self.assertLess(time.monotonic() - begin, 10 * SLOWDOWN)
         # One of these is in another language, so its name is only clear with a path.
         self.write("many.ts", "function k() { k(); }\n" * len(many))
         self.write("k.rs", "fn k() {}\n")
         self.write("only.py", "def k():\n    k()\n")
         begin = time.monotonic()
         packet = self.impact("k", "--path", "k.rs")
-        self.assertLess(time.monotonic() - begin, 45)
+        self.assertLess(time.monotonic() - begin, 10 * SLOWDOWN)
         self.assertIn("relation_limit", packet["gaps"])
 
 

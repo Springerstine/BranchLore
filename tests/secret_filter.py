@@ -16,6 +16,7 @@ import time
 import unittest
 
 EXE = sys.argv.pop(1)
+SLOWDOWN = int(os.environ.get("BRANCHLORE_TEST_SLOWDOWN", 1))    # CMake sets it for sanitizer builds.
 PREVIOUS = os.environ.get("BRANCHLORE_PREVIOUS_EXE")
 PASS, TOKEN, SECRET, KEY = "pass" + "word", "tok" + "en", "sec" + "ret", "api" + "_key"
 MIXED = "fAkEvAl" + "xQzWpRtKjHg"        # Mixed case without a two-digit run, so it could be a name.
@@ -333,7 +334,7 @@ class SecretFilter(unittest.TestCase):
                 path.write_text(body + "\n")
                 started = time.monotonic()
                 self.run_cli("status")
-                self.assertLess(time.monotonic() - started, 60)
+                self.assertLess(time.monotonic() - started, 20 * SLOWDOWN)
                 path.unlink()
 
     def leftovers(self, value):

@@ -182,7 +182,12 @@ if(BUILD_TESTING)
   add_test(NAME roadmap COMMAND Python3::Interpreter
     "${CMAKE_CURRENT_SOURCE_DIR}/tests/roadmap.py" $<TARGET_FILE:repomem> -v)
   set_tests_properties(snapshot first_slice content_checks memory structure evaluation changes change_aware roadmap PROPERTIES TIMEOUT 60)
-  set_tests_properties(secret_filter PROPERTIES TIMEOUT 600)
+  set_tests_properties(secret_filter PROPERTIES TIMEOUT 180)
+  if("${CMAKE_CXX_FLAGS}" MATCHES "-fsanitize=")
+    # Sanitizers make the program many times slower. Only then do the timed tests get three times as long.
+    set_tests_properties(secret_filter PROPERTIES TIMEOUT 540)
+    set_property(TEST secret_filter impact APPEND PROPERTY ENVIRONMENT BRANCHLORE_TEST_SLOWDOWN=3)
+  endif()
   find_program(NODE_EXECUTABLE node)
   if(NODE_EXECUTABLE)
     add_test(NAME node_client COMMAND "${NODE_EXECUTABLE}"
