@@ -309,6 +309,10 @@ class Impact(ProjectTest):
         self.write("ui.ts", 'import { invoke } from "@tauri-apps/api/core";\nfunction one() { invoke("get_user"); }\nfunction two() { invoke("other"); }\n')
         self.assertEqual([(b["certainty"], b["reason"]) for b in self.impact("one")["bindings"]], [("certain", "exact_key")])
         self.assertEqual([(b["certainty"], b["reason"]) for b in self.impact("two")["bindings"]], [("inferred", "not_registered")])
+        for name in ("api::get_user::<tauri::Wry>", "api::get_user ::<Wry, X>", "api::get_user<Wry>"):
+            self.write("src/main.rs", f"mod api;\nfn main() {{ tauri::generate_handler![{name}]; }}\n")
+            self.assertEqual([(b["certainty"], b["reason"]) for b in self.impact("one")["bindings"]], [("certain", "exact_key")], name)
+            self.assertEqual([(b["certainty"], b["reason"]) for b in self.impact("two")["bindings"]], [("inferred", "not_registered")], name)
 
     def test_a_key_or_name_used_everywhere_does_not_compare_all_pairs(self):
         many = range(10000)

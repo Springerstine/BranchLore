@@ -460,7 +460,8 @@ void Boundaries::read(int id) {
                 for (size_t i = open + 1, begin = i; i <= close; ++i) {
                     if (name_character(code[i])) continue;
                     // The last name of a path counts, which a comma, a bracket or a type argument comes after.
-                    if (i > begin && (code[skip(code, i)] == ',' || skip(code, i) == close || code[i] == '<')) registered.emplace(code.substr(begin, i - begin));
+                    if (const auto after = skip(code, i); i > begin && (code[after] == ',' || after == close || code[i] == '<' || code.substr(after, 3) == "::<"))
+                        registered.emplace(code.substr(begin, i - begin));
                     begin = i + 1;
                 }
                 from = close;
