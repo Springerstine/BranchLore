@@ -10,6 +10,7 @@
 #endif
 #include <algorithm>
 #include <cerrno>
+#include <cstdlib>
 #include <map>
 #include <memory>
 #include <ranges>
@@ -22,7 +23,8 @@ namespace lore {
 namespace {
 struct Library {
     Library() {
-        if (git_libgit2_init() < 0) throw Error("git_unavailable");
+        // GitScope reads the default ignore file of the user itself.
+        if (git_libgit2_init() < 0 || git_libgit2_opts(GIT_OPT_SET_SEARCH_PATH, GIT_CONFIG_LEVEL_XDG, "") < 0) throw Error("git_unavailable");
     }
     ~Library() { git_libgit2_shutdown(); }
 };
@@ -357,6 +359,21 @@ string readable_rules(string_view text) {
     }
     return out;
 }
+
+// The default ignore file of the user. It can be a link. Like Git, goes on without one that cannot be read.
+string user_rules() {
+    const char* folder = std::getenv("XDG_CONFIG_HOME");
+    const char* home = std::getenv("HOME");
+    if (!(folder && *folder) && !home) return "";
+    const string path = folder && *folder ? string(folder) + "/git/ignore" : string(home) + "/.config/git/ignore";
+    Fd file(open(path.c_str(), O_RDONLY | O_NONBLOCK | O_CLOEXEC));
+    struct stat st{};
+    if (file.fd < 0 || fstat(file.fd, &st) != 0 || !S_ISREG(st.st_mode)) return "";
+    if (st.st_size > (64 << 20)) throw Error("invalid_ignore");
+    auto rules = read_verified(file.fd, static_cast<size_t>(st.st_size));
+    if (rules.find('\0') != string::npos) throw Error("invalid_ignore");
+    return rules;
+}
 }
 
 GitScope::GitScope(const fs::path& root) {
@@ -371,8 +388,7 @@ GitScope::GitScope(const fs::path& root) {
         auto all = matcher(config);
         if (git_repository_set_workdir(all.get(), root.c_str(), 0) < 0) throw Error("git_unavailable");
         if (excludes && safe_rules(*excludes) && git_ignore_add_rule(all.get(), excludes->c_str()) < 0) throw Error("invalid_ignore");
-        auto user = matcher(config);
-        views.push_back({std::move(config), std::move(all), std::move(user), {}});
+        views.push_back({std::move(config), std::move(all), {}});
     };
     // The exact comparison always stays, because a rule such as !Keep can also include more when case is ignored.
     add(false);
@@ -382,6 +398,7 @@ GitScope::GitScope(const fs::path& root) {
     ignore_case = ignore_case || pathconf(root.c_str(), _PC_CASE_SENSITIVE) != 1;
 #endif
     if (ignore_case) add(true);
+    enter("", user_rules());
     if (excludes) enter("", *excludes);
 }
 
@@ -403,17 +420,13 @@ bool GitScope::ignored(const string& path, bool directory) const {
     auto by_name = [&](auto form) {
         return std::ranges::any_of(views, [&](const View& view) {
             auto above = view.files | std::views::filter([&](const File& file) { return path.starts_with(file.folder); });
-            const bool safe = std::ranges::all_of(above, &File::safe);
-            if (safe && matches(view.all, form(path))) return true;
+            if (std::ranges::all_of(above, &File::safe) && matches(view.all, form(path))) return true;
             for (const auto& file : above | std::views::reverse) {
                 const auto name = form(path.substr(file.folder.size())) + (directory ? "/" : "");
                 if (matches(file.excludes, name)) return true;
                 if (file.includes && !matches(file.includes, name)) return false;
             }
-            // If the folder above matches too, another file includes that folder again, and view.all knows what it means.
-            const auto slash = path.rfind('/');
-            return matches(view.user, form(path) + (directory ? "/" : "")) &&
-                   (!safe || slash == string::npos || !matches(view.user, form(path.substr(0, slash)) + "/"));
+            return false;
         });
     };
     if (by_name([](const string& name) { return name; })) return true;

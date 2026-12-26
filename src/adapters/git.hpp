@@ -18,8 +18,7 @@ class GitScope {
     struct View {
         Settings config;
         Repository all;             // Reads the files itself, but puts .git/info/exclude before .gitignore.
-        Repository user;            // Has only the default ignore file of the user, which comes last.
-        std::vector<File> files;    // In the order of Git: .git/info/exclude, then .gitignore from the root down.
+        std::vector<File> files;    // In the order of Git: the user's own file, .git/info/exclude, then .gitignore from the root down.
     };
     // A path is ignored if one of them says so.
     std::vector<View> views;

@@ -9,6 +9,7 @@ import sys
 import threading
 import unicodedata
 import unittest
+import unittest.mock
 
 from support import ProjectTest
 
@@ -350,6 +351,34 @@ class SliceTest(ProjectTest):
             with self.subTest(rules):
                 ignored, left_out = self.compare_with_git(rules)
                 self.assertEqual("src/a.py" in left_out, "src/a.py" in ignored)
+
+    def test_the_ignore_file_of_the_user_is_read_as_git_does(self):
+        home, other = self.base / "home", self.base / "other"
+        for folder in (home / ".config/git", other / "git"):
+            folder.mkdir(parents=True)
+        file, exclude = home / ".config/git/ignore", ".git/info/exclude"
+        with unittest.mock.patch.dict(os.environ, HOME=str(home), XDG_CONFIG_HOME=""):
+            # libgit2 never finishes with the first two, and reads the third in another way than Git.
+            for text in ("\va\na.py\n", "\f\na.py\n", "bin\\\na.py\n", "!//\na.py\n", "a.py"):
+                with self.subTest(text):
+                    file.write_bytes(text.encode())
+                    self.assertIn("a.py", self.compare_with_git({})[0])
+                    self.assertIn("a.py", self.compare_with_git({".gitignore": "!B.py\n", exclude: "!q*\n"})[0])
+                    for rules in ({".gitignore": "!a.py\n"}, {exclude: "!a.py\n"}):
+                        self.assertNotIn("a.py", self.compare_with_git(rules)[1])
+            file.unlink()
+            file.symlink_to(self.base / "rules")
+            self.assertEqual(self.compare_with_git({})[1], set())
+            (self.base / "rules").write_text("a.py\n")
+            self.assertIn("a.py", self.compare_with_git({})[0])
+            (other / "git/ignore").write_text("B.py\n")
+            os.environ["XDG_CONFIG_HOME"] = str(other)
+            ignored, left_out = self.compare_with_git({})
+            self.assertIn("B.py", ignored)
+            self.assertNotIn("a.py", left_out)
+            (other / "git/ignore").unlink()
+            os.mkfifo(other / "git/ignore")     # Git waits for it, so it is not asked.
+            self.cli("status")
 
     def test_random_ignore_files_against_git(self):
         chance = random.Random(7)
