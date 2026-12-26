@@ -217,8 +217,8 @@ bool read_settings(string_view text, std::map<string, string>& out) {
     return true;
 }
 
-// Whether the repository's own config makes Git ignore case. If the config cannot be read, assume that it does, because
-// that only excludes more.
+// Whether the repository's own config makes Git ignore case. If the config cannot be read, or includes a file that may
+// say so, assume that it does, because that only excludes more.
 bool config_ignores_case(const fs::path& root) try {
     std::map<string, string> settings;
     auto on = [&](const char* key) {
@@ -232,7 +232,8 @@ bool config_ignores_case(const fs::path& root) try {
         return !text || read_settings(*text, settings);
     };
     if (!add(".git/config") || (on("extensions.worktreeconfig") && !add(".git/config.worktree"))) return true;
-    return on("core.ignorecase");
+    const auto include = settings.lower_bound("include");
+    return on("core.ignorecase") || (include != settings.end() && include->first.starts_with("include"));
 } catch (const Error&) {
     return true;
 }

@@ -542,8 +542,8 @@ libgit2
 evaluates ignore rules without opening project config. BranchLore reads one setting
 from `.git/config` itself: with `core.ignorecase`, a rule also covers names that
 differ from it only in letter case, as in Git. The same applies if that file cannot
-be read safely, and on a macOS volume that is not case-sensitive. The setting is not
-taken from global configuration or from files that the config includes. On macOS a
+be read safely or includes another one, and on a macOS volume that is not
+case-sensitive. The setting is not taken from global configuration. On macOS a
 rule also covers names that encode accents differently. Linked worktrees are
 rejected, not followed.
 Hidden, ignored, vendor, generated, binary, linked and common secret-bearing

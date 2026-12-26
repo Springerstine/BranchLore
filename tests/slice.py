@@ -292,7 +292,9 @@ class SliceTest(ProjectTest):
         outside.write_text("[core]\n\tignorecase = false\n")
         config.unlink()
         for make in (lambda: config.symlink_to(outside), lambda: os.mkfifo(config), lambda: config.write_text("[core\n"),
-                     lambda: config.write_text("[core]\n" + "\tx = y\n" * 200000)):
+                     lambda: config.write_text("[core]\n" + "\tx = y\n" * 200000),
+                     lambda: config.write_text("[include]\n\tpath = more\n"),
+                     lambda: config.write_text('[IncludeIf "gitdir:/"]\n\tpath = more\n')):
             make()
             self.slice("--path", "x.local.py", error="blocked_path")
             config.unlink()
