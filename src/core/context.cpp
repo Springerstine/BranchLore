@@ -1,3 +1,4 @@
+#include "core/contract.hpp"
 #include "memory/memory.hpp"
 #include "core/select.hpp"
 #include "adapters/git.hpp"
@@ -81,81 +82,39 @@ json::array excluded_entries(const Inventory& inv) {
     return list;
 }
 
-Request validate(string_view op, const json::object& args, const Project& project) {
+// Reads arguments that prepare() has checked one by one, and refuses combinations that do not work.
+Request validate(string_view op, const json::object& args) {
     Request r;
-    if (op == "index" || op == "status" || op == "rebuild") {
-        if (!args.empty()) throw Error("invalid_arguments");
-        return r;
+    if (op == "index" || op == "status" || op == "rebuild") return r;
+    r.explore = op == "explore";
+    auto text = [&](const char* key) {
+        auto* value = args.if_contains(key);
+        return value ? string(value->as_string()) : string{};
+    };
+    r.budget = args.at("budget").as_object().at("bytes").as_int64();
+    if (auto* batch = args.if_contains("handles"))
+        for (const auto& handle : batch->as_array()) r.handles.emplace_back(handle.as_string());
+    if (op == "expand") return r;
+    if (auto scope = text("scope"); !scope.empty()) {
+        if (scope.ends_with('/')) scope.pop_back();
+        check_path(scope, "invalid_scope");
+        r.prefix = scope + "/";
     }
-    if (op != "context" && op != "expand" && op != "explore") throw Error("unsupported_operation");
-    if (op == "explore") r.explore = true;
-    auto* b = args.if_contains("budget");
-    if (!b || !b->is_object() || b->as_object().size() != 1) throw Error("invalid_budget");
-    auto* bytes = b->as_object().if_contains("bytes");
-    if (!bytes || !bytes->is_int64() || bytes->as_int64() <= 0 || bytes->as_int64() > max_budget)
-        throw Error("invalid_budget");
-    r.budget = bytes->as_int64();
-    if (op == "expand") {
-        auto* batch = args.if_contains("handles");
-        if (args.size() != 2 || !batch || !batch->is_array() || batch->as_array().empty() ||
-            batch->as_array().size() > max_handles) throw Error("invalid_arguments");
-        for (const auto& h : batch->as_array()) {
-            if (!h.is_string() || h.as_string().empty() || h.as_string().size() > 128)
-                throw Error("invalid_handle");
-            r.handles.emplace_back(h.as_string());
-        }
-        return r;
-    }
-    for (const auto& item : args) {
-        auto key = item.key();
-        if (project.compact) {
-            if (key == "scope") {
-                auto scope = field(args, "scope", 2048, "invalid_scope");
-                if (scope.ends_with('/')) scope.pop_back();
-                check_path(scope, "invalid_scope");
-                r.prefix = scope + "/";
-                continue;
-            }
-            if (project.grouped && key == "focus") {
-                r.focus = field(args, "focus", 2060, "invalid_focus");
-                continue;
-            }
-            if (key != "task" && key != "budget" && key != "around") throw Error("invalid_arguments");
-            continue;
-        }
-        if (key != "task" && key != "budget" && key != "view" && key != "anchors" && key != "to" &&
-            key != "phase" && key != "proposed_changes" && key != "prior_receipt")
-            throw Error("invalid_arguments");
-    }
-    if (auto* radius = args.if_contains("around")) {
-        if (!radius->is_int64() || radius->as_int64() < 0 || radius->as_int64() > max_around)
-            throw Error("invalid_arguments");
-        r.around = static_cast<int>(radius->as_int64());
-    }
-    if (args.contains("view")) r.view = field(args,"view");
-    if (r.view != "find_code" && r.view != "impact_slice" && r.view != "repo_map" &&
-        r.view != "symbol_history" && r.view != "path" && r.view != "explain") throw Error("unsupported_view");
-    if (r.view == "path") r.to = field(args,"to",192);
-    else if (args.contains("to")) throw Error("invalid_arguments");
-    if (r.view == "path" || r.view == "explain") {
-        if (args.contains("anchors") || args.contains("proposed_changes")) throw Error("invalid_arguments");
+    r.focus = text("focus");
+    if (auto* radius = args.if_contains("around")) r.around = static_cast<int>(radius->as_int64());
+    if (args.contains("view")) r.view = text("view");
+    r.to = text("to");
+    const bool chain = r.view == "path" || r.view == "explain";
+    if (args.contains("to") != (r.view == "path"))
+        throw UsageError("invalid_arguments", "View path needs to, the destination symbol. Other views do not take it.");
+    if (chain) {
+        if (args.contains("anchors") || args.contains("proposed_changes"))
+            throw UsageError("invalid_arguments", "Views path and explain take no anchors or proposed changes.");
         field(args,"task",192,"invalid_task");
     }
-    if (auto* a = args.if_contains("anchors")) {
-        if (!a->is_array() || a->as_array().empty() || a->as_array().size() > 16) throw Error("invalid_arguments");
-        for (const auto& path : a->as_array()) {
-            if (!path.is_string()) throw Error("invalid_arguments");
-            r.anchors.emplace_back(path.as_string());
-            check_path(r.anchors.back());
-        }
-    }
-    if (args.contains("phase")) field(args,"phase",64);
-    auto* task = args.if_contains("task");
-    if (!task || !task->is_string())
-        throw Error("invalid_arguments");
-    r.task = string(task->as_string());
-    if (r.task.size() > max_line || !utf8(r.task) || r.task.find('\0') != string::npos ||
-        r.task.find_first_not_of(" \t\n\r\v\f") == string::npos) throw Error("invalid_task");
+    if (auto* paths = args.if_contains("anchors"))
+        for (const auto& path : paths->as_array()) r.anchors.emplace_back(path.as_string());
+    r.task = text("task");
     string words = lower(r.task);
     for (char& c : words) {
         if (static_cast<unsigned char>(c) < 128 && !std::isalnum(static_cast<unsigned char>(c)) && c != '_')
@@ -606,7 +565,7 @@ json::object run(const Project& project, string_view op, const json::object& arg
     };
     if (op == "propose" || op == "review" || op == "inspect" || op == "revoke" ||
         op == "import" || op == "purge") return publish(operate(db,inv,op,args));
-    auto req = validate(op, args, project);
+    auto req = validate(op, args);
     if (!req.prefix.empty()) {
         auto first = inv.files.lower_bound(req.prefix);
         if (first == inv.files.end() || !first->first.starts_with(req.prefix)) throw Error("invalid_scope");
@@ -615,7 +574,6 @@ json::object run(const Project& project, string_view op, const json::object& arg
     for (const auto& path : req.anchors)
         if (!inv.files.contains(path)) throw Error("blocked_path");
     if (auto* hypothetical = args.if_contains("proposed_changes")) {
-        if (!hypothetical->is_object() || hypothetical->as_object().size() != 2) throw Error("invalid_arguments");
         auto from = field(hypothetical->as_object(),"from"), to = field(hypothetical->as_object(),"to");
         check_path(from);
         check_path(to);

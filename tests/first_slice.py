@@ -1048,8 +1048,9 @@ class Slice(unittest.TestCase):
             self.send("notifications/cancelled", {"requestId": "no-such-request"}, False)
             self.assertEqual(self.send("ping", {})["result"], {})
             args = {"task": "stale", "budget": {"bytes": 1}}
-            self.assertEqual(self.send("tools/call", {"name": "context", "arguments": args})
-                             ["error"]["message"], "budget_too_small")
+            error = self.send("tools/call", {"name": "context", "arguments": args})["error"]
+            self.assertEqual(error["data"]["error"], "budget_too_small")
+            self.assertTrue(error["message"].startswith("budget_too_small: "))
             before = self.cli("status")
             packet = self.tool("context", task=case["task"])
             handle = self.check_span(packet, case)

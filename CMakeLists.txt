@@ -6,6 +6,7 @@ include(cmake/Dependencies.cmake)
 add_executable(repomem
   src/cli/main.cpp
   src/mcp/server.cpp
+  src/core/contract.cpp
   src/core/context.cpp
   src/core/select.cpp
   src/core/refresh.cpp
@@ -135,6 +136,12 @@ if(BUILD_TESTING)
     "${CMAKE_CURRENT_SOURCE_DIR}/tests/memory.py" $<TARGET_FILE:repomem> -v)
   add_test(NAME structure COMMAND Python3::Interpreter
     "${CMAKE_CURRENT_SOURCE_DIR}/tests/structure.py" $<TARGET_FILE:repomem>)
+  # Each needs only the program and the helpers in support.py.
+  foreach(_name IN ITEMS contract)
+    add_test(NAME ${_name} COMMAND Python3::Interpreter -B
+      "${CMAKE_CURRENT_SOURCE_DIR}/tests/${_name}.py" $<TARGET_FILE:repomem> -v)
+    set_tests_properties(${_name} PROPERTIES TIMEOUT 120)
+  endforeach()
   add_test(NAME evaluation COMMAND Python3::Interpreter -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/evaluation.py")
   add_test(NAME changes COMMAND Python3::Interpreter
     "${CMAKE_CURRENT_SOURCE_DIR}/tests/changes.py" $<TARGET_FILE:repomem> -v)

@@ -1,11 +1,10 @@
+#include "core/contract.hpp"
 #include "memory/memory.hpp"
 
-#include <charconv>
 #include <cstdint>
 #include <cstdio>
 #include <fstream>
 #include <iostream>
-#include <set>
 #include <sys/stat.h>
 
 namespace lore {
@@ -34,138 +33,54 @@ string ascii(const string& text) {
 }
 }
 
-int cli(int argc, char** argv) {
-    if (argc < 2) throw Error("missing_operation");
-    string op = argv[1];
-    const bool shortcut = op == "path" || op == "explain";
-    fs::path root, state, model;
-    fs::path input, output;
-    Project options;
-    json::object args;
-    string kind;
-    std::set<string> seen;
-    for (int i = 2; i < argc; ++i) {
-        string flag = argv[i];
-        if (flag != "--handle" && flag != "--anchor" && !seen.insert(flag).second)
-            throw Error("duplicate_argument");
-        if (flag == "--json" && op != "mcp") continue;
-        if ((flag == "--compact" || flag == "--grouped") && (op == "context" || op == "mcp")) continue;
-        if (flag == "--excluded" && op == "status") continue;
-        if (++i == argc || !*argv[i]) throw Error("invalid_arguments");
-        string value = argv[i];
-        if (!utf8(value)) throw Error("invalid_arguments");
-        if (flag == "--root") root = value;
-        else if (flag == "--state-dir") state = value;
-        else if (flag == "--model") model = value;
-        else if ((op == "path" && flag == "--from") || (op == "explain" && flag == "--symbol"))
-            args["task"] = value;
-        else if (flag == "--to" && (op == "context" || op == "path")) args["to"] = value;
-        else if (shortcut && (flag == "--task" || flag == "--view")) throw Error("invalid_arguments");
-        else if (flag == "--task") args["task"] = value;
-        else if (flag == "--focus" && op == "context") args["focus"] = value;
-        else if (flag == "--scope" && op == "context") args["scope"] = value;
-        else if (flag == "--view") args["view"] = value;
-        else if (flag == "--input" && (op == "propose" || op == "import")) input = value;
-        else if (flag == "--prior-receipt") args["prior_receipt"] = value;
-        else if (flag == "--proposed-changes") args["proposed_changes"] = object_from(value,"invalid_arguments");
-        else if (flag == "--phase") args["phase"] = value;
-        else if (flag == "--retrieval" && op == "context") {
-            if (value != "hybrid" && value != "bm25" && value != "dense" &&
-                value != "graph" && value != "graph_spans") throw Error("invalid_arguments");
-            options.retrieval = value;
-        }
-        else if (flag == "--id" || flag == "--action") args[flag.substr(2)] = value;
-        else if (flag == "--kind" && op == "report") kind = value;
-        else if (flag == "--output" && op == "report") output = value;
-        else if (flag == "--impact-hops" && (op == "context" || op == "explore" || op == "mcp" || op == "report")) {
-            int64_t hops;
-            auto end = value.data() + value.size();
-            auto [pos, error] = std::from_chars(value.data(), end, hops);
-            if (error != std::errc{} || pos != end || hops < 1 || hops > 6) throw Error("invalid_arguments");
-            options.impact_hops = static_cast<int>(hops);
-        }
-        else if (flag == "--graph" || flag == "--contrast" || flag == "--delta" ||
-                 flag == "--memory" || flag == "--traces" || flag == "--changes" ||
-                 flag == "--task-map" || flag == "--architecture") {
-            if ((op != "context" && op != "mcp" && op != "explore" && op != "report") ||
-                (value != "on" && value != "off"))
-                throw Error("invalid_arguments");
-            bool on = value == "on";
-            if (flag == "--graph") options.graph = on;
-            if (flag == "--contrast") options.contrast = on;
-            if (flag == "--delta") options.delta = on;
-            if (flag == "--memory") options.memory = on;
-            if (flag == "--traces") options.traces = on;
-            if (flag == "--changes") options.changes = on;
-            if (flag == "--task-map") options.task_map = on;
-            if (flag == "--architecture") options.architecture = on;
-        } else if (flag == "--handle" || flag == "--anchor") {
-            auto key = flag == "--handle" ? "handles" : "anchors";
-            if (!args.contains(key)) args[key] = json::array{};
-            args[key].as_array().push_back(json::value(value));
-        } else if (flag == "--budget-bytes" || (flag == "--around" && op == "context")) {
-            int64_t limit;
-            auto end = value.data() + value.size();
-            auto [pos, error] = std::from_chars(value.data(), end, limit);
-            if (error != std::errc{} || pos != end)
-                throw Error(flag == "--around" ? "invalid_arguments" : "invalid_budget");
-            if (flag == "--around") args["around"] = limit;
-            else args["budget"] = json::object{{"bytes", limit}};
-        } else throw Error("invalid_arguments");
+int cli(int argc, char** argv, const Operation*& op) {
+    auto command = parse_command(argc, argv);
+    if (command.help) {
+        std::cout << (command.json ? json::serialize(help_json()) + "\n" : help_text(command.operation));
+        return 0;
     }
-    if (shortcut) {
-        args["view"] = op;
-        if (!args.contains("budget")) args["budget"] = json::object{{"bytes",16384}};
-        op = "context";
-    }
-    if (seen.contains("--grouped")) seen.insert("--compact");
-    if (seen.contains("--compact")) {
-        for (auto flag : {"--graph", "--contrast", "--delta", "--memory", "--traces", "--changes",
-                          "--task-map", "--architecture", "--impact-hops", "--retrieval"})
-            if (seen.contains(flag)) throw Error("invalid_arguments");
-        if (op == "context" && !args.contains("budget"))
-            args["budget"] = json::object{{"bytes", compact_budget}};
-    }
-    auto project = bind(root, state, model);
-    project.compact = seen.contains("--compact");
-    project.grouped = seen.contains("--grouped");
-    project.list_excluded = seen.contains("--excluded");
-    project.graph = options.graph;
-    project.contrast = options.contrast;
-    project.memory = options.memory;
-    project.traces = options.traces;
-    project.delta = options.delta;
-    project.changes = options.changes;
-    project.task_map = options.task_map;
-    project.architecture = options.architecture;
-    project.impact_hops = options.impact_hops;
-    project.retrieval = options.retrieval;
-    if (!input.empty()) {
-        if (!args.empty() || fs::is_symlink(input)) throw Error("invalid_input");
-        auto file = fs::canonical(input);
-        auto relative = file.lexically_relative(project.root);
-        if (relative.empty() || *relative.begin() != "..") throw Error("input_inside_root");
-        auto data = read_local(file.parent_path(),file.filename(),65536);
-        if (!data) throw Error("invalid_input");
-        args = object_from(*data, op == "import" ? "invalid_report" : "invalid_arguments");
-    }
-    if (op == "mcp") {
-        if (!args.empty()) throw Error("invalid_arguments");
+    op = command.operation;
+    auto path_of = [&](const char* key) {
+        auto* value = command.settings.if_contains(key);
+        return value ? fs::path(string(value->as_string())) : fs::path{};
+    };
+    auto project = configure(bind(path_of("root"), path_of("state_dir"), path_of("model")), command.settings);
+    if (op->name == "mcp") {
         serve(project);
         return 0;
     }
-    if (op == "report") {
-        if (kind != "graph" && kind != "architecture" && kind != "changes" && kind != "review")
-            throw Error("invalid_arguments");
-        if (output.empty() || fs::is_symlink(output)) throw Error("invalid_input");
+    auto outside = [&](const fs::path& path) {
+        auto relative = path.lexically_relative(project.root);
+        if (relative.empty() || *relative.begin() != "..") throw Error("input_inside_root");
+    };
+    auto args = std::move(command.args);
+    string name(op->name);
+    if (auto input = path_of("input"); !input.empty()) {
+        if (fs::is_symlink(input)) throw Error("invalid_input");
+        auto file = fs::canonical(input);
+        outside(file);
+        auto data = read_local(file.parent_path(), file.filename(), 65536);
+        if (!data) throw Error("invalid_input");
+        args = object_from(*data, name == "import" ? "invalid_report" : "invalid_arguments");
+    } else {
+        project = prepare(*op, args, project, false);
+    }
+    if (name == "path" || name == "explain") {
+        args["view"] = name;
+        name = "context";
+    }
+    if (name == "report") {
+        const string kind(command.settings.at("kind").as_string());
+        auto output = path_of("output");
+        if (fs::is_symlink(output)) throw Error("invalid_input");
         auto parent = output.parent_path().empty() ? fs::current_path() : fs::canonical(output.parent_path());
         auto dest = parent / output.filename();
-        auto relative = dest.lexically_relative(project.root);
-        if (relative.empty() || *relative.begin() != "..") throw Error("input_inside_root");
+        outside(dest);
         json::object packet;
         if (kind == "review") packet = run(project, "inspect", json::object{});
         else {
-            if (!args.contains("task") || !args.contains("budget")) throw Error("invalid_arguments");
+            if (!args.contains("task"))
+                throw UsageError("invalid_arguments", "\"report\" needs \"--task\", except for --kind review.");
             if (kind == "graph") {
                 project.graph = true;
                 args["view"] = "repo_map";
@@ -180,7 +95,7 @@ int cli(int argc, char** argv) {
         std::cout << json::serialize(json::object{{"wrote", dest.string()}, {"kind", kind}}) << '\n';
         return 0;
     }
-    auto result = run(project, op, args);
+    auto result = run(project, name, args);
     const auto text = json::serialize(result);
     std::cout << (project.list_excluded ? ascii(text) : text) << '\n';
     return result.contains("errors") ? 1 : 0;
@@ -189,12 +104,16 @@ int cli(int argc, char** argv) {
 
 int main(int argc, char** argv) {
     umask(0077);
+    const lore::Operation* op = nullptr;
+    auto report = [&](const lore::Error& error) {
+        std::cerr << boost::json::serialize(lore::problem(error, op, lore::Project{}, false)) << '\n';
+    };
     try {
-        return lore::cli(argc, argv);
+        return lore::cli(argc, argv, op);
     } catch (const std::filesystem::filesystem_error&) {
-        std::cerr << "{\"error\":\"filesystem_unavailable\"}\n";
+        report(lore::Error("filesystem_unavailable"));
     } catch (const lore::Error& e) {
-        std::cerr << boost::json::serialize(boost::json::object{{"error", e.what()}}) << '\n';
+        report(e);
     }
     return 1;
 }

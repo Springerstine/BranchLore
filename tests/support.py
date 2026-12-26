@@ -1,0 +1,69 @@
+"""What the feature tests share: a temporary project, the command line and an MCP session."""
+import json
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+EXE = Path(sys.argv.pop(1)).resolve() if len(sys.argv) > 1 else None
+REPO = Path(__file__).resolve().parents[1]
+
+
+class ProjectTest(unittest.TestCase):
+    exe = EXE
+
+    def setUp(self):
+        self.base = Path(tempfile.mkdtemp(prefix="branchlore-"))
+        self.addCleanup(shutil.rmtree, self.base, ignore_errors=True)
+        self.root, self.state = self.base / "root", self.base / "state"
+        self.root.mkdir()
+
+    def write(self, path, text):
+        path = self.root / path
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(text.encode() if isinstance(text, str) else text)
+        return path
+
+    def command(self, op, *args):
+        return [str(self.exe), op, "--root", str(self.root), "--state-dir", str(self.state), *map(str, args)]
+
+    def run_cli(self, op, *args, **options):
+        return subprocess.run(self.command(op, *args), capture_output=True, timeout=60, stdin=subprocess.DEVNULL, **options)
+
+    def cli(self, op, *args, error=None, **options):
+        result = self.run_cli(op, *args, **options)
+        if error:
+            self.assertEqual((result.returncode, result.stdout), (1, b""), result.stderr)
+            failure = json.loads(result.stderr)
+            self.assertEqual(failure["error"], error, failure)
+            return failure
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(result.stdout.endswith(b"\n"))
+        return json.loads(result.stdout)
+
+    def session(self, calls, *flags, **options):
+        """Sends every (method, params) after the handshake and returns the replies in order."""
+        requests = [{"id": 0, "method": "initialize", "params": {
+            "protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "test", "version": "1"}}},
+            {"method": "notifications/initialized"}]
+        requests += [{"id": i + 1, "method": method, "params": params} for i, (method, params) in enumerate(calls)]
+        result = subprocess.run(self.command("mcp", *flags), capture_output=True, timeout=60, text=True,
+                                input="".join(json.dumps({"jsonrpc": "2.0", **r}) + "\n" for r in requests), **options)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        replies = {reply["id"]: reply for reply in map(json.loads, result.stdout.splitlines())}
+        return [replies[i + 1] for i in range(len(calls))]
+
+    def tools(self, *flags):
+        reply, = self.session([("tools/list", {})], *flags)
+        return {tool["name"]: tool for tool in reply["result"]["tools"]}
+
+    def call(self, name, *flags, error=None, **arguments):
+        reply, = self.session([("tools/call", {"name": name, "arguments": arguments})], *flags)
+        if error:
+            self.assertIn("error", reply, reply)
+            self.assertEqual(reply["error"]["data"]["error"], error, reply)
+            return reply["error"]
+        self.assertIn("result", reply, reply)
+        return json.loads(reply["result"]["content"][0]["text"])
