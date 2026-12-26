@@ -14,9 +14,10 @@ Protocol (MCP). Keyword search works without a model or API key.
 [Contributing](#contributing) · [License](#license)
 
 > [!NOTE]
-> **Development preview.** Tested on macOS arm64. The filesystem and terminal
-> adapters use POSIX APIs. **Windows is not supported yet.** Real embedding
-> quality and savings per verified repair have not been demonstrated.
+> **Development preview.** On macOS, tested only on 26.6.2 (arm64), not on older
+> versions or Intel. The filesystem and terminal adapters use POSIX APIs.
+> **Windows is not supported yet.** Real embedding quality and savings per
+> verified repair have not been demonstrated.
 
 ## What it does
 
@@ -155,8 +156,16 @@ give the same bytes, wherever the checkout is. It uses the sources that the
 setup scripts above left in `build-deps/` and downloads only those that are
 missing. `verify` fails if a file is missing, extra or changed.
 
-Bundles are made **on Linux only**. BranchLore does not support Windows yet, and
-for Windows and macOS the command stops and says what is missing.
+A bundle is made on the system it is for, **Linux or macOS**.
+BranchLore does not support Windows yet, and there the command stops and says
+what is missing.
+
+A macOS bundle also holds Boost and OpenSSL from the build machine, so updates
+to those need a new bundle. It runs on that machine's processor type, and on the
+macOS version in its `BUILD.txt` or later. With Homebrew libraries, that is no
+older than the macOS they were built for. Its files have only an ad hoc
+signature, which arm64 needs. It is not notarized, so macOS may block a copy
+downloaded with a browser.
 
 Signing is optional and offline, and needs OpenSSL 3.5 or later. A signature is
 always a pair, Ed25519 and ML-DSA-65, over the manifest. Verification needs both
@@ -888,9 +897,10 @@ digest is not part of this check.
 Exact source lines are rechecked before return. Literal filename mentions
 can add one hop of evidence; they do not prove behavior or a passing check.
 
-Verified on macOS arm64, Apple Clang 21, CMake 4.4.3, SQLite SDK 3.54.0,
-Boost 1.92.0, OpenSSL 4.1.0, Git 2.55.0 and Python 3.12.7. Full and
-parser/inference-disabled builds were tested. The real-model test was skipped.
+Verified on macOS 26.6.2 arm64, Xcode 27.2 (Apple Clang 21.0.0), CMake 4.5.2,
+SQLite SDK 3.54.0, Boost 1.92.0, OpenSSL 4.1.1, Git 2.56.0, Python 3.15.0 and
+Node.js 24.22.1. Full and parser/inference-disabled builds were tested, and an
+unpacked release bundle. The real-model test was skipped.
 The `stale` query returned [check.txt:2](tests/fixtures/registry/check.txt#L2)
 in a 605-byte packet on both transports (159 more bytes for the measured
 MCP envelope, excluding newline). No weights, actual GPU inference, PC build,

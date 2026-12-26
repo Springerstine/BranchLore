@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Build, verify and sign a repomem release bundle.
 
-  bundle.py build  [--target linux] [--out DIR]
+  bundle.py build  [--target linux|macos] [--out DIR]
   bundle.py verify PATH [--manifest FILE] [--ed25519-public FILE --mldsa65-public FILE]
   bundle.py sign   ARCHIVE --ed25519-key FILE --mldsa65-key FILE
 
@@ -32,9 +32,6 @@ ALGORITHMS = {"ed25519": "ED25519", "mldsa65": "ML-DSA-65"}
 
 # Reasons are checked facts about the source. Remove one only together with a tested build for that system.
 UNSUPPORTED = {
-    "macos": "repomem does not compile on macOS (src/adapters/embeddings.cpp uses st_mtim and st_ctim, which macOS "
-             "names st_mtimespec and st_ctimespec), and the install step in CMakeLists.txt sets the runtime path "
-             "with a CMake command that cannot edit macOS programs",
     "windows": "repomem reads files through POSIX calls that Windows does not have (openat, O_NOFOLLOW, fdopendir, "
                "fstatat, geteuid), and its protection against symlinks and shared state directories depends on them",
 }
@@ -50,6 +47,14 @@ BUNDLED = {
     "libggml-cpu": ["llama.cpp.LICENSE", "ggml-notices.txt"],
     "libtree-sitter": ["tree-sitter.LICENSE", "tree-sitter-unicode.LICENSE"],
     "libboost_json": ["boost.LICENSE"],
+}
+# On macOS, the libraries that come with it are known by their place, and these must be in the bundle too.
+MACOS_SYSTEM = ("/usr/lib/", "/System/Library/")
+MACOS_BUNDLED = {
+    "libggml-blas": ["llama.cpp.LICENSE", "ggml-notices.txt"],
+    "libggml-metal": ["llama.cpp.LICENSE", "ggml-notices.txt"],
+    "libboost_container": ["boost.LICENSE"],
+    "libcrypto": ["openssl.LICENSE"],
 }
 TREE_SITTER = ("v0.25.10", "da6fe9beb4f7f67beb75914ca8e0d48ae48d6406")
 # Downloaded sources under build-deps/ that are used again when they are there.
@@ -321,6 +326,9 @@ def build_environment(source):
            if name in ("PATH", "HOME", "CC", "CXX", "AR", "TMPDIR", "http_proxy", "https_proxy", "no_proxy")}
     same = f"-ffile-prefix-map={source}=. -Werror=date-time"
     prefix = source / "build-deps/tree-sitter-prefix/lib/pkgconfig"
+    if host() == "macos":
+        # Grammar archives are hashed into the program, and Apple's ar puts the time in them.
+        env["ZERO_AR_DATE"] = "1"
     return dict(env, LC_ALL="C", TZ="UTC", CFLAGS=same, CXXFLAGS=same, GRAMMAR_CFLAGS=same, PKG_CONFIG_PATH=str(prefix),
                 PYTHONDONTWRITEBYTECODE="1", GIT_TERMINAL_PROMPT="0")
 
@@ -345,12 +353,52 @@ def build_tree_sitter(source, env, jobs):
             "https://github.com/tree-sitter/tree-sitter.git", code)
     if git("rev-parse", "HEAD", cwd=code) != commit or git("status", "--porcelain", cwd=code):
         raise Failure(f"unexpected source revision or local changes in {code.name}")
-    run("make", "-C", code, f"-j{jobs}", "install", f"PREFIX={source}/build-deps/tree-sitter-prefix",
+    # On macOS the library's own name is a whole path, here that of the temporary directory.
+    name = f"libtree-sitter.{'.'.join(tag[1:].split('.')[:2])}.dylib"
+    options = [f"LINKSHARED=-dynamiclib -Wl,-install_name,@rpath/{name}"] if host() == "macos" else []
+    run("make", "-C", code, f"-j{jobs}", "install", f"PREFIX={source}/build-deps/tree-sitter-prefix", *options,
         env=dict(env, CFLAGS="-O3 " + env["CFLAGS"]))
 
 
-def linked_libraries(binary, env):
+def load_commands(file, env):
+    """(libraries, runtime paths) that a macOS program or library names."""
+    text = run("otool", "-l", file, env=env)
+    return (re.findall(r"cmd LC_(?!ID_)\w*DYLIB\n.*\n +name (.+) \(offset \d+\)", text),
+            re.findall(r"cmd LC_RPATH\n.*\n +path (.+) \(offset \d+\)", text))
+
+
+def macos_libraries(binary, env, folders):
+    """Like ldd, which macOS does not have. Libraries of macOS itself are named by their whole path."""
+    def place(path, file):
+        return Path(path.replace("@loader_path", str(file.parent)).replace("@executable_path", str(binary.parent)))
+
+    found, files = {}, [binary]
+    program = [place(path, binary) for path in load_commands(binary, env)[1]]
+    for file in files:
+        loads, paths = load_commands(file, env)
+        for load in loads:
+            if load.startswith(MACOS_SYSTEM):
+                found[load] = load
+                continue
+            name = load.split("/")[-1]
+            places = [place(load, file)]
+            if load.startswith("@rpath/"):
+                places = [path / load[len("@rpath/"):]
+                          for path in [*(place(path, file) for path in paths), *program, *map(Path, folders)]]
+            path = next((path.resolve() for path in places if path.is_file()), "missing")
+            if found.setdefault(name, str(path)) != str(path):
+                raise Failure(f"{name} is loaded from two places: {found[name]} and {path}")
+            if path != "missing" and path not in files:
+                files.append(path)
+    return found
+
+
+def linked_libraries(binary, env, folders=()):
     """{name: path} for each library the loader finds, except the loader itself."""
+    if host() == "macos":
+        return macos_libraries(Path(binary).resolve(), env, folders)
+    if folders:
+        env = dict(env, LD_LIBRARY_PATH=":".join(map(str, folders)))
     found = {}
     for line in run("ldd", binary, env=env).splitlines():
         match = re.fullmatch(r"\s*(\S+) => (\S+)(?: \(0x[0-9a-f]+\))?", line.replace("not found", "missing"))
@@ -359,25 +407,44 @@ def linked_libraries(binary, env):
     return found
 
 
+def is_system(name):
+    return name in SYSTEM_LIBRARIES or host() == "macos" and name.startswith(MACOS_SYSTEM)
+
+
+def make_relative(bundle, env):
+    """Makes macOS files load each other from the bundle. The edit breaks their signature, and without one they do
+    not start on arm64, so each gets a new ad hoc one. That needs no key and says nothing about who made it."""
+    for file in [bundle / "bin/repomem", *sorted((bundle / "lib").iterdir())]:
+        edits = ["-id", f"@rpath/{file.name}"] if file.parent.name == "lib" else []
+        for load in load_commands(file, env)[0]:
+            if not load.startswith(("@", *MACOS_SYSTEM)):
+                edits += ["-change", load, f"@rpath/{Path(load).name}"]
+        if edits:
+            run("install_name_tool", *edits, file, env=env)
+        run("codesign", "--force", "--sign", "-", file, env=env)
+
+
 def collect(source, build, bundle, env):
     """Installs the binary, its libraries and every license into the bundle."""
     deps = source / "build-deps"
     run("cmake", "--install", build, "--prefix", bundle, env=env)
-    search = ":".join(str(deps / part / "lib") for part in ("git", "llama", "tree-sitter-prefix"))
-    libraries = linked_libraries(bundle / "bin/repomem", dict(env, LD_LIBRARY_PATH=search))
+    libraries = linked_libraries(bundle / "bin/repomem", env,
+                                 [deps / part / "lib" for part in ("git", "llama", "tree-sitter-prefix")])
+    bundled = BUNDLED | MACOS_BUNDLED if host() == "macos" else BUNDLED
     (bundle / "lib").mkdir()
     needed = set()
-    for name, path in libraries.items():
-        if name in SYSTEM_LIBRARIES:
-            continue
-        kind = name.split(".so")[0]
-        if kind not in BUNDLED or path == "missing":
+    kinds = {name: name.split("." if host() == "macos" else ".so")[0] for name in libraries if not is_system(name)}
+    for name, kind in kinds.items():
+        path = libraries[name]
+        if kind not in bundled or path == "missing":
             raise Failure(f"the binary needs {name}, which is neither a known system library nor one with a license here")
         shutil.copyfile(path, bundle / "lib" / name)
-        needed |= set(BUNDLED[kind])
-    absent = {kind for kind in BUNDLED if not any(name.split(".so")[0] == kind for name in libraries)}
+        needed |= set(bundled[kind])
+    absent = bundled.keys() - kinds.values()
     if absent:
         raise Failure(f"the binary was built without {', '.join(sorted(absent))}")
+    if host() == "macos":
+        make_relative(bundle, env)
     shutil.copyfile(source / "LICENSE", bundle / "LICENSE")
     licenses = bundle / "licenses"
     shutil.copytree(source / "packaging/licenses", licenses)
@@ -385,6 +452,9 @@ def collect(source, build, bundle, env):
                        "tree-sitter.LICENSE": "tree-sitter/LICENSE",
                        "tree-sitter-unicode.LICENSE": "tree-sitter/lib/src/unicode/LICENSE"}.items():
         shutil.copyfile(deps / path, licenses / name)
+    if host() == "macos":
+        crypto = next(Path(libraries[name]) for name, kind in kinds.items() if kind == "libcrypto")
+        shutil.copyfile(crypto.parent.parent / "LICENSE.txt", licenses / "openssl.LICENSE")
     grammars = sorted((deps / "grammars").glob("*.LICENSE"))
     if len(grammars) != 5:
         raise Failure("a grammar license is missing")
@@ -392,17 +462,39 @@ def collect(source, build, bundle, env):
         shutil.copyfile(path, licenses / path.name)
     if not all((licenses / name).is_file() for name in needed):
         raise Failure("a library license is missing")
-    return sorted(set(libraries) & SYSTEM_LIBRARIES), grammars
+    return sorted(Path(name).name for name in libraries if is_system(name)), grammars
 
 
-def describe(bundle, source, env, system, grammars):
+def macos_facts(bundle, build, env):
+    """(Boost version, OpenSSL version, oldest macOS that every file in the bundle allows)"""
+    cache = (build / "CMakeCache.txt").read_text()
+    boost = re.search(r"^Boost_DIR:PATH=.*/Boost-([\d.]+)$", cache, re.M)
+    include = re.search(r"^OPENSSL_INCLUDE_DIR:PATH=(.+)$", cache, re.M)
+    header = Path(include[1], "openssl/opensslv.h").read_text() if include else ""
+    crypto = re.search(r'define OPENSSL_VERSION_STR "([\w.-]+)"', header)
+    oldest = [re.search(r"cmd LC_BUILD_VERSION\n(?:.*\n){2} +minos ([\d.]+)", run("otool", "-l", file, env=env))
+              for file in [bundle / "bin/repomem", *(bundle / "lib").iterdir()]]
+    if not (boost and crypto and all(oldest)):
+        raise Failure("cannot tell the version of Boost, of OpenSSL or of the macOS that the bundle needs")
+    return boost[1], crypto[1], max((found[1] for found in oldest), key=lambda text: [*map(int, text.split("."))])
+
+
+def describe(bundle, source, build, env, system, grammars):
     def first(*command):
         return run(*command, env=env).splitlines()[0]
 
     def revision(name):
         return git("rev-parse", "HEAD", cwd=source / "build-deps" / name)
 
-    boost = next((bundle / "lib").glob("libboost_json.so.*")).name.split(".so.")[1]
+    if host() == "macos":
+        boost, crypto, oldest = macos_facts(bundle, build, env)
+        boost += f", from the build system\n  OpenSSL {crypto}"
+        linker = f"{first('ld', '-v')}\n  macOS SDK {first('xcrun', '--show-sdk-version')}"
+        system = [f"macOS {oldest} or later on {platform.machine()}, with {system[0]}", *system[1:]]
+        variable, checker = "DYLD_LIBRARY_PATH", "shasum -a 256"
+    else:
+        boost = next((bundle / "lib").glob("libboost_json.so.*")).name.split(".so.")[1]
+        linker, variable, checker = first("ld", "--version"), "LD_LIBRARY_PATH", "sha256sum"
     commit = git("rev-parse", "HEAD")
     text = f"""BranchLore repomem
 Source      : https://github.com/Springerstine/BranchLore, commit {commit}
@@ -413,7 +505,7 @@ Rebuild     : python3 packaging/bundle.py build, at that commit
 TOOLCHAIN
   {first(env.get("CC", "cc"), "--version")}
   {first(env.get("CXX", "c++"), "--version")}
-  {first("ld", "--version")}
+  {linker}
   {first("cmake", "--version")}
   Python {platform.python_version()}, zlib {zlib.ZLIB_RUNTIME_VERSION} (packing)
 
@@ -431,12 +523,12 @@ NEEDED FROM THE SYSTEM
   On x86_64, embeddings also need a processor with AVX2, FMA, F16C and BMI2.
 
 RUN
-  Keep bin/ and lib/ together, and replace both when upgrading. LD_LIBRARY_PATH is not needed.
+  Keep bin/ and lib/ together, and replace both when upgrading. {variable} is not needed.
   bin/repomem context --root REPO --state-dir PRIVATE_DIR --task "QUERY" --compact
 
 CHECK
   packaging/bundle.py verify {bundle.name}{SUFFIX}
-  or, after unpacking next to it: sha256sum -c {bundle.name}{SUFFIX}.sha256
+  or, after unpacking next to it: {checker} -c {bundle.name}{SUFFIX}.sha256
 """
     (bundle / "BUILD.txt").write_text(text, encoding="ascii")
 
@@ -452,7 +544,7 @@ def try_out(archive, folder):
     binary = folder / archive.name[:-len(SUFFIX)] / "bin/repomem"
     libraries = linked_libraries(binary, {"PATH": os.environ["PATH"]})
     stray = [name for name, path in libraries.items()
-             if name not in SYSTEM_LIBRARIES and Path(path).parent.resolve() != (binary.parent.parent / "lib").resolve()]
+             if not is_system(name) and Path(path).parent.resolve() != (binary.parent.parent / "lib").resolve()]
     if stray or "missing" in libraries.values():
         raise Failure(f"the unpacked binary does not find its own libraries: {', '.join(stray)}")
     code = folder / "code"
@@ -493,7 +585,7 @@ def build_bundle(target, out, jobs):
             "-DBRANCHLORE_LLAMA=ON", "-DBRANCHLORE_TREE_SITTER=ON", "-DBRANCHLORE_BUNDLE=ON", env=env)
         run("cmake", "--build", build, "--parallel", str(jobs), env=env)
         system, grammars = collect(source, build, bundle, env)
-        describe(bundle, source, env, system, grammars)
+        describe(bundle, source, build, env, system, grammars)
         if any(str(folder).encode() in path.read_bytes() for path in files_in(bundle).values()):
             raise Failure("the build directory is in the results, so they would not be reproducible")
         (folder / "out").mkdir()

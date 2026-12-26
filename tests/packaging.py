@@ -182,10 +182,50 @@ class Archive(Case):
 
 class Targets(Case):
     def test_unsupported_targets_say_why(self):
-        for target, reason in (("macos", "st_mtim"), ("windows", "openat")):
-            self.refused(f"no bundle for {target}: ", "build", "--target", target, "--out", self.dir / "out")
-            self.assertIn(reason, self.refused("repomem", "build", "--target", target, "--out", self.dir / "out"))
+        error = self.refused("no bundle for windows: ", "build", "--target", "windows", "--out", self.dir / "out")
+        self.assertIn("openat", error)
+        for target in {"linux", "macos"} - {bundle.host()}:
+            self.refused(f"a {target} bundle can only be built on {target}", "build", "--target", target,
+                         "--out", self.dir / "out")
         self.assertFalse((self.dir / "out").exists())
+
+
+@unittest.skipUnless(bundle.host() == "macos", "macOS only")
+class MacLibraries(Case):
+    def compiled(self, name, code, *options):
+        (self.dir / "code.c").write_text(code)
+        subprocess.run(["cc", self.dir / "code.c", "-o", self.dir / name, *map(str, options)], check=True)
+        return self.dir / name
+
+    def test_libraries_of_libraries_are_found_and_made_relative(self):
+        (self.dir / "deps").mkdir()
+        (self.dir / "top/bin").mkdir(parents=True)
+        (self.dir / "top/lib").mkdir()
+        inner = self.compiled("deps/libinner.1.dylib", "int inner(void) { return 7; }", "-dynamiclib",
+                              "-install_name", "@rpath/libinner.1.dylib")
+        outer = self.compiled("deps/libouter.dylib", "int inner(void); int outer(void) { return inner(); }",
+                              "-dynamiclib", inner)
+        program = self.compiled("top/bin/repomem", "int outer(void); int main(void) { return outer(); }", outer,
+                                "-Wl,-rpath,@loader_path/../lib")
+        env = dict(os.environ)
+        self.assertEqual(bundle.linked_libraries(program, env)["libinner.1.dylib"], "missing")
+        found = bundle.linked_libraries(program, env, [inner.parent])
+        self.assertTrue(all(name.startswith("/usr/lib/") for name in found.keys() - {inner.name, outer.name}), found)
+        for path in (inner, outer):
+            self.assertEqual(found[path.name], str(path.resolve()))
+            shutil.copyfile(found[path.name], self.dir / "top/lib" / path.name)
+        other = self.compiled("libinner.1.dylib", "int inner(void) { return 8; }", "-dynamiclib")
+        both = self.compiled("both", "int outer(void), inner(void); int main(void) { return outer() + inner(); }",
+                             outer, other)
+        with self.assertRaisesRegex(bundle.Failure, "loaded from two places"):
+            bundle.linked_libraries(both, env, [inner.parent])
+        bundle.make_relative(self.dir / "top", env)
+        shutil.rmtree(self.dir / "deps")
+        libraries = bundle.linked_libraries(program, env)
+        for name in (inner.name, outer.name):
+            self.assertEqual(libraries[name], str((self.dir / "top/lib" / name).resolve()))
+            subprocess.run(["codesign", "--verify", "--strict", self.dir / "top/lib" / name], check=True)
+        self.assertEqual(subprocess.run([program]).returncode, 7)
 
 
 class Signatures(Case):
