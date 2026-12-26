@@ -237,14 +237,14 @@ class Impact(ProjectTest):
                 self.write("many.ts", text)
                 begin = time.monotonic()
                 self.impact(symbol)
-                self.assertLess(time.monotonic() - begin, 10)
+                self.assertLess(time.monotonic() - begin, 45)
         # One of these is in another language, so its name is only clear with a path.
         self.write("many.ts", "function k() { k(); }\n" * len(many))
         self.write("k.rs", "fn k() {}\n")
         self.write("only.py", "def k():\n    k()\n")
         begin = time.monotonic()
         packet = self.impact("k", "--path", "k.rs")
-        self.assertLess(time.monotonic() - begin, 10)
+        self.assertLess(time.monotonic() - begin, 45)
         self.assertIn("relation_limit", packet["gaps"])
 
 

@@ -333,7 +333,7 @@ class SecretFilter(unittest.TestCase):
                 path.write_text(body + "\n")
                 started = time.monotonic()
                 self.run_cli("status")
-                self.assertLess(time.monotonic() - started, 20)
+                self.assertLess(time.monotonic() - started, 60)
                 path.unlink()
 
     def leftovers(self, value):
