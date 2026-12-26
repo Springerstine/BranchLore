@@ -14,6 +14,7 @@ using json::object;
 namespace {
 constexpr size_t most_records = 3, most_targets = 24, most_cited = 8;
 constexpr size_t most_text = 400;       // Bytes quoted from one document.
+constexpr size_t most_code = 1000;      // Bytes of code inside of a line.
 constexpr size_t most_read = 8 << 20;   // Bytes of documents read for one answer.
 
 constexpr char fold(char c) { return c >= 'A' && c <= 'Z' ? static_cast<char>(c + 32) : c; }
@@ -128,7 +129,7 @@ string_view shortened(string_view text, size_t most) {
 
 // A document as a reader sees it. Every byte keeps its place, so that a quote has the lines of the file.
 struct Page {
-    string shown;           // Without comments, front matter and characters that change the direction of text.
+    string shown;           // Without comments, front matter and characters that nobody sees.
     string linked;          // Also without code blocks, addresses and link targets, which name things by chance.
     string title, status;   // From the front matter.
 };
@@ -140,10 +141,14 @@ void blank_out(string& text, size_t from, size_t to) {
 Page page(string_view path, string_view text) {
     Page out{string(text), {}, {}, {}};
     auto& shown = out.shown;
-    // U+202A to U+202E and U+2066 to U+2069.
-    for (size_t i = shown.find('\xe2'); i != string::npos && i + 2 < shown.size(); i = shown.find('\xe2', i + 1)) {
+    // Characters without a form of their own, or that change the direction of text: U+200B, U+200E, U+200F, U+202A to
+    // U+202E, U+2060 to U+206F, U+FEFF, and the tags from U+E0000. The joiners between them are part of some words.
+    for (size_t i = shown.find_first_of("\xe2\xef\xf3"); i != string::npos && i + 2 < shown.size(); i = shown.find_first_of("\xe2\xef\xf3", i + 1)) {
         const auto a = static_cast<unsigned char>(shown[i + 1]), b = static_cast<unsigned char>(shown[i + 2]);
-        if ((a == 0x80 && b >= 0xaa && b <= 0xae) || (a == 0x81 && b >= 0xa6 && b <= 0xa9)) blank_out(shown, i, i + 3);
+        const bool wide = shown[i] == '\xf3' && a == 0xa0 && i + 3 < shown.size();
+        if (wide || (shown[i] == '\xef' && a == 0xbb && b == 0xbf) ||
+            (shown[i] == '\xe2' && ((a == 0x80 && (b == 0x8b || b == 0x8e || b == 0x8f || (b >= 0xaa && b <= 0xae))) || (a == 0x81 && b >= 0xa0 && b <= 0xaf))))
+            blank_out(shown, i, i + (wide ? 4 : 3));
     }
     const auto type = path.substr(path.rfind('.'));
     const bool markdown = type == ".md" || type == ".mdx" || type == ".markdown";
@@ -169,26 +174,59 @@ Page page(string_view path, string_view text) {
     if (markdown)
         for (auto i = shown.find("<!--"); i != string::npos; i = shown.find("<!--", i)) {
             const auto end = shown.find("-->", i + 4);
-            blank_out(shown, i, end == string::npos ? shown.size() : end + 3);
+            if (end == string::npos) break;
+            blank_out(shown, i, end + 3);
         }
-    auto& linked = out.linked = shown;
+    // Code blocks, and the targets of names such as `[adr]: ./card.md`.
+    std::vector<std::pair<size_t, size_t>> aside;
     char fence = 0;
     size_t length = 0;
-    for (size_t i = 0; i < linked.size(); i = line_end(i) + 1) {
-        const auto end = line_end(i);
-        const auto at = std::min(linked.find_first_not_of(" \t", i), end);
-        size_t run = 0;
-        if (at < end && (linked[at] == '`' || linked[at] == '~')) while (at + run < end && linked[at + run] == linked[at]) ++run;
-        const bool mark = run >= 3 && (fence ? linked[at] == fence && run >= length :
-                                               linked[at] == '~' || linked.find('`', at + run) >= end);
-        if (mark && !fence) {
-            fence = linked[at];
-            length = run;
-        } else if (mark) fence = 0;
-        if (mark || fence) blank_out(linked, i, end);
+    bool quoted = false;
+    for (size_t i = 0; i < shown.size();) {
+        auto end = line_end(i);
+        auto run = [&](size_t at, size_t stop) {
+            size_t count = 1;
+            while (at + count < stop && shown[at + count] == shown[at]) ++count;
+            return count;
+        };
+        const auto at = std::min(shown.find_first_not_of(" \t>", i), end);
+        const bool quote = string_view(shown).substr(i, at - i).find('>') != string_view::npos;
+        if (fence && quoted && !quote) fence = 0;       // A block in a quote ends with the quote.
+        const auto marks = at < end && (shown[at] == '`' || shown[at] == '~') ? run(at, end) : 0;
+        const bool mark = marks >= 3 && (fence ? shown[at] == fence && marks >= length : shown[at] == '~' || shown.find('`', at + marks) >= end);
+        if (mark || fence) aside.push_back({i, end});
+        if (mark) {
+            fence = fence ? 0 : shown[at];
+            length = marks;
+            quoted = quote;
+        } else if (!fence && markdown) {
+            if (at < end && shown[at] == '[')
+                if (const auto name = string_view(shown).substr(at, end - at).find("]:"); name != string_view::npos) aside.push_back({at + name + 2, end});
+            // A comment that does not end hides the rest, unless it is only named in code.
+            for (auto k = at; k < end;) {
+                if (shown[k] == '\\') k += 2;
+                else if (shown[k] == '`') {
+                    // The same number of marks ends the code. If it is not near, they count as text.
+                    const auto size = run(k, end), near = std::min(end, k + size + most_code);
+                    auto close = shown.find('`', k += size);
+                    for (size_t other; close < near; close = shown.find('`', close + other))
+                        if ((other = run(close, near)) == size) {
+                            k = close + size;
+                            break;
+                        }
+                } else if (shown.compare(k, 4, "<!--") == 0) {
+                    blank_out(shown, k, shown.size());
+                    k = end = shown.size();
+                } else ++k;
+            }
+        }
+        i = end + 1;
     }
+    auto& linked = out.linked = shown;
+    for (auto [from, to] : aside) blank_out(linked, from, to);
     auto target = [&](size_t i, string_view stops) { return std::min(linked.find_first_of(stops, i), linked.size()); };
-    for (auto i = linked.find("://"); i != string::npos; i = linked.find("://", i + 3)) blank_out(linked, i, target(i, " \t\r\n<>\"`)]"));
+    for (string_view start : {"://", "www."})
+        for (auto i = linked.find(start); i != string::npos; i = linked.find(start, i + 3)) blank_out(linked, i, target(i, " \t\r\n<>\"`)]"));
     for (auto i = linked.find("]("); i != string::npos; i = linked.find("](", i + 2)) blank_out(linked, i + 2, target(i + 2, "\n)"));
     return out;
 }

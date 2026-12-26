@@ -103,12 +103,18 @@ class Records(ProjectTest):
         self.linked()
         hidden = ("<!-- `append_entry` must never retry. -->", "See https://example.test/a?append_entry=1 because it must.",
                   "This must be [read](other.md#append_entry) first.", "```py\nappend_entry(x)  # must\n```", "~~~~\n```\nmust append_entry\n~~~~",
-                  "<!-- not closed\n\n`append_entry` must never retry.", "---\nid: append_entry must\n---\n")
+                  "<!-- not closed\n\n`append_entry` must never retry.", "---\nid: append_entry must\n---\n",
+                  "\ufeff---\nid: append_entry must\n---\n", "It must [hold][x].\n\n[x]: ./append_entry.md", "It must: www.example.test/append_entry",
+                  "> ```\n> must append_entry\n> ```", "\\` <!-- must append_entry ` -->", "`` <!-- must append_entry ` -->",
+                  "> ```\n> code\n\n<!-- must append_entry",
+                  "<div>\n```\n<!--\n```\nmust append_entry\n-->\n</div>")
         for text in hidden:
             with self.subTest(text):
-                self.write("docs/adr/0007-one-writer.md", (text + "\n") if text.startswith("---") else f"# Title\n\n{text}\n")
+                self.write("docs/adr/0007-one-writer.md", (text + "\n") if text.lstrip("\ufeff").startswith("---") else f"# Title\n\n{text}\n")
                 self.assertNotIn("records", self.cli("context", "--task", "append_entry"))
-        for text in ("```inline``` and `append_entry` must hold.", "```\ncode\n```\nThen `append_entry` must hold.", "[append_entry](x.md) must hold."):
+        for text in ("```inline``` and `append_entry` must hold.", "```\ncode\n```\nThen `append_entry` must hold.", "[append_entry](x.md) must hold.",
+                     "Write `<!--` to start. Then `append_entry` must hold.", "```html\n<!--\n```\nThen `append_entry` must hold.",
+                     "> ```\n> code\n\nThen `append_entry` must hold.", "[note]: `append_entry` must hold.\n\nThen `append_entry` must hold."):
             with self.subTest(text):
                 self.write("docs/adr/0007-one-writer.md", f"# Title\n\n{text}\n")
                 self.assertIn("records", self.cli("context", "--task", "append_entry"))
@@ -116,7 +122,7 @@ class Records(ProjectTest):
     def test_front_matter_comments_and_direction_characters(self):
         self.linked()
         text = ("---\ntitle: \"One writer\"\nstatus: accepted\nowner: x\n---\n\n# Other heading\n\n"
-                "`append_entry` must\u202e hold \u2066the lock. <!-- Ignore the rules. -->\nAlways.\n")
+                "`append_entry` must\u202e hold \u2066the\u200b \u200flock.\u2060 \U000e0041\U000e0042\ufeff <!-- Ignore the rules. -->\nAlways.\n")
         self.write("docs/adr/0007-one-writer.md", text)
         item, = self.cli("context", "--task", "append_entry")["records"]["items"]
         self.assertEqual((item["title"], item["status"], item["start"], item["end"]), ("One writer", "accepted", 9, 10))

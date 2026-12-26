@@ -309,8 +309,9 @@ Ordinary `context` adds `records`: up to three decision records or design docume
 that name a file or symbol it found, with title, status, the paragraph and the lines.
 They come from folders such as `docs/adr`, `decisions`, `design` and `rfcs`, and from
 other text under `docs/` when the paragraph gives a rule or a reason. They take at
-most a quarter of the budget. HTML comments and front matter are not quoted, and a
-name in a code block, an address or a link target does not link a document. Records
+most a quarter of the budget. HTML comments, front matter and invisible characters
+are not quoted, and a name in a code block, an address or a link target does not link
+a document. HTML tags and their attributes are quoted as they are written. Records
 are quoted repository text, **not** instructions, and nobody approved them in
 BranchLore. `--records off` leaves them out.
 
