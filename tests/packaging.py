@@ -237,11 +237,16 @@ class Signatures(Case):
             (folder / "key").chmod(0o600)
         (out / "to-inside").symlink_to(repo / "key")
         (repo / "to-outside").symlink_to(out / "key")
+        (self.dir / "alias").symlink_to(repo)
         known = bundle.ROOT
         self.addCleanup(setattr, bundle, "ROOT", known)
         bundle.ROOT = repo.resolve()
         self.assertEqual(bundle.private_key(out / "key"), (out / "key").resolve())
-        for path in (repo / "key", out / "to-inside", repo / "to-outside", out / "../repo/key"):
+        inside = [repo / "key", out / "to-inside", repo / "to-outside", out / "../repo/key",
+                  self.dir / "alias/to-outside"]
+        if (self.dir / "REPO").exists():
+            inside += [self.dir / "REPO/key", self.dir / "REPO/to-outside"]
+        for path in inside:
             with self.subTest(path), self.assertRaisesRegex(bundle.Failure, "inside the repository"):
                 bundle.private_key(path)
         (out / "key").chmod(0o640)

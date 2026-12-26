@@ -241,7 +241,8 @@ def private_key(path):
         mode = resolved.stat().st_mode
     except OSError as error:
         raise Failure(f"cannot read the key {path}: {error.strerror}") from None
-    if ROOT in given.parents or ROOT in resolved.parents:
+    # Not by name: /var is a link on macOS, and its file names ignore case.
+    if any(os.path.samefile(folder, ROOT) for folder in [*given.parents, *resolved.parents]):
         raise Failure(f"the key {path} is inside the repository. Keep private keys outside it")
     if not stat.S_ISREG(mode) or mode & 0o077:
         raise Failure(f"the key {path} must be a file that only its owner can access (chmod 600)")
