@@ -15,8 +15,8 @@ Protocol (MCP). Keyword search works without a model or API key.
 
 > [!NOTE]
 > **Development preview.** Tested on macOS arm64. The filesystem and terminal
-> adapters use POSIX APIs. Native Windows builds, real embedding quality and
-> savings per verified repair have not been demonstrated.
+> adapters use POSIX APIs. **Windows is not supported yet.** Real embedding
+> quality and savings per verified repair have not been demonstrated.
 
 ## What it does
 
@@ -155,8 +155,8 @@ give the same bytes, wherever the checkout is. It uses the sources that the
 setup scripts above left in `build-deps/` and downloads only those that are
 missing. `verify` fails if a file is missing, extra or changed.
 
-Bundles are made **on Linux only**. For macOS and Windows the command stops and
-says what is missing.
+Bundles are made **on Linux only**. BranchLore does not support Windows yet, and
+for Windows and macOS the command stops and says what is missing.
 
 Signing is optional and offline, and needs OpenSSL 3.5 or later. A signature is
 always a pair, Ed25519 and ML-DSA-65, over the manifest. Verification needs both
@@ -195,6 +195,10 @@ build/repomem context --root "$repo" --task 'Where are retries configured?' \
 | `index`, `status` | Refresh local state and inspect source mode, coverage, generation and capabilities |
 | `status --excluded` | Also list every excluded or partly indexed entry with the reason |
 | `context`, `expand` | Find evidence and reread selected lines by handle |
+| `slice` | Read one function, type or range of lines in full |
+| `impact` | List what a change reaches: callers, callees, and links by command, event or route name |
+| `path`, `explain` | Follow calls between two symbols, or show the direct callers and callees of one |
+| `stats` | Compare the bytes that answers used with the size of the files they quote |
 | `explore`, `report` | Guided next steps, or a local HTML graph, architecture, change, or review report |
 | `mcp` | Run the stdio server for one project |
 | `propose`, `inspect` | Create a pending decision or read revision history |
@@ -212,6 +216,80 @@ build/repomem expand --root tests/fixtures/registry --state-dir "$state" \
 
 Handles belong to the indexed generation. If the source changes, request
 fresh context rather than treating a handle as a permanent bookmark.
+
+Every command explains itself with `--help`, and `repomem --help --json` gives the
+same as JSON. A request that is refused says which options and limits are valid.
+The help, the parser and the MCP schemas come from one table.
+
+### Read one definition
+
+```sh
+build/repomem slice --root "$repo" --symbol Store.save --include header --include callers
+build/repomem slice --root "$repo" --path src/store.py --line 120
+build/repomem slice --root "$repo" --path src/store.py --line 100 --end-line 140
+```
+
+`slice` returns the exact text of a function, type, trait or `impl` block, or of
+the lines you name. `--line` alone reads the innermost definition around it, and
+`--outer N` goes outward. A `--path` alone lists what the file defines. If several
+definitions have the name, they are listed instead of one being chosen. When the
+text does not fit the budget, `complete` is false and `next` has the lines to ask
+for. `basis` is `syntactic` when a parser found the definition, and `textual` when
+it comes from brackets and indentation, which also covers Rust, TypeScript, Go,
+Java, Kotlin, C#, Swift, Scala and PHP. A path that is missing, excluded or outside
+the root gives the same `blocked_path`.
+
+### Find what a change reaches
+
+```sh
+build/repomem impact --root "$repo" --symbol get_user --hops 3
+build/repomem impact --root "$repo" --symbol /users/:id
+```
+
+`impact` follows callers and callees for `--hops` calls (1 to 6, default 2). It also
+links code that shares only a key:
+
+| `protocol` | Linked |
+|---|---|
+| `tauri_command` | A `#[tauri::command]` function and `invoke("name")` in JavaScript, TypeScript or Rust, with the argument names compared after `camelCase` conversion |
+| `electron_ipc`, `electron_message` | `ipcRenderer` calls and `ipcMain` handlers, and `webContents.send` and its listeners |
+| `event` | `emit` and `listen` with the same event name |
+| `http_route` | Handlers in common Python, JavaScript, Rust, Go and Java frameworks, and `fetch`, `axios`, `requests` and similar clients |
+| `shared_type` | Types with the same name in two languages, if one is written to be serialized |
+
+Every link has a `certainty` and a `reason`. It is `certain` only for a call that an
+operator imported, or for an exact key with one registered handler. Everything
+else is `inferred`, including all calls that match by name, and so is whatever is
+reached through an inferred link. An `ambiguous` link gives the number of
+`candidates` and is not followed. `dynamic_keys` counts calls whose key is not
+written as text. A function that is passed as a value, a type that is only named,
+and a key built at run time are not found, so an empty list does not prove that
+nothing depends on the symbol.
+
+### Prefer what a branch changed
+
+```sh
+build/repomem context --root "$repo" --task 'retry limit' --since main
+build/repomem context --root "$repo" --task 'retry limit' --since HEAD~3 --since-mode only
+```
+
+`--since REF` ranks files higher if they differ from where the branch started,
+which is the common ancestor of `REF` and `HEAD`. Files with uncommitted edits come
+first, then the most recent commits. `only` leaves all other files out. `REF` can be
+a branch, tag, remote branch or commit, with `~N` and `^N`. BranchLore reads refs
+and objects itself: it starts no program, uses no network, and does not read the
+Git configuration. Errors are `since_requires_git`, `invalid_ref`, `unknown_ref`,
+`shallow_history` (fetch more history), `unrelated_history`, `history_limit` and
+`history_unavailable`.
+
+### See why the code is as it is
+
+Ordinary `context` adds `records`: up to three decision records or design documents
+that name a file or symbol it found, with title, status, the paragraph and the lines.
+They come from folders such as `docs/adr`, `decisions`, `design` and `rfcs`, and from
+other text under `docs/` when the paragraph gives a rule or a reason. They take at
+most a quarter of the budget. They are quoted repository text, **not** instructions,
+and nobody approved them in BranchLore. `--records off` leaves them out.
 
 ### Compact source search
 
@@ -363,7 +441,14 @@ the root, model or state directory through a tool call.
 |---|---|
 | `context` | `{"task":"stale","budget":{"bytes":4096}}` |
 | `expand` | `{"handles":["HANDLE"],"budget":{"bytes":4096}}` |
+| `read_symbol` | `{"symbol":"Store.save","include":["callers"]}`, the same as [`slice`](#read-one-definition) |
+| `impact` | `{"symbol":"get_user","hops":3}` |
+| `stats` | `{}` |
 | `propose` | [Seven fields for a pending lesson](#test-a-decision-across-sessions); no approval tool |
+
+`tools/list` describes every argument with its limits and default. `budget` is
+optional and is 4,096 bytes by default. `context` also takes `since`, `since_mode`,
+`records` and `retrieval`.
 
 Read the JSON string in `result.content[0].text`. The default view is `find_code`.
 Limits: 4,096 task bytes, 128 distinct search terms, 32 handles (repeat
@@ -377,14 +462,34 @@ For **compact MCP**, append `--compact` to the server's launch arguments.
 It advertises and accepts only `search`, with arguments `{"task":"stale"}`
 or `{"task":"stale","around":1}`. It returns the same
 [compact source format](#compact-source-search) with a fixed 4,096-byte
-cap. Budget overrides, `context`, `expand` and `propose` are rejected.
-Omit the flag for the normal three-tool interface.
+cap. Budget overrides and the other tools are rejected.
+Omit the flag for the normal tools.
 
 Both compact formats accept a [directory scope](#search-one-directory)
 per call, for example `{"task":"First","scope":"entries"}`.
 Launch with `--compact --grouped` for the [grouped format](#grouped-results-and-focused-reads).
 The same `search` tool then also accepts `focus`, for example
 `{"task":"stale","focus":"check.txt:2","around":1}`.
+
+## See what it saves
+
+`repomem stats` and the `stats` tool report totals, one row for each operation, and
+the last five sessions. An MCP server process is one session, and so are commands
+with less than 30 minutes between them.
+
+- `served_bytes`: everything that was sent, including errors and, for MCP, the whole
+  JSON line and the tool list.
+- `baseline_bytes`: the full size of each file that an answer quotes, counted once
+  for each answer. This is what reading those files whole would cost.
+- `top_file_bytes`: only the first of these files, for a reader who would have opened
+  just the right one. `saved_tokens_top_file` uses it.
+- Tokens are `bytes / 4`, an estimate. Savings are negative when an answer is longer
+  than the files. An answer without source text, such as `impact`, has no baseline.
+
+The counts are in `stats.sqlite` beside the index. It holds numbers, times and
+operation names, never a question, path or text. It is written after the answer is
+sent. If it is locked, read-only or damaged, the count is dropped and the answer is
+not affected. `BRANCHLORE_STATS=0` turns it off, and `purge` deletes it.
 
 ## Privacy and storage
 
@@ -593,9 +698,10 @@ is started and there is no direct SCIP binary reader.
 
 ### Choose how lines are found
 
-`context --retrieval MODE` selects how the lines in `evidence` are found and
-ordered. It is a CLI option for ordinary `context`: compact search, `explore`
-and the MCP server reject it.
+`context --retrieval MODE`, or `retrieval` over MCP, selects how the lines in
+`evidence` are found and ordered. Compact search and `explore` reject it. A model
+is only used if you give one with `--model`, for MCP when the server starts. Without
+one, `mode` is `lexical_only` and `reason` says why.
 
 | Mode | Result |
 |---|---|

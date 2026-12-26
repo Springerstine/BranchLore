@@ -182,6 +182,8 @@ const std::vector<Operation> table{
      join({{{&explained, in_cli | required}}, large, {{&phase, in_cli}}, place, written})},
     {"index", {}, "Update the index and describe it.", join({place, written})},
     {"status", {}, "Describe the index. It is updated first.", join({{{&excluded, in_cli}}, place, written})},
+    {"stats", "stats", "Show how many bytes and tokens answers used, against the full size of the files they quote.",
+     join({place, written})},
     {"rebuild", {}, "Build the index again. Decisions and reports are kept. Asks for confirmation.", join({place, written})},
     {"purge", {}, "Erase everything stored for this project. Asks for confirmation.", join({place, written})},
     {"propose", "propose", "Submit a pending lesson. A person must approve it before it is used.",

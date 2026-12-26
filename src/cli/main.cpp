@@ -1,10 +1,12 @@
 #include "core/contract.hpp"
 #include "memory/memory.hpp"
+#include "memory/stats.hpp"
 
 #include <cstdint>
 #include <cstdio>
 #include <fstream>
 #include <iostream>
+#include <optional>
 #include <sys/stat.h>
 
 namespace lore {
@@ -33,7 +35,7 @@ string ascii(const string& text) {
 }
 }
 
-int cli(int argc, char** argv, const Operation*& op) {
+int cli(int argc, char** argv, const Operation*& op, std::optional<Usage>& usage) {
     auto command = parse_command(argc, argv);
     if (command.help) {
         std::cout << (command.json ? json::serialize(help_json()) + "\n" : help_text(command.operation));
@@ -49,6 +51,7 @@ int cli(int argc, char** argv, const Operation*& op) {
         serve(project);
         return 0;
     }
+    usage.emplace(project, false);
     auto outside = [&](const fs::path& path) {
         auto relative = path.lexically_relative(project.root);
         if (relative.empty() || *relative.begin() != "..") throw Error("input_inside_root");
@@ -95,21 +98,28 @@ int cli(int argc, char** argv, const Operation*& op) {
         std::cout << json::serialize(json::object{{"wrote", dest.string()}, {"kind", kind}}) << '\n';
         return 0;
     }
-    auto result = run(project, name, args);
-    const auto text = json::serialize(result);
-    std::cout << (project.list_excluded ? ascii(text) : text) << '\n';
-    return result.contains("errors") ? 1 : 0;
+    Quoted quoted;
+    auto result = run(project, name, args, quoted);
+    auto text = json::serialize(result);
+    if (project.list_excluded) text = ascii(text);
+    std::cout << text << '\n' << std::flush;
+    const bool failed = result.contains("errors");
+    if (answers(op->name)) usage->add(op->name, text.size() + 1, failed, quoted);
+    return failed;
 }
 }
 
 int main(int argc, char** argv) {
     umask(0077);
     const lore::Operation* op = nullptr;
+    std::optional<lore::Usage> usage;
     auto report = [&](const lore::Error& error) {
-        std::cerr << boost::json::serialize(lore::problem(error, op, lore::Project{}, false)) << '\n';
+        const auto text = boost::json::serialize(lore::problem(error, op, lore::Project{}, false));
+        std::cerr << text << '\n';
+        if (usage && op && lore::answers(op->name)) usage->add(op->name, text.size() + 1, true, {});
     };
     try {
-        return lore::cli(argc, argv, op);
+        return lore::cli(argc, argv, op, usage);
     } catch (const std::filesystem::filesystem_error&) {
         report(lore::Error("filesystem_unavailable"));
     } catch (const lore::Error& e) {

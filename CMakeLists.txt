@@ -21,6 +21,7 @@ add_executable(repomem
   src/memory/changes.cpp
   src/memory/report.cpp
   src/memory/records.cpp
+  src/memory/stats.cpp
   src/adapters/reports.cpp
   src/core/snapshot.cpp
   src/adapters/git.cpp
@@ -148,7 +149,7 @@ if(BUILD_TESTING)
   add_test(NAME structure COMMAND Python3::Interpreter
     "${CMAKE_CURRENT_SOURCE_DIR}/tests/structure.py" $<TARGET_FILE:repomem>)
   # Each needs only the program and the helpers in support.py.
-  foreach(_name IN ITEMS contract slice since records impact)
+  foreach(_name IN ITEMS contract slice since records impact stats)
     add_test(NAME ${_name} COMMAND Python3::Interpreter -B
       "${CMAKE_CURRENT_SOURCE_DIR}/tests/${_name}.py" $<TARGET_FILE:repomem> -v)
     set_tests_properties(${_name} PROPERTIES TIMEOUT 120)

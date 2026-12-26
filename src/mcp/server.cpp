@@ -1,4 +1,5 @@
 #include "core/contract.hpp"
+#include "memory/stats.hpp"
 
 #include <condition_variable>
 #include <deque>
@@ -16,10 +17,13 @@ object failure(int code, const char* message) {
     return {{"error", object{{"code", code}, {"message", message}}}};
 }
 
-void send(const value& id, object response) {
+// Returns how many bytes it sent.
+size_t send(const value& id, object response) {
     response["jsonrpc"] = "2.0";
     response["id"] = id;
-    std::cout << json::serialize(response) << '\n' << std::flush;
+    const auto line = json::serialize(response);
+    std::cout << line << '\n' << std::flush;
+    return line.size() + 1;
 }
 
 struct Call {
@@ -67,11 +71,11 @@ object refusal(const Error& error, const Operation* op, const Project& project) 
     return {{"error", object{{"code", invalid ? -32602 : -32000}, {"message", message}, {"data", std::move(data)}}}};
 }
 
-object invoke(const Project& project, Call& call) {
+object invoke(const Project& project, Call& call, Quoted& quoted) {
     try {
         const auto chosen = prepare(*call.op, call.args, project, true);
         if (project.compact) call.args["budget"] = object{{"bytes", compact_budget}};
-        auto result = run(chosen, project.compact ? "context" : call.op->name, call.args);
+        auto result = run(chosen, project.compact ? "context" : call.op->name, call.args, quoted);
         return {{"result", object{
             {"content", array{object{{"type", "text"}, {"text", json::serialize(result)}}}},
             {"isError", result.contains("errors")}
@@ -91,6 +95,7 @@ void serve(const Project& project) {
     std::condition_variable wake;
     std::deque<Call> calls;
     bool eof = false;
+    Usage usage(project, true);
     // Keep reading notifications while a single worker owns the project writer.
     std::thread worker([&] {
         std::unique_lock lock(mutex);
@@ -100,9 +105,17 @@ void serve(const Project& project) {
             auto& call = calls.front();
             if (!call.cancelled) {
                 lock.unlock();
-                auto response = invoke(project, call);
+                Quoted quoted;
+                auto response = invoke(project, call, quoted);
+                const bool failed = response.contains("error") || response.at("result").at("isError").as_bool();
+                const auto name = call.op->name;
                 lock.lock();
-                if (!call.cancelled) send(call.id, std::move(response));
+                const auto sent = call.cancelled ? 0 : send(call.id, std::move(response));
+                if (sent) {
+                    lock.unlock();
+                    usage.add(name, sent, failed, quoted);
+                    lock.lock();
+                }
             }
             calls.pop_front();
         }
@@ -168,7 +181,7 @@ void serve(const Project& project) {
         } else if (state != State::ready) {
             send(*id, failure(-32002, "not_initialized"));
         } else if (method == "tools/list") {
-            send(*id, {{"result", object{{"tools", tool_list(project)}}}});
+            usage.add("tools/list", send(*id, {{"result", object{{"tools", tool_list(project)}}}}), false, {});
         } else if (method == "tools/call") {
             auto* op = find_tool(params, project.compact);
             if (!op) {

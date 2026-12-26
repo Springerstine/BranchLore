@@ -1,5 +1,6 @@
 #include "core/contract.hpp"
 #include "memory/memory.hpp"
+#include "memory/stats.hpp"
 #include "core/boundary.hpp"
 #include "core/select.hpp"
 #include "adapters/git.hpp"
@@ -566,6 +567,13 @@ json::object answer(Database& db, const Project& project, const Request& req, co
 }
 
 json::object run(const Project& project, string_view op, const json::object& args) {
+    Quoted quoted;
+    return run(project, op, args, quoted);
+}
+
+json::object run(const Project& project, string_view op, const json::object& args, Quoted& quoted) {
+    // It does not need the index, so it answers even while that is locked.
+    if (op == "stats") return usage_report(project);
     using clock = std::chrono::steady_clock;
     const bool profile = std::getenv("BRANCHLORE_PROFILE") != nullptr;
     auto t0 = clock::now();
@@ -578,6 +586,8 @@ json::object run(const Project& project, string_view op, const json::object& arg
         verify_snapshot(project.root, inv);
         db.exec("COMMIT");
         db.erase();
+        quoted = measure(inv, packet);
+        if (op == "purge") forget_usage(project);
         if (profile) {
             auto ms = [](clock::time_point a, clock::time_point b) {
                 return std::chrono::duration<double, std::milli>(b - a).count();
