@@ -188,12 +188,12 @@ void serve(const Project& project) {
                 string names;
                 for (const auto& tool : tool_list(project))
                     names += (names.empty() ? "" : ", ") + string(tool.at("name").as_string());
-                send(*id, refusal(UsageError("invalid_tool", "Call one of these tools with an object of arguments: " +
-                                                                 names + "."), nullptr, project));
+                usage.add("tools/call", send(*id, refusal(UsageError("invalid_tool", "Call one of these tools with an object of arguments: " +
+                                                                                     names + "."), nullptr, project)), true, {});
                 continue;
             }
             if (calls.size() >= 32) {
-                send(*id, failure(-32000, "busy"));
+                usage.add(op->name, send(*id, failure(-32000, "busy")), true, {});
             } else {
                 auto* args = params.if_contains("arguments");
                 calls.push_back({*id, op, args ? std::move(args->as_object()) : object{}});

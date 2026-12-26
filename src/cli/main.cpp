@@ -4,6 +4,7 @@
 
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <fstream>
 #include <iostream>
 #include <optional>
@@ -33,6 +34,31 @@ string ascii(const string& text) {
     }
     return result;
 }
+}
+
+// Where a command that could not be read is counted, if it named a command and a project that was used before. A
+// mistake must not make a state folder, so this never creates one.
+std::optional<Project> used_before(int argc, char** argv, const Operation*& op) {
+    op = argc > 1 ? find_operation(argv[1]) : nullptr;
+    if (!op || !answers(op->name)) return std::nullopt;
+    auto value = [&](string_view flag) -> fs::path {
+        for (int i = 2; i < argc; ++i) {
+            const string_view word = argv[i];
+            if (word == flag) return i + 1 < argc ? argv[i + 1] : "";
+            if (word.starts_with(flag) && word.substr(flag.size()).starts_with('=')) return word.substr(flag.size() + 1);
+        }
+        return {};
+    };
+    const auto root = value("--root"), state = value("--state-dir");
+    auto folder = state;
+    if (const char* home = std::getenv("HOME"); state.empty() && home)
+#ifdef __APPLE__
+        folder = fs::path(home) / "Library/Application Support/BranchLore";
+#else
+        folder = fs::path(home) / ".local/share/branchlore";
+#endif
+    if (root.empty() || !fs::exists(folder / digest(fs::canonical(root).string()))) return std::nullopt;
+    return bind(root, state, {});
 }
 
 int cli(int argc, char** argv, const Operation*& op, std::optional<Usage>& usage) {
@@ -116,6 +142,10 @@ int main(int argc, char** argv) {
     auto report = [&](const lore::Error& error) {
         const auto text = boost::json::serialize(lore::problem(error, op, lore::Project{}, false));
         std::cerr << text << '\n';
+        if (!op) try {
+            if (const auto project = lore::used_before(argc, argv, op)) usage.emplace(*project, false);
+        } catch (const std::exception&) {
+        }
         if (usage && op && lore::answers(op->name)) usage->add(op->name, text.size() + 1, true, {});
     };
     try {

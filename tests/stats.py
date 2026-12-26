@@ -68,6 +68,83 @@ class Stats(ProjectTest):
         self.assertEqual(report["operations"]["tools/list"]["queries"], 0)
         self.assertEqual({s["source"] for s in report["sessions"]}, {"mcp"})
 
+    def test_errors_in_the_arguments_are_counted(self):
+        bad = (["--bad", "1"], ["--task"], ["--task", "x", "--budget-bytes", "0"], [])
+        for flags in bad:
+            self.assertEqual(self.run_cli("context", *flags).returncode, 1)
+        self.assertFalse(self.state.exists())
+        self.ask()
+        sent = sum(len(self.run_cli("context", *flags).stderr) for flags in bad)
+        self.cli("status", "--bad", "1", error="invalid_arguments")
+        done = subprocess.run([self.exe, "slice", f"--root={self.root}", f"--state-dir={self.state}", "--nothing"], capture_output=True)
+        self.assertEqual(done.returncode, 1)
+        report = self.cli("stats")
+        self.assertEqual((report["total"]["queries"], report["total"]["errors"]), (6, 5))
+        self.assertEqual(report["operations"]["context"]["errors"], 4)
+        self.assertGreater(report["operations"]["context"]["served_bytes"], sent)
+        self.assertEqual(report["operations"]["slice"], {"queries": 1, "errors": 1, "served_bytes": len(done.stderr), "baseline_bytes": 0})
+        home = {**os.environ, "HOME": str(self.base / "home")}
+        (self.base / "home").mkdir()
+        plain = [self.exe, "context", "--root", self.root]
+        for flags, errors in (["--bad"], None), (["--task", "needle_function"], 0), (["--bad"], 1):
+            subprocess.run([*plain, *flags], capture_output=True, env=home)
+            out = json.loads(subprocess.run([self.exe, "stats", "--root", self.root], capture_output=True, env=home).stdout)
+            self.assertEqual(out.get("total", {}).get("errors"), errors)
+
+    def test_mcp_errors_before_a_query_are_counted(self):
+        self.call("append_nothing", error="invalid_tool")
+        report = self.cli("stats")
+        self.assertEqual((report["total"]["queries"], report["total"]["errors"]), (0, 1))
+        self.assertGreater(report["operations"]["tools/call"]["served_bytes"], 100)
+        # More at once than the queue holds.
+        for i in range(40):
+            self.write(f"more{i}.py", BIG * 20)
+        replies = self.session([("tools/call", {"name": "context", "arguments": {"task": "needle_function"}})] * 60)
+        busy = sum(reply.get("error", {}).get("message") == "busy" for reply in replies)
+        self.assertGreater(busy, 0)
+        report = self.cli("stats")
+        self.assertEqual((report["operations"]["context"]["queries"], report["operations"]["context"]["errors"]), (60, busy))
+
+    def test_commands_that_end_together_are_all_counted(self):
+        self.ask()
+        db = sqlite3.connect(self.file, isolation_level=None)
+        self.addCleanup(db.close)
+        for _ in range(5):
+            db.execute("BEGIN IMMEDIATE")
+            child = subprocess.Popen(self.command("context", "--task", "needle_function"), stdout=subprocess.PIPE)
+            child.stdout.readline()     # The answer comes first, so the count is waiting now.
+            time.sleep(0.01)
+            db.execute("COMMIT")
+            child.communicate(timeout=20)
+        self.assertGreaterEqual(self.cli("stats")["total"]["queries"], 5)
+
+    def test_a_server_does_not_add_to_the_session_of_another(self):
+        def ask(server, number):
+            server.stdin.write(json.dumps({"jsonrpc": "2.0", "id": number, "method": "tools/call",
+                                           "params": {"name": "context", "arguments": {"task": "needle_function"}}}) + "\n")
+            server.stdin.flush()
+            self.assertIn("result", json.loads(server.stdout.readline()))
+            time.sleep(0.2)      # The count is written after the answer.
+        with subprocess.Popen(self.command("mcp"), stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as server:
+            server.stdin.write(json.dumps({"jsonrpc": "2.0", "id": 0, "method": "initialize", "params": {
+                "protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "t", "version": "1"}}}) + "\n")
+            server.stdin.write('{"jsonrpc":"2.0","method":"notifications/initialized"}\n')
+            server.stdin.flush()
+            server.stdout.readline()
+            ask(server, 1)
+            self.file.unlink()      # What a purge does.
+            self.ask()
+            ask(server, 2)
+            sessions = self.cli("stats")["sessions"]
+            self.assertEqual(sorted((s["source"], s["queries"]) for s in sessions), [("cli", 1), ("mcp", 1)])
+            with sqlite3.connect(self.file) as db:
+                db.execute("DELETE FROM sessions WHERE mcp=1")
+            ask(server, 3)
+            sessions = self.cli("stats")["sessions"]
+            self.assertEqual(sorted((s["source"], s["queries"]) for s in sessions), [("cli", 1), ("mcp", 1)])
+            server.stdin.close()
+            server.wait(20)
+
     def test_sessions_end_after_a_pause_and_old_ones_stay_in_the_total(self):
         self.ask()
         for _ in range(24):

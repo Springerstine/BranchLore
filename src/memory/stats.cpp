@@ -132,7 +132,8 @@ Usage::Usage(const Project& project, bool mcp) : file(file_of(project)), mcp(mcp
 void Usage::add(string_view operation, size_t served, bool error, Quoted quoted) noexcept try {
     if (!recording()) return;
     std::lock_guard lock(mutex);
-    Counts db(file, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE, 0);
+    // The answer was already sent. Commands that end at the same time wait for each other, and no longer than this.
+    Counts db(file, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE, 50);
     // A crash can lose these counts. They are not worth waiting for the disk.
     db.exec("PRAGMA synchronous=OFF; BEGIN IMMEDIATE");
     const auto now = static_cast<int64_t>(std::time(nullptr));
@@ -141,9 +142,15 @@ void Usage::add(string_view operation, size_t served, bool error, Quoted quoted)
         db.exec("CREATE TABLE total(id INTEGER PRIMARY KEY CHECK(id=1),since INTEGER NOT NULL,sessions INTEGER NOT NULL DEFAULT 0," BRANCHLORE_COUNTS ");"
                 "CREATE TABLE operations(name TEXT PRIMARY KEY," BRANCHLORE_COUNTS ");"
                 "CREATE TABLE sessions(id INTEGER PRIMARY KEY AUTOINCREMENT,mcp INTEGER NOT NULL,started INTEGER NOT NULL,last INTEGER NOT NULL," BRANCHLORE_COUNTS ");"
-                "INSERT INTO total(id,since) VALUES(1,strftime('%s','now')); PRAGMA user_version=1");
+                "INSERT INTO total(id,since) VALUES(1,strftime('%s','now'));"
+                // A purge deletes this file. A server that still runs must not find its session's number in the next one.
+                "INSERT INTO sqlite_sequence(name,seq) SELECT 'sessions',CAST((julianday('now')-2440587.5)*86400000 AS INTEGER)*1000+abs(random()%1000);"
+                "PRAGMA user_version=1");
     else if (found != version) return;
-    if (!mcp) {
+    if (mcp) {
+        // The row is gone after a purge, or after many newer sessions.
+        if (!Row(db, "SELECT 1 FROM sessions WHERE id=?1", {session}).next()) session = 0;
+    } else {
         Row last(db, "SELECT id FROM sessions WHERE mcp=0 AND last>?1 ORDER BY id DESC LIMIT 1", {now - pause});
         session = last.next() ? last.number(0) : 0;
     }
