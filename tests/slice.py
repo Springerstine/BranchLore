@@ -379,6 +379,14 @@ class SliceTest(ProjectTest):
             (other / "git/ignore").unlink()
             os.mkfifo(other / "git/ignore")     # Git waits for it, so it is not asked.
             self.cli("status")
+            (other / "git/ignore").unlink()
+            (other / "git/ignore").symlink_to(os.devnull)
+            self.assertEqual(self.compare_with_git({})[1], set())
+            # Files that this one excludes are not returned because it is too large or not text.
+            os.environ["XDG_CONFIG_HOME"] = ""
+            for text in ("a.py\n" + "#\n" * (1 << 19), "a.py\n\0"):
+                (self.base / "rules").write_text(text)
+                self.slice("--path", "a.py", error="invalid_ignore")
 
     def test_random_ignore_files_against_git(self):
         chance = random.Random(7)

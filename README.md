@@ -557,7 +557,11 @@ Of the settings of a user, BranchLore honors only the default ignore file,
 - `core.ignorecase` in global configuration, such as `~/.gitconfig`, or in
   `GIT_CONFIG_*` variables. Files that are ignored only because of it are indexed.
 
-Add such rules to `.gitignore` or `.git/info/exclude` instead.
+Add such rules to `.gitignore` or `.git/info/exclude` instead. The default ignore
+file can be a link, for example into a dotfiles folder. As in Git, its rules come
+last, and it does not apply if it is missing or not permitted to be read. If it is
+over 1 MiB, contains a NUL byte or cannot be read for another reason, commands
+fail with `invalid_ignore`.
 
 Hidden, ignored, vendor, generated, binary, linked and common secret-bearing
 files are filtered conservatively. A UTF-8 BOM is stripped before the check.

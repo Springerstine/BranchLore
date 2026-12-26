@@ -58,17 +58,17 @@ struct TempFile {
     }
 };
 
-string read_verified(int fd, size_t size) {
+string read_verified(int fd, size_t size, const char* error = "invalid_git_index") {
     string data(size, '\0');
     size_t offset = 0;
     int retries = 0;
     while (offset < size) {
         auto n = read(fd, data.data() + offset, size - offset);
         if (n < 0 && errno == EINTR) {
-            if (++retries > 64) throw Error("invalid_git_index");
+            if (++retries > 64) throw Error(error);
             continue;
         }
-        if (n <= 0) throw Error("invalid_git_index");
+        if (n <= 0) throw Error(error);
         offset += static_cast<size_t>(n);
         retries = 0;
     }
@@ -360,17 +360,20 @@ string readable_rules(string_view text) {
     return out;
 }
 
-// The default ignore file of the user. It can be a link. Like Git, goes on without one that cannot be read.
+// The default ignore file of the user. It can be a link. Like Git, goes on without one that is missing or not permitted.
+// Any other failure can be temporary, and going on would then return what the file excludes.
 string user_rules() {
     const char* folder = std::getenv("XDG_CONFIG_HOME");
     const char* home = std::getenv("HOME");
     if (!(folder && *folder) && !home) return "";
     const string path = folder && *folder ? string(folder) + "/git/ignore" : string(home) + "/.config/git/ignore";
     Fd file(open(path.c_str(), O_RDONLY | O_NONBLOCK | O_CLOEXEC));
+    if (file.fd < 0 && (errno == ENOENT || errno == ENOTDIR || errno == EACCES || errno == EPERM || errno == ELOOP)) return "";
     struct stat st{};
-    if (file.fd < 0 || fstat(file.fd, &st) != 0 || !S_ISREG(st.st_mode)) return "";
-    if (st.st_size > (64 << 20)) throw Error("invalid_ignore");
-    auto rules = read_verified(file.fd, static_cast<size_t>(st.st_size));
+    if (file.fd < 0 || fstat(file.fd, &st) != 0) throw Error("invalid_ignore");
+    if (!S_ISREG(st.st_mode)) return "";    // Such as a link to /dev/null. Reading a pipe could wait forever.
+    if (st.st_size > (1 << 20)) throw Error("invalid_ignore");
+    auto rules = read_verified(file.fd, static_cast<size_t>(st.st_size), "invalid_ignore");
     if (rules.find('\0') != string::npos) throw Error("invalid_ignore");
     return rules;
 }
@@ -399,6 +402,8 @@ GitScope::GitScope(const fs::path& root) {
 #endif
     if (ignore_case) add(true);
     enter("", user_rules());
+    for (auto& view : views)
+        for (auto& file : view.files) file.safe = true;     // View::all does not read this one.
     if (excludes) enter("", *excludes);
 }
 

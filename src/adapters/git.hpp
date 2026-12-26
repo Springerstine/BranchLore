@@ -12,7 +12,7 @@ class GitScope {
         string folder;
         Repository excludes;    // Ignores a path only if that rule excludes it.
         Repository includes;    // Ignores a path unless that rule includes it again. Null if none does.
-        bool safe;              // Whether libgit2 can read the file itself.
+        bool safe;              // Whether View::all can be asked although it reads this file.
     };
     // A path is ignored if either way of reading the rules says so.
     struct View {
