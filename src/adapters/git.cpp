@@ -5,11 +5,16 @@
 #include <fcntl.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#ifdef __APPLE__
+#include <iconv.h>
+#endif
+#include <algorithm>
 #include <cerrno>
 #include <memory>
 #include <set>
 #include <sstream>
 #include <string>
+#include <type_traits>
 
 namespace lore {
 namespace {
@@ -30,9 +35,9 @@ struct Fd {
     ~Fd() { if (fd >= 0) close(fd); }
 };
 
-struct TempIndex {
+struct TempFile {
     string dir, path;
-    TempIndex() {
+    TempFile() {
         char shm[] = "/dev/shm/branchlore-index-XXXXXX";
         char tmp[] = "/tmp/branchlore-index-XXXXXX";
         char* made = mkdtemp(shm);
@@ -41,9 +46,9 @@ struct TempIndex {
         dir = made;
         path = dir + "/index";
     }
-    TempIndex(const TempIndex&) = delete;
-    TempIndex& operator=(const TempIndex&) = delete;
-    ~TempIndex() {
+    TempFile(const TempFile&) = delete;
+    TempFile& operator=(const TempFile&) = delete;
+    ~TempFile() {
         if (!path.empty()) unlink(path.c_str());
         if (!dir.empty()) rmdir(dir.c_str());
     }
@@ -131,7 +136,7 @@ string git_identity(const fs::path& root, string& lineage, string& revision) {
             static_cast<unsigned long long>(st.st_size) > (64ull << 20))
             throw Error("invalid_git_index");
         auto bytes = read_verified(index_fd.fd, static_cast<size_t>(st.st_size));
-        TempIndex copy;
+        TempFile copy;
         write_private(copy.path, bytes);
         git_index* raw = nullptr;
         if (git_index_open(&raw, copy.path.c_str()) != 0) throw Error("invalid_git_index");
@@ -154,33 +159,76 @@ string git_identity(const fs::path& root, string& lineage, string& revision) {
     }
     return digest(lineage + ":" + digest(staged));
 }
+
+#ifdef __APPLE__
+// The form in which Git on macOS compares a name: with composed accents, whatever the file system returns.
+string composed(const string& path) {
+    if (std::ranges::all_of(path, [](unsigned char c) { return c < 0x80; })) return path;
+    std::unique_ptr<std::remove_pointer_t<iconv_t>, decltype(&iconv_close)> map(iconv_open("UTF-8", "UTF-8-MAC"), iconv_close);
+    if (map.get() == reinterpret_cast<iconv_t>(-1)) {
+        map.release();
+        throw Error("git_ignore_failed");
+    }
+    string from = path, to(path.size() * 2 + 16, '\0');
+    char *in = from.data(), *out = to.data();
+    size_t left = from.size(), room = to.size();
+    if (iconv(map.get(), &in, &left, &out, &room) == static_cast<size_t>(-1) || left) return path;
+    to.resize(to.size() - room);
+    return to;
+}
+#endif
 }
 
 GitScope::GitScope(const fs::path& root) {
     start_library();
     identity = git_identity(root, lineage, head);
     // Borrow Git's ignore matcher, not its discovery, target config or worktree redirects.
-    git_repository* raw = nullptr;
-    if (git_repository_new(&raw) < 0) throw Error("git_unavailable");
-    repo.reset(raw);
-    git_config* config = nullptr;
-    if (git_config_new(&config) < 0) throw Error("git_unavailable");
-    std::unique_ptr<git_config, decltype(&git_config_free)> empty(config, git_config_free);
-    if (git_repository_set_config(raw, config) < 0 || git_repository_set_workdir(raw, root.c_str(), 0) < 0)
-        throw Error("git_unavailable");
-    if (!identity.empty()) {
-        auto excludes = read_local(root, ".git/info/exclude", 1 << 20);
+    std::optional<string> excludes;
+    if (!identity.empty()) excludes = read_local(root, ".git/info/exclude", 1 << 20);
+    auto add = [&](bool ignore_case) {
+        git_repository* raw = nullptr;
+        if (git_repository_new(&raw) < 0) throw Error("git_unavailable");
+        matchers.emplace_back(raw, git_repository_free);
+        git_config* made = nullptr;
+        if (git_config_new(&made) < 0) throw Error("git_unavailable");
+        std::unique_ptr<git_config, decltype(&git_config_free)> config(made, git_config_free);
+        if (ignore_case) {
+            // libgit2 takes settings only from a file. The snapshot stays when the file is gone.
+            TempFile file;
+            write_private(file.path, "[core]\n\tignorecase = true\n");
+            if (git_config_add_file_ondisk(config.get(), file.path.c_str(), GIT_CONFIG_LEVEL_APP, nullptr, 0) < 0 ||
+                git_config_snapshot(&made, config.get()) < 0) throw Error("git_unavailable");
+            config.reset(made);
+        }
+        if (git_repository_set_config(raw, config.get()) < 0 || git_repository_set_workdir(raw, root.c_str(), 0) < 0)
+            throw Error("git_unavailable");
         if (excludes && (excludes->find('\0') != string::npos ||
                          git_ignore_add_rule(raw, excludes->c_str()) < 0))
             throw Error("invalid_ignore");
+    };
+    add(false);
+#ifdef __APPLE__
+    // Here `git init` turns this on. The exact comparison stays, because a rule such as !Keep can also include more.
+    if (pathconf(root.c_str(), _PC_CASE_SENSITIVE) != 1) add(true);
+#endif
+}
+
+bool GitScope::matches(const string& path) const {
+    for (const auto& repo : matchers) {
+        int result = 0;
+        if (git_ignore_path_is_ignored(&result, repo.get(), path.c_str()) < 0)
+            throw Error("git_ignore_failed");
+        if (result) return true;
     }
+    return false;
 }
 
 bool GitScope::ignored(const string& path) const {
-    int result = 0;
-    if (git_ignore_path_is_ignored(&result, repo.get(), path.c_str()) < 0)
-        throw Error("git_ignore_failed");
-    return result != 0;
+    if (matches(path)) return true;
+#ifdef __APPLE__
+    if (const auto name = composed(path); name != path) return matches(name);
+#endif
+    return false;
 }
 
 ObjectStore::ObjectStore(const fs::path& root) {

@@ -528,7 +528,9 @@ the open descriptor: it must be a regular file with one link and at most
 64 MiB. A symlink, hardlink or oversized index is refused, and the verified
 bytes are parsed from a private copy so the original path is not reopened.
 libgit2
-evaluates ignore rules without opening project config. Linked worktrees are
+evaluates ignore rules without opening project config. On macOS a rule also
+covers names that differ from it only in letter case, unless the volume is
+case-sensitive, or in how accents are encoded, as in Git. Linked worktrees are
 rejected, not followed.
 Hidden, ignored, vendor, generated, binary, linked and common secret-bearing
 files are filtered conservatively. A UTF-8 BOM is stripped before the check.

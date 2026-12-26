@@ -5,7 +5,9 @@
 
 namespace lore {
 class GitScope {
-    std::unique_ptr<git_repository, decltype(&git_repository_free)> repo{nullptr, git_repository_free};
+    // A path is ignored if one of them says so.
+    std::vector<std::unique_ptr<git_repository, decltype(&git_repository_free)>> matchers;
+    bool matches(const string& path) const;
 public:
     string identity, lineage, head;
     explicit GitScope(const fs::path& root);

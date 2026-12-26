@@ -2,7 +2,9 @@
 """slice and read_symbol return exact text, only from indexed files, within the budget."""
 import json
 import os
+import subprocess
 import threading
+import unicodedata
 import unittest
 
 from support import ProjectTest
@@ -222,6 +224,42 @@ class SliceTest(ProjectTest):
             self.assertNotIn(word, errors.copy().pop())
         for name in ("hidden_one", "hidden_two", "hidden_three", "hidden_four", "hidden_five"):
             self.slice("--symbol", name, error="symbol_not_found")
+
+    def test_what_git_ignores_here_is_refused(self):
+        """On macOS, Git ignores upper and lower case in names, and compares accents in their composed form."""
+        composed, apart = (unicodedata.normalize(form, "caf\u00e9") for form in ("NFC", "NFD"))
+        cases = [("*.LOCAL.py", "x.local.py"), ("Notes/", "notes/a.py"), (f"{composed}.py", f"{apart}.py"),
+                 (f"{composed}/", f"{apart}/a.py"), ("a.py", "a.py"), ("b.py", "a.py"), ("*.py\n!Keep.py", "Keep.py")]
+        for where in (".gitignore", ".git/info/exclude"):
+            for number, (rules, name) in enumerate(cases):
+                with self.subTest(where=where, rules=ascii(rules), name=ascii(name)):
+                    self.root = self.base / f"{number}{len(where)}"
+                    self.root.mkdir()
+                    subprocess.run(["git", "init", "-q", self.root], check=True)
+                    self.write(where, rules + "\n")
+                    self.write(name, "def run():\n    return 1\n")
+                    ignored = subprocess.run(["git", "-C", self.root, "check-ignore", "-q", name]).returncode == 0
+                    if ignored:
+                        self.slice("--path", name, error="blocked_path")
+                        self.slice("--symbol", "run", error="symbol_not_found")
+                    else:
+                        self.assertEqual(self.slice("--symbol", "run")["path"], name)
+
+    def test_other_spellings_of_a_path_are_refused(self):
+        """Some file systems open a file by names that it does not have."""
+        self.write(".gitignore", "ignored.py\n")
+        text = "def run():\n    return 'inside'\n"
+        for name in ("ignored.py", "server.pem", ".hidden.py", "vendor/a.py", "caf\u00e9/ok.py"):
+            self.write(name, text)
+        (self.base / "outside.py").write_text(text)
+        (self.root / "link.py").symlink_to(self.base / "outside.py")
+        (self.root / "linked").symlink_to(self.base)
+        self.assertEqual(self.slice("--symbol", "run")["path"], "caf\u00e9/ok.py")
+        for path in ("IGNORED.py", "Server.PEM", ".HIDDEN.py", "VENDOR/a.py", "LINK.py", "Linked/outside.py", "CAF\u00c9/ok.py",
+                     "cafe\u0301/ok.py", "ignored.py/..namedfork/data", "../ROOT/ignored.py", f"{self.root}/ignored.py",
+                     f"{self.base.resolve()}/outside.py"):
+            for more in ([], ["--line", 1]):
+                self.slice("--path", path, *more, error="blocked_path")
 
     def test_a_link_that_is_swapped_in_is_never_followed(self):
         path = self.write("a.py", "def run():\n    return 'inside'\n")
