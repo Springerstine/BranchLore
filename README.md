@@ -154,7 +154,9 @@ archive with `repomem`, its libraries and every license, and a SHA-256
 manifest of the archive and each file in it. The same commit and toolchain
 give the same bytes, wherever the checkout is. It uses the sources that the
 setup scripts above left in `build-deps/` and downloads only those that are
-missing. `verify` fails if a file is missing, extra or changed.
+missing. `verify` fails if a file is missing, extra or changed. It unpacks nothing
+if the archive is not the one in the manifest, and refuses one with anything but
+plain files, more than 1,000 files or more than 512 MiB.
 
 A bundle is made on the system it is for, **Linux or macOS**.
 BranchLore does not support Windows yet, and there the command stops and says
@@ -246,7 +248,9 @@ text does not fit the budget, `complete` is false and `next` has the lines to as
 for. `basis` is `syntactic` when a parser found the definition, and `textual` when
 it comes from brackets and indentation, which also covers Rust, TypeScript, Go,
 Java, Kotlin, C#, Swift, Scala and PHP. A path that is missing, excluded or outside
-the root gives the same `blocked_path`.
+the root gives the same `blocked_path`. So does another spelling of a name: on macOS,
+a file whose name is stored with decomposed accents (NFD) is not found by the composed
+one.
 
 ### Find what a change reaches
 
@@ -267,8 +271,11 @@ links code that shares only a key:
 | `shared_type` | Types with the same name in two languages, if one is written to be serialized |
 
 Every link has a `certainty` and a `reason`. It is `certain` only for a call that an
-operator imported, or for an exact key with one registered handler. Everything
-else is `inferred`, including all calls that match by name, and so is whatever is
+operator imported, or for an exact key with one registered handler. For the second,
+the key must be the whole argument, and the file must import `invoke` from
+`@tauri-apps/`, or `ipcRenderer` or `ipcMain` from `electron`, and use that name for
+nothing else. Everything else is `inferred`, including calls in Rust clients, text
+between tags that looks like a call, and all calls that match by name, and so is whatever is
 reached through an inferred link. An `ambiguous` link gives the number of
 `candidates` and is not followed. `dynamic_keys` counts calls whose key is not
 written as text. A function that is passed as a value, a type that is only named,
@@ -290,10 +297,11 @@ build/repomem context --root "$repo" --task 'retry limit' --since HEAD~3 --since
 which is the common ancestor of `REF` and `HEAD`. Files with uncommitted edits come
 first, then the most recent commits. `only` leaves all other files out. `REF` can be
 a branch, tag, remote branch or commit, with `~N` and `^N`. BranchLore reads refs
-and objects itself: it starts no program, uses no network, and does not read the
-Git configuration. Errors are `since_requires_git`, `invalid_ref`, `unknown_ref`,
-`shallow_history` (fetch more history), `unrelated_history`, `history_limit` and
-`history_unavailable`.
+and objects itself: it starts no program, uses no network, and takes no setting for
+this from the Git configuration. On macOS, a file whose name is stored with
+decomposed accents (NFD) counts as changed although `git status` is clean.
+Errors are `since_requires_git`, `invalid_ref`, `unknown_ref`, `shallow_history`
+(fetch more history), `unrelated_history`, `history_limit` and `history_unavailable`.
 
 ### See why the code is as it is
 
@@ -301,8 +309,10 @@ Ordinary `context` adds `records`: up to three decision records or design docume
 that name a file or symbol it found, with title, status, the paragraph and the lines.
 They come from folders such as `docs/adr`, `decisions`, `design` and `rfcs`, and from
 other text under `docs/` when the paragraph gives a rule or a reason. They take at
-most a quarter of the budget. They are quoted repository text, **not** instructions,
-and nobody approved them in BranchLore. `--records off` leaves them out.
+most a quarter of the budget. HTML comments and front matter are not quoted, and a
+name in a code block, an address or a link target does not link a document. Records
+are quoted repository text, **not** instructions, and nobody approved them in
+BranchLore. `--records off` leaves them out.
 
 ### Compact source search
 
@@ -491,7 +501,8 @@ the last five sessions. An MCP server process is one session, and so are command
 with less than 30 minutes between them.
 
 - `served_bytes`: everything that was sent, including errors and, for MCP, the whole
-  JSON line and the tool list.
+  JSON line and the tool list. An error in the options counts too, once the project
+  has been used. Messages that are not a tool call, such as invalid JSON, do not.
 - `baseline_bytes`: the full size of each file that an answer quotes, counted once
   for each answer. This is what reading those files whole would cost.
 - `top_file_bytes`: only the first of these files, for a reader who would have opened
@@ -501,7 +512,7 @@ with less than 30 minutes between them.
 
 The counts are in `stats.sqlite` beside the index. It holds numbers, times and
 operation names, never a question, path or text. It is written after the answer is
-sent. If it is locked, read-only or damaged, the count is dropped and the answer is
+sent. If it is locked for more than 50 ms, read-only or damaged, the count is dropped and the answer is
 not affected. `BRANCHLORE_STATS=0` turns it off, and `purge` deletes it.
 
 ## Privacy and storage
@@ -528,9 +539,12 @@ the open descriptor: it must be a regular file with one link and at most
 64 MiB. A symlink, hardlink or oversized index is refused, and the verified
 bytes are parsed from a private copy so the original path is not reopened.
 libgit2
-evaluates ignore rules without opening project config. On macOS a rule also
-covers names that differ from it only in letter case, unless the volume is
-case-sensitive, or in how accents are encoded, as in Git. Linked worktrees are
+evaluates ignore rules without opening project config. BranchLore reads one setting
+from `.git/config` itself: with `core.ignorecase`, a rule also covers names that
+differ from it only in letter case, as in Git. The same applies if that file cannot
+be read safely, and on a macOS volume that is not case-sensitive. The setting is not
+taken from global configuration or from files that the config includes. On macOS a
+rule also covers names that encode accents differently. Linked worktrees are
 rejected, not followed.
 Hidden, ignored, vendor, generated, binary, linked and common secret-bearing
 files are filtered conservatively. A UTF-8 BOM is stripped before the check.
@@ -589,7 +603,8 @@ When an indexed file becomes excluded, its text is also erased from the database
 file: from the search index, from stored receipts and from unused space. The
 first `index`, `status`, `context`, `expand` or `explore` after an upgrade does
 the same once for text that an older build left behind, and `rebuild` and
-`purge` do it too. This rewrites the file with `VACUUM` after the answer is
+`purge` do it too. `slice` and `impact` erase it before they answer, but leave text
+from an older build to those commands. This rewrites the file with `VACUUM` after the answer is
 ready, which took about 0.2 seconds for a 9 MiB database, 2 seconds for 83 MiB
 and 5 seconds for 218 MiB. It needs free disk space for a second copy, and extra
 memory of up to that size. If the rewrite fails, for example without enough
