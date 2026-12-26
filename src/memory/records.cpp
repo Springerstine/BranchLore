@@ -193,7 +193,7 @@ Page page(string_view path, string_view text) {
         const bool quote = string_view(shown).substr(i, at - i).find('>') != string_view::npos;
         if (fence && quoted && !quote) fence = 0;       // A block in a quote ends with the quote.
         const auto marks = at < end && (shown[at] == '`' || shown[at] == '~') ? run(at, end) : 0;
-        const bool mark = marks >= 3 && (fence ? shown[at] == fence && marks >= length : shown[at] == '~' || shown.find('`', at + marks) >= end);
+        const bool mark = marks >= 3 && (fence ? shown[at] == fence && marks >= length && quote == quoted : shown[at] == '~' || shown.find('`', at + marks) >= end);
         if (mark || fence) aside.push_back({i, end});
         if (mark) {
             fence = fence ? 0 : shown[at];

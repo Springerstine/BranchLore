@@ -107,6 +107,7 @@ class Records(ProjectTest):
                   "\ufeff---\nid: append_entry must\n---\n", "It must [hold][x].\n\n[x]: ./append_entry.md", "It must: www.example.test/append_entry",
                   "> ```\n> must append_entry\n> ```", "\\` <!-- must append_entry ` -->", "`` <!-- must append_entry ` -->",
                   "> ```\n> code\n\n<!-- must append_entry",
+                  "```\n> ```\nmust append_entry\n```", "> ```\n> code\n> ```\n\n~~~\n> ~~~\nmust append_entry\n~~~",
                   "<div>\n```\n<!--\n```\nmust append_entry\n-->\n</div>")
         for text in hidden:
             with self.subTest(text):
