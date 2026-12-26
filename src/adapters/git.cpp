@@ -12,6 +12,7 @@
 #include <cerrno>
 #include <map>
 #include <memory>
+#include <ranges>
 #include <set>
 #include <sstream>
 #include <string>
@@ -255,6 +256,105 @@ string composed(const string& path) {
     return to;
 }
 #endif
+
+Settings settings(bool ignore_case) {
+    git_config* made = nullptr;
+    if (git_config_new(&made) < 0) throw Error("git_unavailable");
+    Settings config(made, git_config_free);
+    if (ignore_case) {
+        // libgit2 takes settings only from a file. The snapshot stays when the file is gone.
+        TempFile file;
+        write_private(file.path, "[core]\n\tignorecase = true\n");
+        if (git_config_add_file_ondisk(config.get(), file.path.c_str(), GIT_CONFIG_LEVEL_APP, nullptr, 0) < 0 ||
+            git_config_snapshot(&made, config.get()) < 0) throw Error("git_unavailable");
+        config.reset(made);
+    }
+    return config;
+}
+
+Repository matcher(const Settings& config) {
+    git_repository* raw = nullptr;
+    if (git_repository_new(&raw) < 0) throw Error("git_unavailable");
+    Repository repo(raw, git_repository_free);
+    if (git_repository_set_config(raw, config.get()) < 0) throw Error("git_unavailable");
+    return repo;
+}
+
+bool matches(const Repository& repo, const string& path) {
+    int result = 0;
+    if (git_ignore_path_is_ignored(&result, repo.get(), path.c_str()) < 0) throw Error("git_ignore_failed");
+    return result != 0;
+}
+
+// Whether libgit2 can read these rules itself. It never finishes with a line that starts with a vertical tab or a form
+// feed, and it crashes on a line that has nothing to include again, such as !// or a backslash after the mark.
+bool safe_rules(string_view rules) {
+    if (rules.starts_with("\xef\xbb\xbf")) rules.remove_prefix(3);
+    if (rules.find_first_of("\v\f") != string_view::npos) return false;
+    for (size_t i = 0; i < rules.size(); i = std::min(rules.find('\n', i), rules.size()) + 1)
+        if (rules[i] == '!' && rules.find_first_not_of("!/\\ \t\r", i) == rules.find('\n', i)) return false;
+    return true;
+}
+
+// Git compares the text in front of the first special character by itself. So for Git, two stars there can stand for
+// folders although no slash is in front of them: a**/b also matches a/x/b and ab. For libgit2, that takes two rules.
+std::vector<string> split_rule(string_view line) {
+    string head = line.starts_with('!') ? "!/" : "/";
+    auto rule = line.substr(head.size() - 1);
+    if (rule.starts_with('/')) rule.remove_prefix(1);
+    const string_view end = rule.ends_with('/') ? "/" : "";
+    rule.remove_suffix(end.size());
+    const auto star = rule.find_first_of("*?[\\");
+    if (star == 0 || star == string_view::npos || rule[star - 1] == '/' || !rule.substr(star).starts_with("**") ||
+        (rule.find('/') == string_view::npos && line.substr(head.size() - 1).front() != '/')) return {string(line)};
+    auto rest = rule.substr(std::min(rule.find_first_not_of('*', star), rule.size()));
+    if (!rest.empty() && rest[0] != '/') return {string(line)};
+    // More stars for any folders add nothing.
+    while (rest.starts_with("/**")) {
+        const auto after = std::min(rest.find_first_not_of('*', 1), rest.size());
+        if (after < rest.size() && rest[after] != '/') break;
+        rest.remove_prefix(after);
+    }
+    head += rule.substr(0, star);
+    return {(head + (rest.empty() ? "*" : "")).append(rest.empty() ? rest : rest.substr(1)).append(end),
+            (head + "*/**").append(rest).append(end)};
+}
+
+// Ignore rules written so that libgit2 reads each line as Git does, which rejects more. For Git, a line that starts with
+// two slashes, or that ends in a backslash without or before a slash, matches nothing. libgit2 joins the second one with
+// the next line. It also drops tabs and carriage returns at the end, and ends a line at some other spaces.
+string readable_rules(string_view text) {
+    if (text.starts_with("\xef\xbb\xbf")) text.remove_prefix(3);
+    string out;
+    while (!text.empty()) {
+        const auto end = std::min(text.find('\n'), text.size());
+        auto line = text.substr(0, end);
+        text.remove_prefix(std::min(end + 1, text.size()));
+        if (line.ends_with('\r')) line.remove_suffix(1);
+        size_t used = 0;    // Without the spaces at the end.
+        bool escaped = false, slash = false;    // Whether the last character is a slash after a backslash.
+        for (size_t i = 0; i < line.size(); ++i) {
+            if (line[i] != ' ' || escaped) {
+                used = i + 1;
+                slash = line[i] == '/' && escaped;
+            }
+            escaped = line[i] == '\\' && !escaped;
+        }
+        line = line.substr(0, used);
+        if (line.empty() || line[0] == '#' || escaped || slash || line.starts_with("//") || line.starts_with("!//")) continue;
+        for (const auto& rule : split_rule(line)) {
+            escaped = false;
+            for (char c : rule) {
+                if ((c == '\t' || c == '\v' || c == '\f' || c == '\r') && !escaped) out += '\\';
+                out += c;
+                escaped = c == '\\' && !escaped;
+            }
+            if (out.ends_with('\r')) out += '\r';   // libgit2 drops the last one.
+            out += '\n';
+        }
+    }
+    return out;
+}
 }
 
 GitScope::GitScope(const fs::path& root) {
@@ -263,26 +363,14 @@ GitScope::GitScope(const fs::path& root) {
     // Borrow Git's ignore matcher, not its discovery, target config or worktree redirects.
     std::optional<string> excludes;
     if (!identity.empty()) excludes = read_local(root, ".git/info/exclude", 1 << 20);
+    if (excludes && excludes->find('\0') != string::npos) throw Error("invalid_ignore");
     auto add = [&](bool ignore_case) {
-        git_repository* raw = nullptr;
-        if (git_repository_new(&raw) < 0) throw Error("git_unavailable");
-        matchers.emplace_back(raw, git_repository_free);
-        git_config* made = nullptr;
-        if (git_config_new(&made) < 0) throw Error("git_unavailable");
-        std::unique_ptr<git_config, decltype(&git_config_free)> config(made, git_config_free);
-        if (ignore_case) {
-            // libgit2 takes settings only from a file. The snapshot stays when the file is gone.
-            TempFile file;
-            write_private(file.path, "[core]\n\tignorecase = true\n");
-            if (git_config_add_file_ondisk(config.get(), file.path.c_str(), GIT_CONFIG_LEVEL_APP, nullptr, 0) < 0 ||
-                git_config_snapshot(&made, config.get()) < 0) throw Error("git_unavailable");
-            config.reset(made);
-        }
-        if (git_repository_set_config(raw, config.get()) < 0 || git_repository_set_workdir(raw, root.c_str(), 0) < 0)
-            throw Error("git_unavailable");
-        if (excludes && (excludes->find('\0') != string::npos ||
-                         git_ignore_add_rule(raw, excludes->c_str()) < 0))
-            throw Error("invalid_ignore");
+        auto config = settings(ignore_case);
+        auto all = matcher(config);
+        if (git_repository_set_workdir(all.get(), root.c_str(), 0) < 0) throw Error("git_unavailable");
+        if (excludes && safe_rules(*excludes) && git_ignore_add_rule(all.get(), excludes->c_str()) < 0) throw Error("invalid_ignore");
+        auto user = matcher(config);
+        views.push_back({std::move(config), std::move(all), std::move(user), {}});
     };
     // The exact comparison always stays, because a rule such as !Keep can also include more when case is ignored.
     add(false);
@@ -292,22 +380,43 @@ GitScope::GitScope(const fs::path& root) {
     ignore_case = ignore_case || pathconf(root.c_str(), _PC_CASE_SENSITIVE) != 1;
 #endif
     if (ignore_case) add(true);
+    if (excludes) enter("", *excludes);
 }
 
-bool GitScope::matches(const string& path) const {
-    for (const auto& repo : matchers) {
-        int result = 0;
-        if (git_ignore_path_is_ignored(&result, repo.get(), path.c_str()) < 0)
-            throw Error("git_ignore_failed");
-        if (result) return true;
+void GitScope::enter(const string& folder, const string& rules) {
+    const auto text = readable_rules(rules);
+    const bool safe = safe_rules(rules);
+    for (auto& view : views) {
+        while (!view.files.empty() && !folder.starts_with(view.files.back().folder)) view.files.pop_back();
+        if (text.empty() && safe) continue;
+        File file{folder, matcher(view.config), {nullptr, git_repository_free}, safe};
+        if (text.find('!') != string::npos) file.includes = matcher(view.config);
+        if (git_ignore_add_rule(file.excludes.get(), ("!*\n" + text).c_str()) < 0 ||
+            (file.includes && git_ignore_add_rule(file.includes.get(), ("*\n" + text).c_str()) < 0)) throw Error("invalid_ignore");
+        view.files.push_back(std::move(file));
     }
-    return false;
 }
 
-bool GitScope::ignored(const string& path) const {
-    if (matches(path)) return true;
+bool GitScope::ignored(const string& path, bool directory) const {
+    auto by_name = [&](auto form) {
+        return std::ranges::any_of(views, [&](const View& view) {
+            auto above = view.files | std::views::filter([&](const File& file) { return path.starts_with(file.folder); });
+            const bool safe = std::ranges::all_of(above, &File::safe);
+            if (safe && matches(view.all, form(path))) return true;
+            for (const auto& file : above | std::views::reverse) {
+                const auto name = form(path.substr(file.folder.size())) + (directory ? "/" : "");
+                if (matches(file.excludes, name)) return true;
+                if (file.includes && !matches(file.includes, name)) return false;
+            }
+            // If the folder above matches too, another file includes that folder again, and view.all knows what it means.
+            const auto slash = path.rfind('/');
+            return matches(view.user, form(path) + (directory ? "/" : "")) &&
+                   (!safe || slash == string::npos || !matches(view.user, form(path.substr(0, slash)) + "/"));
+        });
+    };
+    if (by_name([](const string& name) { return name; })) return true;
 #ifdef __APPLE__
-    if (const auto name = composed(path); name != path) return matches(name);
+    if (composed(path) != path) return by_name(composed);
 #endif
     return false;
 }

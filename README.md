@@ -544,9 +544,21 @@ evaluates ignore rules without opening project config. BranchLore reads one sett
 from `.git/config` itself: with `core.ignorecase`, a rule also covers names that
 differ from it only in letter case, as in Git. The same applies if that file cannot
 be read safely or includes another one, and on a macOS volume that is not
-case-sensitive. The setting is not taken from global configuration. On macOS a
-rule also covers names that encode accents differently. Linked worktrees are
+case-sensitive. On macOS a
+rule also covers names that encode accents differently. The rules of `.gitignore`
+come before those of `.git/info/exclude`, as in Git. Linked worktrees are
 rejected, not followed.
+
+Of the settings of a user, BranchLore honors only the default ignore file,
+`~/.config/git/ignore` or `$XDG_CONFIG_HOME/git/ignore`. It does **not** honor:
+
+- a file that `core.excludesFile` names, in `.git/config` or in global configuration.
+  Files that only this file ignores are indexed, and the default file still applies.
+- `core.ignorecase` in global configuration, such as `~/.gitconfig`, or in
+  `GIT_CONFIG_*` variables. Files that are ignored only because of it are indexed.
+
+Add such rules to `.gitignore` or `.git/info/exclude` instead.
+
 Hidden, ignored, vendor, generated, binary, linked and common secret-bearing
 files are filtered conservatively. A UTF-8 BOM is stripped before the check.
 A file is excluded when it contains a PEM begin marker followed later by a

@@ -2,6 +2,8 @@
 """slice and read_symbol return exact text, only from indexed files, within the budget."""
 import json
 import os
+import random
+import shutil
 import subprocess
 import sys
 import threading
@@ -301,6 +303,68 @@ class SliceTest(ProjectTest):
         config.write_text("[extensions]\n\tworktreeConfig = true\n")
         (self.root / ".git/config.worktree").write_text("[core]\n\tignorecase = true\n")
         self.slice("--path", "x.local.py", error="blocked_path")
+
+    # No two differ only in case, so that every file system can hold them.
+    TREE = [f"{folder}{name}" for folder in ("", "src/", "src/deep/", "Lib/", "Lib/src/", "a b/")
+            for name in ("a.py", "B.py", "note.md", "x.local.py", "q!.py", "[z].py")]
+
+    def compare_with_git(self, rules, config=""):
+        """Whatever Git ignores must be left out. More may be: .gitignore cannot include again what info/exclude excludes."""
+        shutil.rmtree(self.root)
+        self.root.mkdir()
+        subprocess.run(["git", "init", "-q", self.root], check=True)
+        with open(self.root / ".git/config", "a", encoding="utf-8") as file:
+            file.write(config)
+        for name in self.TREE:
+            self.write(name, "x = 1\n")
+        for name, text in rules.items():
+            (self.root / name).write_bytes(text.encode())
+        git = subprocess.run(["git", "-C", self.root, "check-ignore", "-z", "--stdin"], input="\0".join(self.TREE).encode(), capture_output=True)
+        self.assertIn(git.returncode, (0, 1), git.stderr)
+        ignored = set(git.stdout.decode().split("\0")) - {""}
+        out = {entry["path"] for entry in self.cli("status", "--excluded")["excluded_entries"]}
+        left_out = {name for name in self.TREE if any(name == path or name.startswith(path + "/") for path in out)}
+        self.assertEqual(ignored - left_out, set(), (rules, config))
+        return ignored, left_out
+
+    def test_ignore_files_have_the_order_of_git(self):
+        exclude = ".git/info/exclude"
+        cases = [({".gitignore": "a.py\n", exclude: "!*.py\n"}, "a.py"), ({".gitignore": "a.py\n", exclude: "!a.py\n"}, "a.py"),
+                 ({"src/.gitignore": "a.py\n", exclude: "!*.py\n"}, "src/a.py"), ({"src/.gitignore": "deep/\n", exclude: "!*\n"}, "src/deep/a.py"),
+                 ({"src/.gitignore": "/a.py\n", ".gitignore": "!*.py\n", exclude: "*.py\n!src/**\n"}, "src/a.py"),
+                 # Lines that libgit2 reads in another way than Git, or that make it crash or never finish.
+                 ({".gitignore": "bin\\\na.py\n"}, "a.py"), ({".gitignore": "a.py\n!a.py\t\n"}, "a.py"), ({".gitignore": "a.py\n!a.py\r\r\n"}, "a.py"),
+                 ({".gitignore": "a.py\n!a.py\\/\n"}, "a.py"), ({exclude: "\ufeffa.py\n"}, "a.py"), ({".gitignore": "\fa\na.py\n"}, "a.py"),
+                 ({exclude: "!\v\na.py\n"}, "a.py"), ({".gitignore": "*.py\n!//\n"}, "a.py"), ({"src/.gitignore": "*.py\n!\\\r\n"}, "src/a.py"),
+                 ({exclude: "*.py\n!\\/ \n"}, "a.py"), ({".gitignore": "s**/**/*.py\n"}, "src/deep/a.py")]
+        for rules, name in cases:
+            for config in ("", "[core]\n\tignorecase = true\n"):
+                with self.subTest(rules, config=config):
+                    self.assertIn(name, self.compare_with_git(rules, config)[0])
+                    self.slice("--path", name, error="blocked_path")
+        # A rule that includes a file again still works, in the same file and in one below.
+        for rules in ({".gitignore": "*.py\n!a.py\n"}, {".gitignore": "*.py\n", "src/.gitignore": "!a.*\n"}, {".gitignore": "*\n!*/\n!a.py\n"}):
+            with self.subTest(rules):
+                ignored, left_out = self.compare_with_git(rules)
+                self.assertEqual("src/a.py" in left_out, "src/a.py" in ignored)
+
+    def test_random_ignore_files_against_git(self):
+        chance = random.Random(7)
+        words = ["src", "Lib", "deep", "a b", "a.py", "B.py", "note.md", "*", "**", "*.py", "*.md", "?.py", "[ab].py", "[!a]*", "[[:upper:]]*",
+                 "*o*", "x*", "*.l*.py", "q\\!.py", "\\[z\\].py", "\\", "", "\t", "\f", "[", "]"]
+
+        def rule():
+            text = "/".join(chance.choice(words[:20] if chance.random() < .9 else words) for _ in range(chance.choice((1, 1, 1, 2, 3))))
+            text = text.swapcase() if chance.random() < .2 else text
+            return (chance.choice(("", "", "!")) + chance.choice(("", "", "", "/", "**/")) + text +
+                    chance.choice(("", "", "", "", "/", "/**", " ", "\\", "\t")) + chance.choice(("\n", "\n", "\n", "\r\n")))
+
+        found = 0
+        for number in range(120):
+            rules = {name: "".join(rule() for _ in range(chance.randint(1, 5)))
+                     for name in (".gitignore", "src/.gitignore", "src/deep/.gitignore", "Lib/.gitignore", ".git/info/exclude") if chance.random() < .6}
+            found += len(self.compare_with_git(rules, chance.choice(("", "[core]\n\tignorecase = true\n", "[include]\n\tpath = case\n")))[0])
+        self.assertGreater(found, 500)
 
     def test_other_spellings_of_a_path_are_refused(self):
         """Some file systems open a file by names that it does not have."""
