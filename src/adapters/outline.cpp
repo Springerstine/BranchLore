@@ -33,7 +33,9 @@ class Mask {
     Outline& out;
     string& code;
     const size_t size;
-    std::vector<int> holes;     // Open brackets in each `${` of the template texts around this place.
+    // Each `${` of the template texts around this place, with its open brackets and the number of the text before it.
+    struct Hole { int open = 0, before = -1; };
+    std::vector<Hole> holes;
 
     bool at(size_t i, string_view s) const { return text.compare(i, s.size(), s) == 0; }
     size_t past(size_t i, string_view s) const {
@@ -44,21 +46,27 @@ class Mask {
     void hide(size_t begin, size_t end) {
         for (; begin < end; ++begin) if (text[begin] != '\n') code[begin] = ' ';
     }
-    void literal(size_t begin, size_t end) {
+    // Returns the number of the text, or -1 if there are too many.
+    int literal(size_t begin, size_t end) {
         hide(begin, end);
-        if (out.literals.size() < most_items) out.literals.push_back({begin, end});
-        else out.complete = false;
+        if (out.literals.size() == most_items) {
+            out.complete = false;
+            return -1;
+        }
+        out.literals.push_back({begin, end});
+        return static_cast<int>(out.literals.size()) - 1;
     }
 
-    // Reads template text up to its end or to the next variable part.
-    size_t template_text(size_t i) {
+    // Reads template text up to its end or to the next variable part. `before` is the text before the last one.
+    size_t template_text(size_t i, int before = -1) {
         const size_t begin = i;
         while (i < size && text[i] != '`' && !at(i, "${")) i += text[i] == '\\' ? 2 : 1;
         i = std::min(i, size);
-        literal(begin, i);
+        const int part = literal(begin, i);
+        if (before >= 0) out.literals[static_cast<size_t>(before)].next = part;
         if (i < size && text[i] == '$') {
             hide(i, i + 2);
-            holes.push_back(0);
+            holes.push_back({0, part});
             return i + 2;
         }
         return i + 1;
@@ -188,12 +196,13 @@ public:
                 continue;
             }
             if (!holes.empty() && (c == '{' || c == '}')) {
-                if (c == '{') ++holes.back();
-                else if (holes.back()) --holes.back();
+                if (c == '{') ++holes.back().open;
+                else if (holes.back().open) --holes.back().open;
                 else {
+                    const int text_before = holes.back().before;
                     holes.pop_back();
                     hide(i, i + 1);
-                    i = template_text(i + 1);
+                    i = template_text(i + 1, text_before);
                     before = '`';
                     word = none;
                     continue;

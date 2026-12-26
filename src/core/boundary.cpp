@@ -8,7 +8,6 @@ namespace {
 constexpr size_t most_sites = 32768, most_routes = 2048, most_key = 256, most_arguments = 4096, most_parts = 24;
 constexpr size_t most_compared = 500000;     // Pairs of routes.
 constexpr size_t most_links = 2048;          // Links in one answer.
-constexpr size_t most_unclosed = 64;         // Lists of handlers without an end in one file.
 constexpr auto none = string_view::npos;
 
 constexpr string_view tauri = "tauri_command", electron = "electron_ipc", message = "electron_message", event = "event", route = "http_route";
@@ -33,7 +32,7 @@ string_view receiver(string_view code, size_t at) {
     return code.substr(start, end - start);
 }
 
-// Where the bracket at `open` closes, or none within the limit.
+// Where the bracket at `open` closes, or none within the limit. Shape does this for many places in one file.
 size_t closing(string_view code, size_t open, size_t limit = most_arguments) {
     int depth = 0;
     for (size_t i = open; i < code.size() && i - open < limit; ++i) {
@@ -70,30 +69,274 @@ struct Written { string text; size_t end = 0; bool fixed = true; };
 
 // The text that starts at `at`, with `*` for each part that is filled in later. No value if it is not a text.
 std::optional<Written> literal(const CodeFile& file, size_t at, bool formatted = false) {
-    const auto& text = *file.text;
+    const string_view text = *file.text;
+    const auto& all = file.outline.literals;
     at = skip(file.outline.code, at);
     for (int letters = 0; letters < 2 && at < text.size() && ((text[at] | 32) == 'f' || (text[at] | 32) == 'r' || (text[at] | 32) == 'b'); ++at, ++letters)
         formatted |= (text[at] | 32) == 'f' && file.language == "python";
     if (at >= text.size() || (text[at] != '"' && text[at] != '\'' && text[at] != '`')) return {};
-    const char quote = text[at];
+    auto piece = std::ranges::lower_bound(all, at + 1, {}, &Literal::begin);
+    if (piece == all.end() || piece->begin != at + 1) return {};
     Written out;
-    for (size_t i = at + 1; i < text.size() && out.text.size() <= most_key; ++i) {
-        const char c = text[i];
-        if (c == quote) {
-            out.end = i + 1;
-            return out;
-        }
-        if (c == '\n' || c == '\\') return {};
-        const bool hole = quote == '`' && c == '$' && i + 1 < text.size() && text[i + 1] == '{';
-        if (hole || (formatted && c == '{')) {
-            const auto close = closing(text, hole ? i + 1 : i, 512);
-            if (close == none) return {};
+    for (;;) {
+        const auto part = text.substr(piece->begin, piece->end - piece->begin);
+        if (part.size() > 4 * most_key || part.find_first_of("\n\\") != none) return {};
+        for (size_t i = 0; i < part.size(); ++i) {
+            if (!formatted || part[i] != '{') { out.text += part[i]; continue; }
+            i = closing(part, i);
+            if (i == none) return {};
             out.text += '*';
             out.fixed = false;
-            i = close;
-        } else out.text += c;
+        }
+        if (out.text.size() > most_key) return {};
+        if (piece->next < 0) break;
+        out.text += '*';
+        out.fixed = false;
+        piece = all.begin() + piece->next;
     }
-    return {};
+    if (piece->end >= text.size() || text[piece->end] != text[at]) return {};
+    out.end = piece->end + 1;
+    return out;
+}
+
+// Whether the argument that ends there has nothing after it, as `+ name` or `[0]`.
+bool whole(string_view code, size_t end) {
+    end = skip(code, end);
+    return end < code.size() && (code[end] == ',' || code[end] == ')');
+}
+
+// What is read of a file once, so that places inside each other do not cause it to be read again for each.
+class Shape {
+    std::vector<uint32_t> ends;     // For each opening bracket, where it closes, or 0.
+    std::vector<bool> text;         // Whether the place can be text between the tags of a component.
+public:
+    explicit Shape(const CodeFile& file) : ends(file.outline.code.size()) {
+        const string_view code = file.outline.code;
+        const bool js = file.language == "javascript";
+        // Files that have code only inside of a tag.
+        const bool page = file.path.ends_with(".vue") || file.path.ends_with(".svelte");
+        if (js) text.resize(code.size());
+        std::vector<uint32_t> open;
+        // Text between tags cannot hold a brace, and its other brackets need not match. So only braces count: a tag
+        // that starts before a place, and not inside of braces that end before it, can be around the place.
+        std::vector<bool> tags{false};
+        for (size_t i = 0; i < code.size(); ++i) {
+            const char c = code[i];
+            if (js && c == '<' && tag(code, i)) {
+                if (page && code.substr(i + 1, 6) == "script") tags = {false};
+                else tags.back() = true;
+            }
+            if (js) text[i] = tags.back();
+            if (c == '(' || c == '[' || c == '{') open.push_back(static_cast<uint32_t>(i));
+            if ((c == ')' || c == ']' || c == '}') && !open.empty()) {
+                ends[open.back()] = static_cast<uint32_t>(i);
+                open.pop_back();
+            }
+            if (c == '{') tags.push_back(false);
+            if (c == '}' && tags.size() > 1) {
+                // An apostrophe in the text can hide the brace that belongs to this one.
+                const bool inner = tags.back();
+                tags.pop_back();
+                if (inner) tags.back() = true;
+            }
+        }
+    }
+    static bool tag(string_view code, size_t at) {
+        const char next = at + 1 < code.size() ? code[at + 1] : ' ';
+        // A name before it makes it the start of type arguments, or a comparison.
+        return (next == '>' || next == '/' || name_character(next)) &&
+               (!at || !name_character(code[at - 1]) || code.substr(0, at).ends_with("return"));
+    }
+    size_t end(size_t open, size_t limit = none) const { return ends[open] && ends[open] - open < limit ? ends[open] : none; }
+    bool markup(size_t at) const { return at < text.size() && text[at]; }
+
+    // Where the second argument starts, or none. Jumps over brackets in the first one.
+    size_t second(string_view code, size_t open) const {
+        const auto close = end(open);
+        if (close == none) return none;
+        for (size_t i = open + 1; i < close; ++i) {
+            if (ends[i]) i = ends[i];
+            else if (code[i] == ',') return (i = skip(code, i + 1)) < close ? i : none;
+        }
+        return none;
+    }
+
+    // Where the value of a key starts in an object, or none.
+    size_t value(string_view code, size_t open, string_view key) const {
+        const auto close = end(open);
+        if (close == none) return none;
+        for (size_t i = open + 1; i < close; ++i) {
+            if (ends[i]) { i = ends[i]; continue; }
+            if (!name_character(code[i])) continue;
+            const auto begin = i;
+            while (name_character(code[i])) ++i;
+            const auto colon = skip(code, i);
+            if (code.substr(begin, i - begin) == key && code[colon] == ':') return colon + 1;
+            --i;
+        }
+        return none;
+    }
+};
+
+// Whether a name stands alone, and not after a dot as in `other.name`.
+bool alone(string_view code, size_t at) {
+    while (at && space(code[at - 1])) --at;
+    return !at || code[at - 1] != '.';
+}
+
+// The names that a JavaScript file imports from Tauri and Electron under their own name.
+class Imports {
+    struct Import {
+        size_t at;          // Of the name in the import.
+        string module;
+        bool all;           // Stands for the whole module, as in `import * as core from`.
+        bool sure = true;   // Whether the name cannot mean anything else in this file.
+    };
+    std::map<string_view, Import> names;
+    const CodeFile& file;
+    const string_view code;
+
+    size_t word_end(size_t at) const {
+        while (at < code.size() && name_character(code[at])) ++at;
+        return at;
+    }
+    string_view word(size_t at) const { return code.substr(at, word_end(at) - at); }
+
+    using Found = std::vector<std::pair<size_t, bool>>;
+    // Reads `{ one, two as three }`. Only names that stay the same are used.
+    size_t listed(const Shape& shape, size_t open, Found& found) const {
+        const auto close = shape.end(open);
+        if (close == none) return none;
+        for (size_t i = skip(code, open + 1); i < close;) {
+            const auto end = word_end(i), after = skip(code, end);
+            if (end > i && (code[after] == ',' || after == close)) found.push_back({i, false});
+            while (i < close && code[i] != ',') ++i;
+            i = skip(code, i + 1);
+        }
+        return skip(code, close + 1);
+    }
+
+    void add(const Found& found, size_t module) {
+        const auto name = module == none ? std::nullopt : literal(file, module);
+        if (!name || !name->fixed || !(name->text.starts_with("@tauri-apps/") || name->text == "electron" || name->text.starts_with("electron/"))) return;
+        for (auto [at, all] : found)
+            if (auto [entry, added] = names.try_emplace(word(at), Import{at, name->text, all}); !added) entry->second.sure = false;
+    }
+
+    // `import { a }, * as b from "module"` from the word after `import`.
+    void imported(const Shape& shape, size_t at) {
+        Found found;
+        while (at < code.size()) {
+            if (code[at] == '{') at = listed(shape, at, found);
+            else if (code[at] == '*') {
+                at = skip(code, at + 1);
+                if (word(at) != "as") return;
+                at = skip(code, at + 2);
+                found.push_back({at, true});
+                at = skip(code, word_end(at));
+            } else if (const auto end = word_end(at); end > at) at = skip(code, end);
+            else return;
+            if (at == none || at >= code.size()) return;
+            if (code[at] != ',') break;
+            at = skip(code, at + 1);
+        }
+        if (at < code.size() && word(at) == "from") add(found, at + 4);
+    }
+
+    // `const { a } = require("module")` or `= await import("module")` from the word after `const`.
+    void required(const Shape& shape, size_t at) {
+        Found found;
+        if (at >= code.size()) return;
+        if (code[at] == '{') at = listed(shape, at, found);
+        else {
+            found.push_back({at, true});
+            at = skip(code, word_end(at));
+        }
+        if (at == none || at >= code.size() || code[at] != '=') return;
+        at = skip(code, at + 1);
+        if (word(at) == "await") at = skip(code, at + 5);
+        const auto call = word(at);
+        at = skip(code, at + call.size());
+        if ((call != "require" && call != "import") || at >= code.size() || code[at] != '(') return;
+        const auto close = shape.end(at);
+        const auto name = literal(file, at + 1);
+        if (!name || close == none || skip(code, name->end) != close) return;
+        // Not a part of the module, as in `require("module").other`.
+        const auto after = skip(code, close + 1);
+        if (after == code.size() || (code[after] != '.' && code[after] != '[' && code[after] != '(' && code[after] != '?')) add(found, at + 1);
+    }
+
+    // Whether the name between `at` and `end` is only used here, and not given another meaning, such as a parameter.
+    bool used(size_t at, size_t end) const {
+        auto before = at;
+        while (before && space(code[before - 1])) --before;
+        const auto prior = code.substr(0, before);
+        if (prior.ends_with('.')) return !prior.ends_with("..");
+        const auto next = skip(code, end);
+        if (next >= code.size()) return false;
+        if (code[next] == '.' || code.substr(next, 2) == "?.") return true;
+        return (code[next] == '(' || code[next] == '<') && !prior.ends_with("function") && !prior.ends_with('*');
+    }
+
+public:
+    Imports(const CodeFile& file, const Shape& shape) : file(file), code(file.outline.code) {
+        for (size_t i = 0; i < code.size();) {
+            if (!name_character(code[i])) {
+                const auto close = shape.end(i);
+                i = close == none ? i + 1 : close + 1;
+                continue;
+            }
+            const auto begin = i;
+            i = word_end(i);
+            const auto name = code.substr(begin, i - begin);
+            const bool declares = name == "const" || name == "let" || name == "var";
+            if ((name != "import" && !declares) || shape.markup(begin)) continue;
+            auto start = begin;
+            while (start && (code[start - 1] == ' ' || code[start - 1] == '\t')) --start;
+            if (start && code[start - 1] != '\n' && code[start - 1] != ';' && code[start - 1] != '}') continue;
+            if (declares) required(shape, skip(code, i));
+            else imported(shape, skip(code, i));
+        }
+        if (names.empty()) return;
+        for (size_t i = 0; i < code.size(); ++i) {
+            if (!name_character(code[i])) continue;
+            const auto end = word_end(i);
+            if (auto known = names.find(code.substr(i, end - i)); known != names.end() && known->second.at != i && !used(i, end)) known->second.sure = false;
+            i = end;
+        }
+    }
+    // Whether the name at `at` is certain to come from this module, or to be all of it.
+    bool from(string_view name, size_t at, string_view module, bool all = false) const {
+        const auto known = names.find(name);
+        return known != names.end() && known->second.sure && known->second.all == all && known->second.module.starts_with(module) && alone(code, at);
+    }
+};
+
+// Whether `use tauri::...;` brings in the attribute `command`.
+bool imports_command(string_view code) {
+    constexpr string_view start = "use tauri::";
+    for (size_t at = code.find(start); at != none; at = code.find(start, at + start.size())) {
+        auto names = code.substr(at + start.size() - 1, 1024);
+        names = names.substr(0, names.find(';'));
+        for (size_t i = names.find_first_of("c*"); i != none; i = names.find_first_of("c*", i + 1)) {
+            const size_t size = names[i] == '*' ? 1 : 7;
+            if (size > 1 && names.substr(i, size) != "command") continue;
+            auto before = i;
+            while (before && space(names[before - 1])) --before;
+            const auto after = skip(names, i + size);
+            // Not from a module inside of it, as in `tauri::menu::*`.
+            if ((before == 1 || names[before - 1] == '{' || names[before - 1] == ',') && (after == names.size() || names[after] == ',' || names[after] == '}')) return true;
+        }
+    }
+    return false;
+}
+
+// Whether the text in front of a function has the attribute of Tauri, and not that of another library.
+bool commanded(string_view head, bool imported) {
+    constexpr string_view name = "tauri::command";
+    for (size_t at = head.find(name); at != none; at = head.find(name, at + 1))
+        if ((!at || !name_character(head[at - 1])) && (at + name.size() == head.size() || !name_character(head[at + name.size()]))) return true;
+    return imported && (head.find("#[command]") != none || head.find("#[command(") != none);
 }
 
 // The fixed and variable parts of a path. Every form of a parameter, as {id}, :id or <int:id>, becomes `*`.
@@ -191,34 +434,37 @@ void Boundaries::read(int id) {
     const string_view text = *file.text, code = file.outline.code;
     const auto& definitions = file.outline.definitions;
     const bool rust = file.language == "rust", js = file.language == "javascript";
-    const bool uses_tauri = text.find("__TAURI") != none || text.find("@tauri-apps/") != none;
     auto has = [&](string_view word) { return text.find(word) != none; };
+    const bool uses_tauri = has("__TAURI") || has("@tauri-apps/");
+    std::optional<Shape> read_shape;
+    auto shape = [&]() -> const Shape& {
+        if (!read_shape) read_shape.emplace(file);
+        return *read_shape;
+    };
     if (rust && has("command")) {
-        const bool imported = has("use tauri::");
+        const bool imported = imports_command(code);
         for (size_t i = 0; i < definitions.size(); ++i) {
             const auto& item = definitions[i];
             if (item.kind != "function") continue;
             const auto head = code.substr(item.begin, std::min<size_t>(item.name_at - item.begin, most_arguments));
-            if (head.find("tauri::command") == none && (!imported || (head.find("#[command]") == none && head.find("#[command(") == none))) continue;
+            if (!commanded(head, imported)) continue;
             add({.protocol = tauri, .key = string(item.name), .method = {}, .place = {id, static_cast<int>(i)}, .line = item.line, .handler = true, .sure = true, .arguments = 0});
         }
-        size_t unclosed = 0;
+    }
+    if (rust)
         for (string_view macro : {"generate_handler!", "collect_commands!"})
-            for (size_t from = code.find(macro); from != none; from = code.find(macro, from + macro.size())) {
-                const auto open = skip(code, from + macro.size());
-                const auto close = open < code.size() && (code[open] == '[' || code[open] == '(' || code[open] == '{') ? closing(code, open, 65536) : none;
-                if (close == none) {
-                    if (++unclosed == most_unclosed) { complete = false; break; }
-                    continue;
-                }
+            for (size_t from = code.find(macro); from != none; from = code.find(macro, from)) {
+                const auto open = skip(code, from += macro.size());
+                const auto close = open < code.size() ? shape().end(open) : none;
+                if (close == none) continue;
                 for (size_t i = open + 1, begin = i; i <= close; ++i) {
                     if (name_character(code[i])) continue;
                     // The last name of a path counts, which a comma, a bracket or a type argument comes after.
                     if (i > begin && (code[skip(code, i)] == ',' || skip(code, i) == close || code[i] == '<')) registered.emplace(code.substr(begin, i - begin));
                     begin = i + 1;
                 }
+                from = close;
             }
-    }
     if (rust)
         // Routes as attributes, as in #[get("/users")].
         for (size_t i = 0; i < definitions.size(); ++i) {
@@ -249,8 +495,36 @@ void Boundaries::read(int id) {
             while (end < near.size() && name_character(near[end])) ++end;
             named_invoke.insert(near.substr(begin, end - begin));
         }
+    std::optional<Imports> imports;
+    if (js && (has("@tauri-apps/") || has("electron"))) imports.emplace(file, shape());
+    // Each name in this file that is one known function, with the name of an HTTP method before it.
+    struct Known { uint32_t at, verb_at; string_view verb; Place place; };
+    std::optional<std::vector<Known>> known;
+    auto known_between = [&](size_t from, size_t to) {
+        if (!known) {
+            known.emplace();
+            uint32_t last = 0;
+            string_view method;
+            for (size_t i = 0; i < code.size(); ++i) {
+                if (!name_character(code[i])) continue;
+                const auto begin = i;
+                while (i < code.size() && name_character(code[i])) ++i;
+                const auto name = code.substr(begin, i - begin);
+                if (const auto found = verb(name); !found.empty()) {
+                    last = static_cast<uint32_t>(begin);
+                    method = found;
+                } else if (const auto answers = function(name, id)) known->push_back({static_cast<uint32_t>(begin), last, method, *answers});
+            }
+        }
+        const auto first = std::ranges::lower_bound(*known, from, {}, &Known::at);
+        return std::ranges::subrange(first, std::ranges::lower_bound(first, known->end(), to, {}, &Known::at));
+    };
     size_t next = 0;    // The first definition that starts after the call.
     for (const auto& call : file.written.empty() ? file.outline.calls : file.written) {
+        if (sites.size() == most_sites) {
+            complete = false;
+            return;
+        }
         while (next < definitions.size() && definitions[next].begin <= call.at) ++next;
         const Place around{id, call.owner};
         const auto on = receiver(code, call.at);
@@ -258,29 +532,37 @@ void Boundaries::read(int id) {
             add({.protocol = protocol, .key = key.text, .method = {}, .place = around, .line = call.line, .handler = handler, .sure = sure, .arguments = key.end});
         };
         const auto first = literal(file, call.open + 1);
-        const bool fixed = first && first->fixed && !first->text.empty();
+        const bool fixed = first && first->fixed && !first->text.empty() && whole(code, first->end);
+        // Whether the object in front of the call is the one that Electron exports under this name.
+        auto electron_object = [&] {
+            return imports && !shape().markup(call.at) && imports->from(on, static_cast<size_t>(on.data() - code.data()), "electron");
+        };
         if (js && on == "ipcRenderer" && one_of(call.name, renderer_calls)) {
-            if (fixed) site(electron, false, *first, true);
+            if (fixed) site(electron, false, *first, electron_object());
             else ++dynamic;
         } else if (js && on == "ipcMain" && one_of(call.name, main_handlers)) {
-            if (fixed) site(electron, true, *first, true);
+            if (fixed) site(electron, true, *first, electron_object());
             else ++dynamic;
         } else if (js && on == "ipcRenderer" && (call.name == "on" || call.name == "once")) {
-            if (fixed) site(message, true, *first, true);
+            if (fixed) site(message, true, *first, electron_object());
             else ++dynamic;
         } else if (js && on == "webContents" && call.name == "send") {
-            if (fixed) site(message, false, *first, true);
+            // Any object can have this property.
+            if (fixed) site(message, false, *first, false);
             else ++dynamic;
         } else if ((js || rust) && named_invoke.contains(call.name)) {
-            if (fixed) site(tauri, false, *first, uses_tauri);
+            auto sure = [&] {
+                if (!imports || shape().markup(call.at)) return false;
+                if (alone(code, call.at)) return imports->from(call.name, call.at, "@tauri-apps/");
+                return !on.empty() && imports->from(on, static_cast<size_t>(on.data() - code.data()), "@tauri-apps/", true);
+            };
+            if (fixed) site(tauri, false, *first, sure());
             else if (uses_tauri) ++dynamic;
         } else if ((js || rust) && one_of(call.name, emitters)) {
-            const bool second = call.name == "emit_to" || call.name == "emitTo";
-            const auto close = second ? closing(code, call.open) : none;
-            if (second && close != none) {
-                const auto parts = split(code.substr(call.open + 1, close - call.open - 1));
-                if (parts.size() > 1)
-                    if (auto name = literal(file, static_cast<size_t>(parts[1].data() - code.data())); name && name->fixed) site(event, false, *name, false);
+            if (call.name == "emit_to" || call.name == "emitTo") {
+                const auto at = shape().second(code, call.open);
+                if (at != none)
+                    if (auto name = literal(file, at); name && name->fixed && whole(code, name->end)) site(event, false, *name, false);
             } else if (fixed) site(event, false, *first, false);
         } else if ((js || rust) && one_of(call.name, listeners)) {
             if (fixed) site(event, true, *first, false);
@@ -294,7 +576,7 @@ void Boundaries::read(int id) {
             const bool mapping = call.name.ends_with("Mapping") && decorated;
             const bool registers = call.name == "route" || call.name == "HandleFunc" || call.name == "Handle" || call.name == "handle_func" ||
                                    call.name == "add_url_rule" || call.name == "add_api_route" || call.name == "all";
-            const auto close = closing(code, call.open);
+            const auto close = shape().end(call.open, most_arguments);
             Site found{.protocol = route, .key = normal_route(first->text), .method = method, .place = around, .line = call.line, .handler = false, .sure = false, .arguments = first->end};
             if (decorated && (!method.empty() || registers || mapping)) {
                 found.handler = true;
@@ -310,21 +592,13 @@ void Boundaries::read(int id) {
                 // The last name in the arguments that is one known function.
                 bool named = false;
                 if (close != none) {
-                    const auto rest = code.substr(call.open + 1, close - call.open - 1);
-                    string_view how;
-                    for (size_t i = 0; i < rest.size();) {
-                        if (!name_character(rest[i])) { ++i; continue; }
-                        const auto begin = i;
-                        while (i < rest.size() && name_character(rest[i])) ++i;
-                        const auto name = rest.substr(begin, i - begin);
-                        if (auto word = verb(name); !word.empty()) { how = word; continue; }
-                        const auto answers = function(name, id);
-                        if (!answers) continue;
-                        found.place = *answers;
-                        if (registers) found.method = how;
+                    for (const auto& item : known_between(call.open, close)) {
+                        found.place = item.place;
+                        if (registers) found.method = item.verb_at > call.open ? item.verb : string_view{};
                         named = true;
                         // Rust writes several of them in one call, as in get(list).post(create).
                         if (registers && rust) add(found);
+                        if (sites.size() == most_sites) break;
                     }
                     if (named && registers && rust) continue;
                 }
@@ -332,11 +606,10 @@ void Boundaries::read(int id) {
             } else if (call.name == "fetch" || (!method.empty() && one_of(on, clients)) || (on == "http" && call.name == "NewRequest")) {
                 if (call.name == "fetch") {
                     found.method = "GET";
-                    if (close != none && split(code.substr(call.open + 1, close - call.open - 1)).size() > 1) {
-                        found.method = {};
-                        const auto at = code.substr(0, close).find("method", first->end);
-                        if (at != none)
-                            if (auto value = literal(file, std::min(close, code.substr(0, close).find(':', at)) + 1)) found.method = verb(lower(value->text));
+                    if (const auto more = shape().second(code, call.open); more != none) {
+                        const auto at = code[more] == '{' ? shape().value(code, more, "method") : none;
+                        const auto value = at == none ? std::nullopt : literal(file, at);
+                        found.method = value ? verb(lower(value->text)) : string_view{};
                     }
                 }
             } else continue;
@@ -381,7 +654,7 @@ Link Boundaries::pair(const Site& use, const Site& handler, size_t candidates) c
     if (use.protocol == event) link.reason = "same_event_name";
     else if (link.candidates > 1) link.reason = "ambiguous";
     else if (use.protocol == tauri && !registered.contains(handler.key)) link.reason = "not_registered";
-    else if (!use.sure || use.key != handler.key) link.reason = "same_key";
+    else if (!use.sure || !handler.sure || use.key != handler.key) link.reason = "same_key";
     else {
         link.certain = true;
         link.reason = "exact_key";
@@ -488,7 +761,7 @@ json::object Boundaries::arguments(const Link& link) const {
     const auto close = open == none ? none : closing(code, open);
     if (close == none) return {};
     // Tauri expects camelCase unless the command says otherwise. The name of the case is inside of a text.
-    const auto head = string_view(*target.text).substr(item.begin, item.name_at - item.begin);
+    const auto head = string_view(*target.text).substr(item.begin, std::min(item.name_at - item.begin, most_arguments));
     const auto renamed = head.find("rename_all");
     const bool snake = renamed != none && head.substr(renamed, 40).find("snake_case") != none;
     std::map<string, bool> wanted;      // Whether each one is needed.

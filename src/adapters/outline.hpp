@@ -22,8 +22,12 @@ struct Call {
     bool parsed = false;        // Found by a parser.
 };
 
-// A quoted text without its quotes.
-struct Literal { size_t begin = 0, end = 0; };
+// A quoted text without its quotes. A template text with variable parts is one for each part between them, and `next` is
+// the number of the one after, or -1.
+struct Literal {
+    size_t begin = 0, end = 0;
+    int next = -1;
+};
 
 struct Outline {
     // "syntactic" when a parser found the definitions, "textual" when they come from brackets and indentation.

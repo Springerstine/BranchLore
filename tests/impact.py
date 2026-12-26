@@ -121,7 +121,7 @@ class Impact(ProjectTest):
         self.write("ui/src/bind.rs", '#[wasm_bindgen]\nextern "C" {\n    #[wasm_bindgen(js_namespace = ["__TAURI__", "core"], js_name = invoke, catch)]\n'
                                      '    async fn invoke_args(cmd: &str, args: JsValue) -> Result<JsValue, JsValue>;\n}\n'
                                      'pub async fn save_from_rust() {\n    invoke_args(\n        "save_user", object()).await\n}\n')
-        self.assertIn(("save_from_rust", "certain"), {(b["symbol"], b["certainty"]) for b in self.impact("save_user")["bindings"]})
+        self.assertIn(("save_from_rust", "inferred"), {(b["symbol"], b["certainty"]) for b in self.impact("save_user")["bindings"]})
 
     def test_electron(self):
         self.write("main.js", "const { ipcMain } = require('electron');\nfunction openFile() { return 1; }\n"
@@ -225,6 +225,90 @@ class Impact(ProjectTest):
         packet = self.impact("f1")
         self.assertLess(time.monotonic() - begin, 20)
         self.assertIn("impact_limit", packet["gaps"])
+
+    def test_deep_nesting_takes_time_in_proportion_to_size(self):
+        """Every bracket that opens a call holds all the later ones. Each must be read once."""
+        def nested(start, end, depth, inside="", before="", after=""):
+            return before + start * depth + inside + end * depth + after + "\n"
+        shapes = {
+            "handlers": ("rs", nested("generate_handler![", "]", 3000, before="// command\nfn f() { ", after=" }")),
+            "routes with names": ("js", nested('app.get("/a", ', ")", 150, "x " * 1000)),
+            "rust routes with names": ("rs", nested('r.route("/a", ', ")", 150, "x " * 1000, "fn f() { ", " }")),
+            "rust routes": ("rs", nested('r.route("/a", get(target), ', ")", 140, before="fn f() { ", after=" }")),
+            "events": ("js", nested("emit_to(", ")", 10000)),
+            "templates": ("js", nested("fetch(`${", "}`)", 300)),
+            "calls in options": ("js", nested("fetch('/a', {b: ", "})", 300)),
+            "calls in arguments": ("tsx", nested("invoke('target', {a: ", "})", 200)),
+            "calls in names": ("tsx", nested("invoke(", ")", 5000)),
+            "never closed": ("js", "fetch(`${ emit_to("),
+            "tags": ("tsx", '<p>{invoke("a")}'),
+        }
+        heads = {"rs": "fn target() {}\n", "js": "function target() {}\n", "tsx": 'import { invoke } from "@tauri-apps/api/core";\nfunction target() {}\n'}
+        for name, (kind, block) in shapes.items():
+            for files, size, limit in ((1, 1_000_000, 2), (4, 4_000_000, 5)):
+                with self.subTest(name, size=files * size):
+                    self.root = self.base / f"{name}{files}"
+                    self.root.mkdir()
+                    for i in range(files):
+                        self.write(f"{i}.{kind}", ("" if i else heads[kind]) + block * (size // len(block)))
+                    begin = time.monotonic()
+                    self.impact("target")
+                    self.assertLess(time.monotonic() - begin, limit * SLOWDOWN)
+
+    def links(self, head, call, rust=None, name="ui.tsx"):
+        self.write("src/main.rs", rust or "#[tauri::command]\nfn get_user() {}\nfn main() { tauri::generate_handler![get_user]; }\n")
+        self.write(name, f"{head}\nexport function caller(x) {{ return {call}; }}\n")
+        packet = self.impact("caller")
+        os.remove(self.root / name)
+        return [(b["certainty"], b["reason"]) for b in packet["bindings"]], packet.get("dynamic_keys", 0)
+
+    def test_certain_only_for_the_real_invoke_with_a_whole_key(self):
+        real = 'import { invoke } from "@tauri-apps/api/core";'
+        call = 'invoke("get_user")'
+        certain = ([("certain", "exact_key")], 0)
+        for head, text, name in ((real, call, "ui.tsx"), (real, 'invoke<User>("get_user", { x })', "ui.ts"), (real, "invoke(`get_user`,)", "ui.js"),
+                                 ('import * as core from "@tauri-apps/api/core";', 'core.invoke("get_user")', "ui.ts"),
+                                 ('const { invoke } = require("@tauri-apps/api/core");', call, "ui.js")):
+            with self.subTest(head, call=text):
+                self.assertEqual(self.links(head, text, name=name), certain)
+        for name in ("a.vue", "a.svelte"):
+            self.write(name, f"<script>\n{real}\nfunction caller() {{ return {call}; }}\n</script>\n<p>text</p>\n")
+            self.assertIn(("certain", name), {(b["certainty"], b["path"]) for b in self.impact("get_user")["bindings"]})
+            os.remove(self.root / name)
+
+        # The name stands for something else, or may do so.
+        guess = ([("inferred", "same_key")], 0)
+        other = 'import { listen } from "@tauri-apps/api/event";'
+        for head, text in ((other, call), (other + '\nimport { invoke } from "./rpc";', call), ('import { invoke } from "./rpc";', call),
+                           (other + "\nfunction invoke(n) { return n; }", call), (other + "\nconst invoke = x => x;", call),
+                           (real + "\nfunction g(invoke) { }", call), (real + "\nconst { invoke } = window;", call),
+                           (real + "\nfunction g({ a: invoke }) { }", call), (real, 'other.invoke("get_user")'), (real, 'this.invoke("get_user")'),
+                           (real, 'x?.invoke("get_user")'), (real, '<p>Call invoke("get_user") now</p>'),
+                           (real, """<p>Don't call invoke("get_user") now</p>"""), (real, '<p>{x} (or invoke("get_user") later</p>'),
+                           ('import { invoke } from "@tauri-apps-fake/core";', call), ('// import { invoke } from "@tauri-apps/api/core"', call)):
+            with self.subTest(head, call=text):
+                links, _ = self.links(head, text)
+                self.assertIn(links, ([], guess[0]))
+        # The key is not the text.
+        for text in ('invoke("get_user" + x)', 'invoke("get_user"[0])', 'invoke("get_user" as string)', 'invoke(x ? "get_user" : "b")',
+                     "invoke(`get_user${x}`)", 'invoke("get_user".trim())', "invoke(('get_user', x))"):
+            with self.subTest(text):
+                self.assertEqual(self.links(real, text), ([], 1))
+
+    def test_only_the_command_of_tauri_is_a_handler(self):
+        head = 'import { invoke } from "@tauri-apps/api/core";'
+        text = "use tauri::State;\nuse clap::Parser;\n#[command(name = \"get_user\")]\nfn get_user() {}\nfn main() { }\n"
+        self.assertEqual(self.links(head, 'invoke("get_user")', text)[0], [])
+        for use in ("use tauri::command;", "use tauri::{command, State};"):
+            text = use + "\n#[command]\nfn get_user() {}\nfn main() { tauri::generate_handler![get_user]; }\n"
+            self.assertEqual(self.links(head, 'invoke("get_user")', text)[0], [("certain", "exact_key")])
+
+    def test_handlers_are_registered_in_any_file(self):
+        self.write("src/api.rs", "#[tauri::command]\npub fn get_user() {}\n#[tauri::command]\npub fn other() {}\n")
+        self.write("src/main.rs", "mod api;\nfn main() { tauri::generate_handler![api::get_user]; }\n")
+        self.write("ui.ts", 'import { invoke } from "@tauri-apps/api/core";\nfunction one() { invoke("get_user"); }\nfunction two() { invoke("other"); }\n')
+        self.assertEqual([(b["certainty"], b["reason"]) for b in self.impact("one")["bindings"]], [("certain", "exact_key")])
+        self.assertEqual([(b["certainty"], b["reason"]) for b in self.impact("two")["bindings"]], [("inferred", "not_registered")])
 
     def test_a_key_or_name_used_everywhere_does_not_compare_all_pairs(self):
         many = range(10000)

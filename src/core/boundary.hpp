@@ -11,7 +11,7 @@ struct Site {
     Place place;                // The function that answers, or the one that asks.
     int line = 0;
     bool handler = false;
-    bool sure = false;          // Whether the code shows that this is this protocol, and not only a function with the same name.
+    bool sure = false;          // Whether an import shows that this is this protocol, and not only a function with the same name.
     size_t arguments = 0;       // Where the first argument ends, or 0.
 };
 
