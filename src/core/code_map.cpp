@@ -134,6 +134,11 @@ Reference CodeMap::refer(int file_id, int call_id) const {
     Reference out{{file_id, call.owner}, call.line, call.name, call.parsed, {}, {}};
     auto entry = named.find(call.name);
     if (entry == named.end()) return out;
+    if (entry->second.size() > comparisons) {
+        gaps.insert("relation_limit");
+        return out;
+    }
+    comparisons -= entry->second.size();
     if (auto known = approved.find({source.path, call.line, call.name}); known != approved.end())
         for (auto place : entry->second)
             if (file(place).path == known->second.first && definition(place)->line == known->second.second) {

@@ -7,6 +7,8 @@ namespace lore {
 namespace {
 constexpr size_t most_sites = 32768, most_routes = 2048, most_key = 256, most_arguments = 4096, most_parts = 24;
 constexpr size_t most_compared = 500000;     // Pairs of routes.
+constexpr size_t most_links = 2048;          // Links in one answer.
+constexpr size_t most_unclosed = 64;         // Lists of handlers without an end in one file.
 constexpr auto none = string_view::npos;
 
 constexpr string_view tauri = "tauri_command", electron = "electron_ipc", message = "electron_message", event = "event", route = "http_route";
@@ -129,6 +131,13 @@ string normal_route(string_view path) {
     return (based ? "*" : "") + joined(parts);
 }
 
+// The command that a client asks for. Those of a plugin are written as plugin:name|command.
+string_view command(const Site& site) {
+    const string_view key = site.key;
+    const auto bar = !site.handler && site.protocol == tauri && key.starts_with("plugin:") ? key.find('|') : none;
+    return bar == none ? key : key.substr(bar + 1);
+}
+
 string_view verb(string_view name) {
     static constexpr std::array<std::pair<string_view, string_view>, 7> verbs{{{"get", "GET"}, {"post", "POST"}, {"put", "PUT"},
         {"patch", "PATCH"}, {"delete", "DELETE"}, {"head", "HEAD"}, {"options", "OPTIONS"}}};
@@ -163,6 +172,20 @@ void Boundaries::add(Site site) {
     else sites.push_back(std::move(site));
 }
 
+// The one function with this name that code of this file can mean.
+std::optional<Place> Boundaries::function(string_view name, int file) {
+    const auto language = map.files()[static_cast<size_t>(file)].language;
+    auto [entry, added] = functions.try_emplace({name, language});
+    auto& places = entry->second;
+    if (added) {
+        places = map.find(name);
+        std::erase_if(places, [&](Place p) { return map.definition(p)->kind != "function" || !same_family(map.file(p).language, language); });
+    }
+    const auto here = std::ranges::equal_range(places, file, {}, &Place::file);
+    if (here.empty() ? places.size() != 1 : here.size() != 1) return {};
+    return here.empty() ? places[0] : here.front();
+}
+
 void Boundaries::read(int id) {
     const auto& file = map.files()[static_cast<size_t>(id)];
     const string_view text = *file.text, code = file.outline.code;
@@ -179,11 +202,15 @@ void Boundaries::read(int id) {
             if (head.find("tauri::command") == none && (!imported || (head.find("#[command]") == none && head.find("#[command(") == none))) continue;
             add({.protocol = tauri, .key = string(item.name), .method = {}, .place = {id, static_cast<int>(i)}, .line = item.line, .handler = true, .sure = true, .arguments = 0});
         }
+        size_t unclosed = 0;
         for (string_view macro : {"generate_handler!", "collect_commands!"})
             for (size_t from = code.find(macro); from != none; from = code.find(macro, from + macro.size())) {
                 const auto open = skip(code, from + macro.size());
                 const auto close = open < code.size() && (code[open] == '[' || code[open] == '(' || code[open] == '{') ? closing(code, open, 65536) : none;
-                if (close == none) continue;
+                if (close == none) {
+                    if (++unclosed == most_unclosed) { complete = false; break; }
+                    continue;
+                }
                 for (size_t i = open + 1, begin = i; i <= close; ++i) {
                     if (name_character(code[i])) continue;
                     // The last name of a path counts, which a comma, a bracket or a type argument comes after.
@@ -291,11 +318,9 @@ void Boundaries::read(int id) {
                         while (i < rest.size() && name_character(rest[i])) ++i;
                         const auto name = rest.substr(begin, i - begin);
                         if (auto word = verb(name); !word.empty()) { how = word; continue; }
-                        auto places = map.find(name);
-                        std::erase_if(places, [&](Place p) { return map.definition(p)->kind != "function" || !same_family(map.file(p).language, file.language); });
-                        if (std::ranges::any_of(places, [&](Place p) { return p.file == id; })) std::erase_if(places, [&](Place p) { return p.file != id; });
-                        if (places.size() != 1) continue;
-                        found.place = places[0];
+                        const auto answers = function(name, id);
+                        if (!answers) continue;
+                        found.place = *answers;
                         if (registers) found.method = how;
                         named = true;
                         // Rust writes several of them in one call, as in get(list).post(create).
@@ -311,7 +336,7 @@ void Boundaries::read(int id) {
                         found.method = {};
                         const auto at = code.substr(0, close).find("method", first->end);
                         if (at != none)
-                            if (auto value = literal(file, std::min(close, code.find(':', at)) + 1)) found.method = verb(lower(value->text));
+                            if (auto value = literal(file, std::min(close, code.substr(0, close).find(':', at)) + 1)) found.method = verb(lower(value->text));
                     }
                 }
             } else continue;
@@ -337,7 +362,7 @@ Boundaries::Boundaries(const CodeMap& map) : map(map) {
                 routes[last == parts.rend() ? "" : *last].push_back(i);
             }
         }
-        (site.handler ? handlers : uses)[{site.protocol, site.key}].push_back(i);
+        (site.handler ? handlers : uses)[{site.protocol, command(site)}].push_back(i);
         at[site.place].push_back(i);
     }
     size_t work = 0;
@@ -351,30 +376,37 @@ Boundaries::Boundaries(const CodeMap& map) : map(map) {
     if (work > most_compared) complete = false;
 }
 
-std::vector<Link> Boundaries::resolve(const Site& use) const {
-    std::vector<Link> out;
-    if (use.protocol != route) {
-        // Commands of a plugin are written as plugin:name|command.
-        const auto bar = use.key.starts_with("plugin:") ? use.key.find('|') : string::npos;
-        auto found = handlers.find({use.protocol, bar == string::npos ? string_view(use.key) : string_view(use.key).substr(bar + 1)});
-        if (found == handlers.end()) return out;
-        for (auto i : found->second) {
-            const auto& handler = sites[i];
-            Link link{&use, &handler, use.protocol == event ? 1 : found->second.size(), false, {}};
-            if (use.protocol == event) link.reason = "same_event_name";
-            else if (link.candidates > 1) link.reason = "ambiguous";
-            else if (use.protocol == tauri && !registered.contains(handler.key)) link.reason = "not_registered";
-            else if (!use.sure || bar != string::npos) link.reason = "same_key";
-            else {
-                link.certain = true;
-                link.reason = "exact_key";
-            }
-            out.push_back(link);
-        }
-        return out;
+Link Boundaries::pair(const Site& use, const Site& handler, size_t candidates) const {
+    Link link{&use, &handler, use.protocol == event ? 1 : candidates, false, {}};
+    if (use.protocol == event) link.reason = "same_event_name";
+    else if (link.candidates > 1) link.reason = "ambiguous";
+    else if (use.protocol == tauri && !registered.contains(handler.key)) link.reason = "not_registered";
+    else if (!use.sure || use.key != handler.key) link.reason = "same_key";
+    else {
+        link.certain = true;
+        link.reason = "exact_key";
     }
-    auto known = routed.find(static_cast<size_t>(&use - sites.data()));
-    return known == routed.end() ? out : known->second;
+    return link;
+}
+
+bool Boundaries::links(size_t id, std::vector<Link>& out) const {
+    const auto& site = sites[id];
+    auto take = [&](const Link& link) {
+        if (out.size() == most_links) return complete = false;
+        out.push_back(link);
+        return true;
+    };
+    if (site.protocol == route) {
+        const auto known = routed.find(id);
+        return known == routed.end() || std::ranges::all_of(known->second, take);
+    }
+    const std::pair key{site.protocol, command(site)};
+    const auto answers = handlers.find(key), asks = uses.find(key);
+    if (answers == handlers.end() || asks == uses.end()) return true;
+    const auto count = answers->second.size();
+    return std::ranges::all_of(site.handler ? asks->second : answers->second, [&](size_t other) {
+        return take(site.handler ? pair(sites[other], site, count) : pair(site, sites[other], count));
+    });
 }
 
 std::vector<Link> Boundaries::route_links(const Site& use, size_t& work) const {
@@ -423,51 +455,27 @@ std::vector<Link> Boundaries::route_links(const Site& use, size_t& work) const {
     return out;
 }
 
-std::vector<Link> Boundaries::outgoing(Place place) const {
+std::vector<Link> Boundaries::around(Place place, bool handler) const {
     std::vector<Link> out;
     if (auto found = at.find(place); found != at.end())
         for (auto i : found->second)
-            if (!sites[i].handler) for (auto& link : resolve(sites[i])) out.push_back(link);
-    return out;
-}
-
-std::vector<Link> Boundaries::incoming(Place place) const {
-    std::vector<Link> out;
-    auto found = at.find(place);
-    if (found == at.end()) return out;
-    for (auto i : found->second) {
-        if (!sites[i].handler) continue;
-        auto take = [&](size_t use) {
-            for (auto& link : resolve(sites[use])) if (link.handler == &sites[i]) out.push_back(link);
-        };
-        if (sites[i].protocol != route) {
-            if (auto entry = uses.find({sites[i].protocol, sites[i].key}); entry != uses.end()) for (auto use : entry->second) take(use);
-            if (sites[i].protocol == tauri)
-                for (auto entry = uses.lower_bound({tauri, "plugin:"}); entry != uses.end() && entry->first.first == tauri &&
-                                                                        entry->first.second.starts_with("plugin:"); ++entry)
-                    if (entry->first.second.ends_with("|" + sites[i].key)) for (auto use : entry->second) take(use);
-        } else if (auto known = routed.find(i); known != routed.end()) out.insert(out.end(), known->second.begin(), known->second.end());
-    }
+            if (sites[i].handler == handler && !links(i, out)) break;
     return out;
 }
 
 std::vector<Link> Boundaries::keyed(string_view key, std::vector<const Site*>& alone) const {
     std::vector<Link> out;
     const auto path = key.starts_with('/') ? normal_route(key) : string{};
-    auto wanted = [&](const Site& site) { return site.protocol == route ? !path.empty() && site.key == path : site.key == key; };
-    std::set<const Site*> linked;
-    for (const auto& site : sites) {
-        if (!wanted(site)) continue;
-        if (site.handler) {
-            for (auto& link : incoming(site.place)) if (link.handler == &site && linked.insert(link.use).second) out.push_back(link);
-        } else
-            for (auto& link : resolve(site)) if (linked.insert(link.use).second || link.candidates > 1 || site.protocol == event) out.push_back(link);
+    bool more = true;
+    for (size_t i = 0; i < sites.size(); ++i) {
+        const auto& site = sites[i];
+        if (site.protocol == route ? path.empty() || site.key != path : site.key != key) continue;
+        const std::pair answer{site.protocol, command(site)};
+        if (site.protocol == route ? !routed.contains(i) : !(site.handler ? uses : handlers).contains(answer)) alone.push_back(&site);
+        else if (more) more = links(i, out);
     }
     std::ranges::sort(out, {}, [](const Link& link) { return std::pair(link.use, link.handler); });
     out.erase(std::unique(out.begin(), out.end(), [](const Link& a, const Link& b) { return a.use == b.use && a.handler == b.handler; }), out.end());
-    std::set<const Site*> paired;
-    for (const auto& link : out) { paired.insert(link.use); paired.insert(link.handler); }
-    for (const auto& site : sites) if (wanted(site) && !paired.contains(&site)) alone.push_back(&site);
     return out;
 }
 

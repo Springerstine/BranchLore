@@ -38,9 +38,10 @@ class CodeMap {
     std::unordered_map<string_view, std::vector<Place>> named;
     std::unordered_map<string_view, std::vector<std::pair<int, int>>> called;
     std::map<std::tuple<string_view, int, string_view>, std::pair<string_view, int>> approved;
+    mutable size_t comparisons = 20'000'000;       // Definitions that calls may still be compared with.
     Reference refer(int file, int call) const;
 public:
-    std::set<string_view> gaps;
+    mutable std::set<string_view> gaps;
 
     // Reads every source file, or only those that contain `word`.
     CodeMap(const Inventory&, Database&, const Bindings&, string_view word = {});

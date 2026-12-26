@@ -195,8 +195,8 @@ object impact(Database& db, const Inventory& inv, const object& args) {
     Walk walk(map, boundaries);
     std::vector<Place> above, below;
     std::map<string_view, size_t> totals;
-    auto list = [&](string_view key, object row) {
-        if (++totals[key] <= most_listed) lists[key].push_back(std::move(row));
+    auto list = [&](string_view key, auto row) {
+        if (++totals[key] <= most_listed) lists[key].push_back(row());
     };
     if (places.size() == 1) {
         const auto& item = *map.definition(places[0]);
@@ -208,35 +208,39 @@ object impact(Database& db, const Inventory& inv, const object& args) {
         above = below = members(map, places[0]);
         if (above.size() > 1) packet["members"] = above.size() - 1;
         for (auto place : above) {
-            for (const auto& link : boundaries.incoming(place)) list("bindings", describe(map, boundaries, link, true));
-            for (const auto& link : boundaries.outgoing(place)) list("bindings", describe(map, boundaries, link, false));
+            for (const auto& link : boundaries.incoming(place)) list("bindings", [&] { return describe(map, boundaries, link, true); });
+            for (const auto& link : boundaries.outgoing(place)) list("bindings", [&] { return describe(map, boundaries, link, false); });
         }
         if (type_like(item.kind))
             for (auto other : map.find(item.name)) {
                 const auto& twin = *map.definition(other);
                 const auto& source = map.file(other);
                 if (!type_like(twin.kind) || same_family(source.language, file.language) || (!serialized(file, item) && !serialized(source, twin))) continue;
-                object row{{"protocol", "shared_type"}, {"key", item.name}, {"role", "same_name"}};
-                locate(row, map, other);
-                judge(row, false, "same_type_name", 1);
-                list("bindings", std::move(row));
+                list("bindings", [&] {
+                    object row{{"protocol", "shared_type"}, {"key", item.name}, {"role", "same_name"}};
+                    locate(row, map, other);
+                    judge(row, false, "same_type_name", 1);
+                    return row;
+                });
             }
     } else {
         packet["kind"] = "key";
         std::set<Place> users, handlers;
         for (const auto& link : keyed) {
-            auto row = describe(map, boundaries, link, true);
-            object to;
-            locate(to, map, link.handler->place);
-            to["line"] = link.handler->line;
-            row["handler"] = std::move(to);
-            row.erase("role");
-            list("bindings", std::move(row));
+            list("bindings", [&] {
+                auto row = describe(map, boundaries, link, true);
+                object to;
+                locate(to, map, link.handler->place);
+                to["line"] = link.handler->line;
+                row["handler"] = std::move(to);
+                row.erase("role");
+                return row;
+            });
             users.insert(link.use->place);
             if (link.candidates == 1) handlers.insert(link.handler->place);
         }
         for (const auto* site : alone) {
-            list("unlinked", describe(map, *site));
+            list("unlinked", [&] { return describe(map, *site); });
             (site->handler ? handlers : users).insert(site->place);
         }
         above.assign(users.begin(), users.end());
@@ -244,7 +248,7 @@ object impact(Database& db, const Inventory& inv, const object& args) {
     }
     for (bool callers : {true, false})
         for (const auto& step : walk.run(callers ? above : below, callers, hops))
-            list(callers ? "callers" : "callees", describe(map, step));
+            list(callers ? "callers" : "callees", [&] { return describe(map, step); });
 
     packet["hops"] = hops;
     if (boundaries.dynamic) packet["dynamic_keys"] = boundaries.dynamic;

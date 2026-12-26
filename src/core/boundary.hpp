@@ -25,22 +25,27 @@ struct Link {
 class Boundaries {
     const CodeMap& map;
     std::vector<Site> sites;
-    std::map<std::pair<string_view, string_view>, std::vector<size_t>> handlers, uses;   // By protocol and key.
+    std::map<std::pair<string_view, string_view>, std::vector<size_t>> handlers, uses;   // By protocol and command.
     std::map<Place, std::vector<size_t>> at;
     std::unordered_map<string, std::vector<size_t>> routes;     // Handlers of HTTP routes by their last fixed part.
     std::set<string, std::less<>> registered;                   // Commands in a list of handlers.
+    std::map<std::pair<string_view, string_view>, std::vector<Place>> functions;         // By name and language of the caller.
+    std::optional<Place> function(string_view name, int file);
     void read(int file);
     void add(Site);
     std::map<size_t, std::vector<Link>> routed;                 // The routes that each handler answers and each client asks for.
-    std::vector<Link> resolve(const Site& use) const;
+    Link pair(const Site& use, const Site& handler, size_t candidates) const;
+    // Adds the links of a site. False when there are more than an answer can use.
+    bool links(size_t site, std::vector<Link>& out) const;
+    std::vector<Link> around(Place, bool handler) const;
     std::vector<Link> route_links(const Site& use, size_t& work) const;
 public:
     size_t dynamic = 0;         // Calls whose key is not written as a text.
-    bool complete = true;
+    mutable bool complete = true;
     explicit Boundaries(const CodeMap&);
     // What a function asks for, and who asks for it.
-    std::vector<Link> outgoing(Place) const;
-    std::vector<Link> incoming(Place) const;
+    std::vector<Link> outgoing(Place place) const { return around(place, false); }
+    std::vector<Link> incoming(Place place) const { return around(place, true); }
     // Every link of a key, and the sites with this key that have no other side.
     std::vector<Link> keyed(string_view key, std::vector<const Site*>& alone) const;
     // Compares the keys of the arguments on both sides. Empty when they cannot be read.

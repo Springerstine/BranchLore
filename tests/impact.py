@@ -223,6 +223,30 @@ class Impact(ProjectTest):
         self.assertLess(time.monotonic() - begin, 20)
         self.assertIn("impact_limit", packet["gaps"])
 
+    def test_a_key_or_name_used_everywhere_does_not_compare_all_pairs(self):
+        many = range(10000)
+        cases = {
+            "events": ("e", "".join(f"function a{i}() {{ emit('e'); listen('e', x); }}\n" for i in many)),
+            "plugins": ("k", "".join(f"function a{i}() {{ invoke('plugin:p|k'); }}\n" for i in many)),
+            "handlers": ("/a", "function h() {}\napp.get('/a', h);\n" * len(many)),
+            "options": ("/a", "fetch('/a', method);\n" * len(many)),
+        }
+        self.write("k.rs", "#[tauri::command]\nfn k() {}\n" * len(many))
+        for name, (symbol, text) in cases.items():
+            with self.subTest(name):
+                self.write("many.ts", text)
+                begin = time.monotonic()
+                self.impact(symbol)
+                self.assertLess(time.monotonic() - begin, 10)
+        # One of these is in another language, so its name is only clear with a path.
+        self.write("many.ts", "function k() { k(); }\n" * len(many))
+        self.write("k.rs", "fn k() {}\n")
+        self.write("only.py", "def k():\n    k()\n")
+        begin = time.monotonic()
+        packet = self.impact("k", "--path", "k.rs")
+        self.assertLess(time.monotonic() - begin, 10)
+        self.assertIn("relation_limit", packet["gaps"])
+
 
 if __name__ == "__main__":
     unittest.main()

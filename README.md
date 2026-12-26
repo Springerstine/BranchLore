@@ -275,6 +275,10 @@ written as text. A function that is passed as a value, a type that is only named
 and a key built at run time are not found, so an empty list does not prove that
 nothing depends on the symbol.
 
+`gaps` says when work stopped at a limit: `impact_limit` for too many keys, links or
+steps, and `relation_limit` when too many calls share a name with too many
+definitions. `slice` reports the second one in `relation_gaps`.
+
 ### Prefer what a branch changed
 
 ```sh
