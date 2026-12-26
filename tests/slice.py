@@ -3,6 +3,7 @@
 import json
 import os
 import subprocess
+import sys
 import threading
 import unicodedata
 import unittest
@@ -244,6 +245,53 @@ class SliceTest(ProjectTest):
                         self.slice("--symbol", "run", error="symbol_not_found")
                     else:
                         self.assertEqual(self.slice("--symbol", "run")["path"], name)
+
+    def test_a_repository_that_ignores_case(self):
+        """With core.ignorecase, Git ignores case in ignore rules on every system. Git itself is asked what it ignores."""
+        off = ["", "[core]\n\tignorecase = false\n", "[core]\n\tignorecase = true\n\tignorecase = no\n",
+               "[core]\n\t# ignorecase = true\n", '[core "x"]\n\tignorecase = true\n', "[other]\n\tignorecase = true\n",
+               "[core]\n\tignorecase =\n", '[core]\n\tpager = "a\\n[core] ignorecase = true"\n', "[core]\n\tignorecase = 0 ; true\n"]
+        on = ["[core]\n\tignorecase = true\n", "[CORE] IgnoreCase=Yes\n", "[core]\n\tignorecase\n", '[core]\nignorecase = "on" # x\n',
+              "[core]\r\n\tignorecase = true\r\n", "[core]\n\tignorecase = false\n[a]\n\tb = c\n[core]\n\tignorecase = 1\n",
+              "[core]\n\tignorecase = tr\\\nue\n", "\ufeff[core]\n\tignorecase = true"]
+        for number, text in enumerate(off + on):
+            with self.subTest(text):
+                self.root = self.base / f"case{number}"
+                self.root.mkdir()
+                subprocess.run(["git", "init", "-q", self.root], check=True)
+                self.write(".gitignore", "*.LOCAL.py\nNotes/\n!Keep.LOCAL.py\n")
+                for name in ("x.local.py", "notes/a.py", "open.py", "Keep.LOCAL.py"):
+                    self.write(name, "def run():\n    return 1\n")
+                (self.root / ".git/config").write_bytes(("[core]\n\trepositoryformatversion = 0\n" if number % 2 else "").encode() + text.encode()
+                                                        if not text.startswith("\ufeff") else text.encode())
+                for name in ("x.local.py", "notes/a.py", "open.py"):
+                    check = subprocess.run(["git", "-C", self.root, "check-ignore", "-q", name])
+                    self.assertIn(check.returncode, (0, 1))
+                    self.assertEqual(check.returncode == 0, number >= len(off) and name != "open.py")
+                    # On a macOS disk that ignores case, repomem does too, whatever the setting.
+                    if check.returncode == 0 or (sys.platform == "darwin" and name != "open.py"):
+                        self.slice("--path", name, error="blocked_path")
+                    else:
+                        self.assertEqual(self.slice("--path", name)["path"], name)
+
+    @unittest.skipIf(sys.platform == "darwin", "Git ignores case there anyway")
+    def test_a_config_that_cannot_be_read_excludes_more(self):
+        self.write(".gitignore", "*.LOCAL.py\n")
+        self.write("x.local.py", "def run():\n    return 1\n")
+        subprocess.run(["git", "init", "-q", self.root], check=True)
+        config = self.root / ".git/config"
+        self.assertEqual(self.slice("--path", "x.local.py")["path"], "x.local.py")
+        outside = self.base / "config"
+        outside.write_text("[core]\n\tignorecase = false\n")
+        config.unlink()
+        for make in (lambda: config.symlink_to(outside), lambda: os.mkfifo(config), lambda: config.write_text("[core\n"),
+                     lambda: config.write_text("[core]\n" + "\tx = y\n" * 200000)):
+            make()
+            self.slice("--path", "x.local.py", error="blocked_path")
+            config.unlink()
+        config.write_text("[extensions]\n\tworktreeConfig = true\n")
+        (self.root / ".git/config.worktree").write_text("[core]\n\tignorecase = true\n")
+        self.slice("--path", "x.local.py", error="blocked_path")
 
     def test_other_spellings_of_a_path_are_refused(self):
         """Some file systems open a file by names that it does not have."""

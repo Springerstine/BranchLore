@@ -10,6 +10,7 @@
 #endif
 #include <algorithm>
 #include <cerrno>
+#include <map>
 #include <memory>
 #include <set>
 #include <sstream>
@@ -160,6 +161,82 @@ string git_identity(const fs::path& root, string& lineage, string& revision) {
     return digest(lineage + ":" + digest(staged));
 }
 
+// Reads a Git config file into {"section.key": last value}, in lower case. Git includes are not followed. False if the
+// text is not a config file.
+bool read_settings(string_view text, std::map<string, string>& out) {
+    if (text.starts_with("\xef\xbb\xbf")) text.remove_prefix(3);
+    string section;
+    size_t i = 0;
+    auto more = [&] { return i < text.size() && text[i] != '\n'; };
+    auto skip_line = [&] { while (more()) ++i; };
+    auto blank = [](char c) { return c == ' ' || c == '\t' || c == '\r'; };
+    auto named = [](char c) { return (c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || c == '-'; };
+    while (i < text.size()) {
+        const char c = text[i];
+        if (c == '\n' || blank(c)) { ++i; continue; }
+        if (c == '#' || c == ';') { skip_line(); continue; }
+        if (c == '[') {
+            section.clear();
+            bool quoted = false;
+            for (++i; more() && (quoted || text[i] != ']'); ++i) {
+                if (text[i] == '"') quoted = !quoted;
+                if (quoted && text[i] == '\\') ++i;
+                if (more()) section += text[i];
+            }
+            if (!more()) return false;
+            ++i;
+            section = lower(section);
+            continue;
+        }
+        const auto start = i;
+        while (more() && named(text[i])) ++i;
+        if (i == start) return false;
+        const auto key = section + "." + lower(string(text.substr(start, i - start)));
+        while (more() && blank(text[i])) ++i;
+        if (!more() || text[i] == '#' || text[i] == ';') {
+            out[key] = "true";
+            continue;
+        }
+        if (text[i++] != '=') return false;
+        string value;
+        bool quoted = false;
+        for (; more(); ++i) {
+            if (!quoted && (text[i] == '#' || text[i] == ';')) { skip_line(); break; }
+            if (text[i] == '"') { quoted = !quoted; continue; }
+            if (text[i] == '\\') {
+                if (++i < text.size() && text[i] == '\r') ++i;
+                if (i == text.size()) return false;
+                if (text[i] == '\n') continue;
+            }
+            value += text[i];
+        }
+        if (quoted) return false;
+        const auto first = value.find_first_not_of(" \t\r");
+        out[key] = first == string::npos ? "" : lower(value.substr(first, value.find_last_not_of(" \t\r") - first + 1));
+    }
+    return true;
+}
+
+// Whether the repository's own config makes Git ignore case. If the config cannot be read, assume that it does, because
+// that only excludes more.
+bool config_ignores_case(const fs::path& root) try {
+    std::map<string, string> settings;
+    auto on = [&](const char* key) {
+        const auto found = settings.find(key);
+        if (found == settings.end()) return false;
+        const auto& value = found->second;
+        return !(value.empty() || value == "false" || value == "no" || value == "off" || value == "0");
+    };
+    auto add = [&](const char* path) {
+        const auto text = read_local(root, path, 1 << 20);
+        return !text || read_settings(*text, settings);
+    };
+    if (!add(".git/config") || (on("extensions.worktreeconfig") && !add(".git/config.worktree"))) return true;
+    return on("core.ignorecase");
+} catch (const Error&) {
+    return true;
+}
+
 #ifdef __APPLE__
 // The form in which Git on macOS compares a name: with composed accents, whatever the file system returns.
 string composed(const string& path) {
@@ -206,11 +283,14 @@ GitScope::GitScope(const fs::path& root) {
                          git_ignore_add_rule(raw, excludes->c_str()) < 0))
             throw Error("invalid_ignore");
     };
+    // The exact comparison always stays, because a rule such as !Keep can also include more when case is ignored.
     add(false);
+    bool ignore_case = !identity.empty() && config_ignores_case(root);
 #ifdef __APPLE__
-    // Here `git init` turns this on. The exact comparison stays, because a rule such as !Keep can also include more.
-    if (pathconf(root.c_str(), _PC_CASE_SENSITIVE) != 1) add(true);
+    // Here `git init` turns this on.
+    ignore_case = ignore_case || pathconf(root.c_str(), _PC_CASE_SENSITIVE) != 1;
 #endif
+    if (ignore_case) add(true);
 }
 
 bool GitScope::matches(const string& path) const {
