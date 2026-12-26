@@ -118,7 +118,7 @@ int cli(int argc, char** argv) {
         if (!args.contains("budget")) args["budget"] = json::object{{"bytes",16384}};
         op = "context";
     }
-    if (seen.contains("--grouped") && !seen.contains("--compact")) throw Error("invalid_arguments");
+    if (seen.contains("--grouped")) seen.insert("--compact");
     if (seen.contains("--compact")) {
         for (auto flag : {"--graph", "--contrast", "--delta", "--memory", "--traces", "--changes",
                           "--task-map", "--architecture", "--impact-hops", "--retrieval"})
