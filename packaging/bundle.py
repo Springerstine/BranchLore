@@ -1,0 +1,555 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Build, verify and sign a repomem release bundle.
+
+  bundle.py build  [--target linux] [--out DIR]
+  bundle.py verify PATH [--manifest FILE] [--ed25519-public FILE --mldsa65-public FILE]
+  bundle.py sign   ARCHIVE --ed25519-key FILE --mldsa65-key FILE
+
+`build` compiles the current commit in a temporary directory and writes NAME.tar.gz and NAME.tar.gz.sha256.
+The same commit and toolchain give the same bytes, wherever the checkout is.
+A signature is a pair, Ed25519 and ML-DSA-65, over the manifest. Both must be valid.
+"""
+import argparse
+import gzip
+import hashlib
+import io
+import os
+from pathlib import Path
+import platform
+import re
+import shutil
+import stat
+import subprocess
+import sys
+import tarfile
+import tempfile
+import zlib
+
+ROOT = Path(__file__).resolve().parent.parent
+SUFFIX = ".tar.gz"
+ALGORITHMS = {"ed25519": "ED25519", "mldsa65": "ML-DSA-65"}
+
+# Reasons are checked facts about the source. Remove one only together with a tested build for that system.
+UNSUPPORTED = {
+    "macos": "repomem does not compile on macOS (src/adapters/embeddings.cpp uses st_mtim and st_ctim, which macOS "
+             "names st_mtimespec and st_ctimespec), and the install step in CMakeLists.txt sets the runtime path "
+             "with a CMake command that cannot edit macOS programs",
+    "windows": "repomem reads files through POSIX calls that Windows does not have (openat, O_NOFOLLOW, fdopendir, "
+               "fstatat, geteuid), and its protection against symlinks and shared state directories depends on them",
+}
+# Taken from the system that runs the bundle. Any other library must be in it, with its license.
+SYSTEM_LIBRARIES = {"libsqlite3.so.0", "libcrypto.so.3", "libz.so.1", "libgomp.so.1", "libstdc++.so.6",
+                    "libgcc_s.so.1", "libm.so.6", "libc.so.6"}
+# Library name before ".so" -> the license files that must come with it.
+BUNDLED = {
+    "libgit2": ["libgit2.COPYING"],
+    "libllama": ["llama.cpp.LICENSE"],
+    "libggml": ["llama.cpp.LICENSE", "ggml-notices.txt"],
+    "libggml-base": ["llama.cpp.LICENSE", "ggml-notices.txt"],
+    "libggml-cpu": ["llama.cpp.LICENSE", "ggml-notices.txt"],
+    "libtree-sitter": ["tree-sitter.LICENSE", "tree-sitter-unicode.LICENSE"],
+    "libboost_json": ["boost.LICENSE"],
+}
+TREE_SITTER = ("v0.25.10", "da6fe9beb4f7f67beb75914ca8e0d48ae48d6406")
+# Downloaded sources under build-deps/ that are used again when they are there.
+SOURCES = ["libgit2", "llama.cpp", "tree-sitter"] + [
+    f"grammars/tree-sitter-{name}" for name in ("c", "cpp", "ruby", "javascript", "python")]
+
+
+class Failure(Exception):
+    pass
+
+
+def sha256(stream):
+    digest = hashlib.sha256()
+    for block in iter(lambda: stream.read(1 << 20), b""):
+        digest.update(block)
+    return digest.hexdigest()
+
+
+def write_new(path, data):
+    try:
+        with open(path, "xb") as out:
+            out.write(data)
+    except FileExistsError:
+        raise Failure(f"{path} already exists") from None
+
+
+# --- Archive and manifest ---
+
+def files_in(directory):
+    """{relative name: path} of every file. Links and special files are refused, not followed."""
+    def stop(error):
+        raise error
+
+    found = {}
+    for base, folders, names in os.walk(directory, onerror=stop):
+        for name in folders + names:
+            path = Path(base, name)
+            mode = path.lstat().st_mode
+            if stat.S_ISREG(mode):
+                found[path.relative_to(directory).as_posix()] = path
+            elif not stat.S_ISDIR(mode):
+                raise Failure(f"{path} is a link or a special file")
+    return found
+
+
+def pack(directory, out, timestamp):
+    """Writes the archive and manifest of a directory. Only names, contents and the owner's x bit matter."""
+    directory, out = Path(directory), Path(out)
+    raw, lines = io.BytesIO(), []
+    with tarfile.open(fileobj=raw, mode="w", format=tarfile.USTAR_FORMAT) as tar:
+        for name, path in sorted(files_in(directory).items()):
+            data = path.read_bytes()
+            entry = tarfile.TarInfo(f"{directory.name}/{name}")
+            entry.size, entry.mtime = len(data), timestamp
+            entry.mode = 0o755 if path.stat().st_mode & stat.S_IXUSR else 0o644
+            tar.addfile(entry, io.BytesIO(data))
+            lines.append(f"{hashlib.sha256(data).hexdigest()}  {entry.name}\n")
+    packed = io.BytesIO()
+    with gzip.GzipFile(filename="", mode="wb", compresslevel=9, fileobj=packed, mtime=0) as stream:
+        stream.write(raw.getvalue())
+    archive = out / f"{directory.name}{SUFFIX}"
+    manifest = f"{hashlib.sha256(packed.getvalue()).hexdigest()}  {archive.name}\n" + "".join(lines)
+    read_manifest(manifest.encode())
+    write_new(archive, packed.getvalue())
+    write_new(f"{archive}.sha256", manifest.encode())
+    return archive
+
+
+def read_manifest(data):
+    """(archive name, its hash, {file: hash}). The format is that of sha256sum, with the archive first."""
+    entries = []
+    try:
+        text = data.decode("ascii")
+    except UnicodeDecodeError:
+        raise Failure("the manifest is malformed") from None
+    for line in text.splitlines(keepends=True):
+        match = re.fullmatch(r"([0-9a-f]{64})  ([A-Za-z0-9._+-]+(?:/[A-Za-z0-9._+-]+)*)\n", line)
+        if not match or {".", ".."} & set(match[2].split("/")):
+            raise Failure("the manifest is malformed")
+        entries.append((match[2], match[1]))
+    names = [name for name, _ in entries[1:]]
+    if not names or names != sorted(set(names)) or not entries[0][0].endswith(SUFFIX):
+        raise Failure("the manifest is malformed")
+    archive, digest = entries[0]
+    top = archive[:-len(SUFFIX)] + "/"
+    if "/" in archive or not all(name.startswith(top) for name in names):
+        raise Failure("the manifest is malformed")
+    return archive, digest, dict(entries[1:])
+
+
+def archived_hashes(path):
+    found = {}
+    try:
+        with tarfile.open(path, "r:gz") as tar:
+            for entry in tar:
+                if not entry.isreg() or entry.name in found:
+                    raise Failure(f"the archive has a repeated name, a link or a special entry: {entry.name!r}")
+                found[entry.name] = sha256(tar.extractfile(entry))
+    except (tarfile.TarError, EOFError, OSError, zlib.error) as error:
+        raise Failure(f"the archive cannot be read: {error}") from None
+    return found
+
+
+def check(path, manifest):
+    """Compares an archive, or a directory unpacked from it, with the bytes of its manifest."""
+    path = Path(path)
+    archive, digest, expected = read_manifest(manifest)
+    problems = []
+    if path.is_dir():
+        top = archive[:-len(SUFFIX)]
+        found = {}
+        for name, file in files_in(path).items():
+            with open(file, "rb") as stream:
+                found[f"{top}/{name}"] = sha256(stream)
+    else:
+        if path.name != archive:
+            problems.append(f"the manifest is for {archive}, not {path.name}")
+        with open(path, "rb") as stream:
+            if sha256(stream) != digest:
+                problems.append(f"changed: {archive}")
+        try:
+            found = archived_hashes(path)
+        except Failure as error:
+            raise Failure("; ".join([*problems, str(error)])) from None
+    problems += [f"missing: {name}" for name in sorted(expected.keys() - found.keys())]
+    problems += [f"not in the manifest: {name!r}" for name in sorted(found.keys() - expected.keys())]
+    problems += [f"changed: {name}" for name in sorted(expected.keys() & found.keys()) if expected[name] != found[name]]
+    if problems:
+        raise Failure("\n  ".join(["verification failed", *problems]))
+    return len(expected)
+
+
+# --- Signatures. All cryptography is done by the OpenSSL program. ---
+
+def openssl(program, *args, **options):
+    return subprocess.run([program, *map(str, args)], capture_output=True, **options)
+
+
+def require_algorithms(program):
+    """Runs before any key is opened, so that a tool without ML-DSA never makes or accepts half a signature."""
+    try:
+        listed = openssl(program, "list", "-signature-algorithms").stdout.decode(errors="replace")
+    except OSError as error:
+        raise Failure(f"cannot run {program}: {error.strerror}") from None
+    missing = [name for name in ALGORITHMS.values() if not re.search(rf"(?<![\w-]){name}(?![\w-])", listed)]
+    if missing:
+        raise Failure(f"{program} does not support {' and '.join(missing)}. OpenSSL 3.5 or later is needed (--openssl). "
+                      "Ed25519 alone is never used")
+
+
+def require_type(program, public, name):
+    shown = openssl(program, "pkey", "-pubin", "-in", public, "-text_pub", "-noout")
+    if shown.returncode or shown.stdout.split(b"\n", 1)[0] != f"{ALGORITHMS[name]} Public-Key:".encode():
+        raise Failure(f"the {name} key is not an {ALGORITHMS[name]} key, or cannot be read")
+
+
+def signature_is_valid(program, public, message, signature):
+    result = openssl(program, "pkeyutl", "-verify", "-rawin", "-pubin", "-inkey", public, "-in", message,
+                     "-sigfile", signature)
+    return result.returncode == 0 and b"Signature Verified Successfully" in result.stdout
+
+
+def signature_files(manifest):
+    return {name: Path(f"{manifest}.{name}.sig") for name in ALGORITHMS}
+
+
+def check_signatures(program, manifest, signatures, publics):
+    """`manifest` is bytes, so that what is checked here is what the caller goes on to use."""
+    require_algorithms(program)
+    with tempfile.TemporaryDirectory(prefix="branchlore-verify-") as folder:
+        folder = Path(folder)
+        (folder / "manifest").write_bytes(manifest)
+        for name in ALGORITHMS:
+            for kind, source in (("public", publics[name]), ("sig", signatures[name])):
+                try:
+                    (folder / f"{name}.{kind}").write_bytes(Path(source).read_bytes())
+                except OSError as error:
+                    raise Failure(f"cannot read {source}: {error.strerror}. Both signatures are required") from None
+            require_type(program, folder / f"{name}.public", name)
+            if not signature_is_valid(program, folder / f"{name}.public", folder / "manifest", folder / f"{name}.sig"):
+                raise Failure(f"the {ALGORITHMS[name]} signature is not valid. Both signatures are required")
+
+
+def private_key(path):
+    """The key's path, or a refusal. The contents are only ever read by OpenSSL."""
+    given = Path(os.path.abspath(path))
+    try:
+        resolved = given.resolve(strict=True)
+        mode = resolved.stat().st_mode
+    except OSError as error:
+        raise Failure(f"cannot read the key {path}: {error.strerror}") from None
+    if ROOT in given.parents or ROOT in resolved.parents:
+        raise Failure(f"the key {path} is inside the repository. Keep private keys outside it")
+    if not stat.S_ISREG(mode) or mode & 0o077:
+        raise Failure(f"the key {path} must be a file that only its owner can access (chmod 600)")
+    return resolved
+
+
+def sign(program, archive, keys):
+    require_algorithms(program)
+    keys = {name: private_key(keys[name]) for name in ALGORITHMS}
+    manifest = Path(f"{archive}.sha256")
+    data = manifest.read_bytes()
+    check(archive, data)
+    outputs = signature_files(manifest)
+    for path in outputs.values():
+        if path.exists():
+            raise Failure(f"{path} already exists")
+    with tempfile.TemporaryDirectory(prefix="branchlore-sign-") as folder:
+        folder = Path(folder)
+        (folder / "manifest").write_bytes(data)
+        publics, signatures = {}, {}
+        for name, key in keys.items():
+            publics[name], signatures[name] = folder / f"{name}.public", folder / f"{name}.sig"
+            public = openssl(program, "pkey", "-in", key, "-pubout")
+            if public.returncode:
+                raise Failure(f"OpenSSL cannot read the {name} key")
+            publics[name].write_bytes(public.stdout)
+            require_type(program, publics[name], name)
+            if openssl(program, "pkeyutl", "-sign", "-rawin", "-inkey", key, "-in", folder / "manifest",
+                       "-out", signatures[name]).returncode:
+                raise Failure(f"OpenSSL cannot sign with the {name} key")
+        check_signatures(program, data, signatures, publics)
+        written = []
+        try:
+            for name, path in outputs.items():
+                write_new(path, signatures[name].read_bytes())
+                written.append(path)
+        except (Failure, OSError):
+            for path in written:
+                path.unlink()
+            raise
+    return list(outputs.values())
+
+
+# --- Build ---
+
+def host():
+    return {"Linux": "linux", "Darwin": "macos", "Windows": "windows"}.get(platform.system(), platform.system())
+
+
+def require_target(target):
+    if target in UNSUPPORTED:
+        raise Failure(f"no bundle for {target}: {UNSUPPORTED[target]}")
+    if target != host():
+        raise Failure(f"a {target} bundle can only be built on {target}, not on {host()}")
+
+
+def run(*command, cwd=None, env=None, quiet=True):
+    """Output of a build step. On failure, the end of what it printed."""
+    result = subprocess.run([str(part) for part in command], cwd=cwd, env=env, text=True, errors="replace",
+                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT if quiet else None)
+    if result.returncode:
+        raise Failure(f"{Path(str(command[0])).name} failed:\n" + "\n".join(result.stdout.splitlines()[-25:]))
+    return result.stdout
+
+
+def git(*args, cwd=ROOT):
+    return run("git", "-C", cwd, *args, quiet=False).strip()
+
+
+def build_environment(source):
+    """A fixed locale, and compiler flags that keep the build directory and the time out of the results.
+
+    SOURCE_DATE_EPOCH is left unset because it makes llama.cpp's build drop AVX2 without a message.
+    """
+    env = {name: value for name, value in os.environ.items()
+           if name in ("PATH", "HOME", "CC", "CXX", "AR", "TMPDIR", "http_proxy", "https_proxy", "no_proxy")}
+    same = f"-ffile-prefix-map={source}=. -Werror=date-time"
+    prefix = source / "build-deps/tree-sitter-prefix/lib/pkgconfig"
+    return dict(env, LC_ALL="C", TZ="UTC", CFLAGS=same, CXXFLAGS=same, GRAMMAR_CFLAGS=same, PKG_CONFIG_PATH=str(prefix),
+                PYTHONDONTWRITEBYTECODE="1", GIT_TERMINAL_PROMPT="0")
+
+
+def prepare(source):
+    """Exports the commit, not the working tree, and copies sources that an earlier setup downloaded."""
+    source.mkdir()
+    exported = subprocess.run(["git", "-C", ROOT, "archive", "--format=tar", "HEAD"], check=True, stdout=subprocess.PIPE)
+    subprocess.run(["tar", "-xf", "-", "-C", source], input=exported.stdout, check=True)
+    for name in SOURCES:
+        have = ROOT / "build-deps" / name
+        if have.is_dir():
+            (source / "build-deps" / name).parent.mkdir(parents=True, exist_ok=True)
+            run("git", "clone", "-q", "--no-local", f"file://{have}", source / "build-deps" / name)
+
+
+def build_tree_sitter(source, env, jobs):
+    tag, commit = TREE_SITTER
+    code = source / "build-deps/tree-sitter"
+    if not code.is_dir():
+        run("git", "-c", "advice.detachedHead=false", "clone", "-q", "--depth", "1", "--branch", tag,
+            "https://github.com/tree-sitter/tree-sitter.git", code)
+    if git("rev-parse", "HEAD", cwd=code) != commit or git("status", "--porcelain", cwd=code):
+        raise Failure(f"unexpected source revision or local changes in {code.name}")
+    run("make", "-C", code, f"-j{jobs}", "install", f"PREFIX={source}/build-deps/tree-sitter-prefix",
+        env=dict(env, CFLAGS="-O3 " + env["CFLAGS"]))
+
+
+def linked_libraries(binary, env):
+    """{name: path} for each library the loader finds, except the loader itself."""
+    found = {}
+    for line in run("ldd", binary, env=env).splitlines():
+        match = re.fullmatch(r"\s*(\S+) => (\S+)(?: \(0x[0-9a-f]+\))?", line.replace("not found", "missing"))
+        if match:
+            found[match[1]] = match[2]
+    return found
+
+
+def collect(source, build, bundle, env):
+    """Installs the binary, its libraries and every license into the bundle."""
+    deps = source / "build-deps"
+    run("cmake", "--install", build, "--prefix", bundle, env=env)
+    search = ":".join(str(deps / part / "lib") for part in ("git", "llama", "tree-sitter-prefix"))
+    libraries = linked_libraries(bundle / "bin/repomem", dict(env, LD_LIBRARY_PATH=search))
+    (bundle / "lib").mkdir()
+    needed = set()
+    for name, path in libraries.items():
+        if name in SYSTEM_LIBRARIES:
+            continue
+        kind = name.split(".so")[0]
+        if kind not in BUNDLED or path == "missing":
+            raise Failure(f"the binary needs {name}, which is neither a known system library nor one with a license here")
+        shutil.copyfile(path, bundle / "lib" / name)
+        needed |= set(BUNDLED[kind])
+    absent = {kind for kind in BUNDLED if not any(name.split(".so")[0] == kind for name in libraries)}
+    if absent:
+        raise Failure(f"the binary was built without {', '.join(sorted(absent))}")
+    shutil.copyfile(source / "LICENSE", bundle / "LICENSE")
+    licenses = bundle / "licenses"
+    shutil.copytree(source / "packaging/licenses", licenses)
+    for name, path in {"libgit2.COPYING": "libgit2/COPYING", "llama.cpp.LICENSE": "llama.cpp/LICENSE",
+                       "tree-sitter.LICENSE": "tree-sitter/LICENSE",
+                       "tree-sitter-unicode.LICENSE": "tree-sitter/lib/src/unicode/LICENSE"}.items():
+        shutil.copyfile(deps / path, licenses / name)
+    grammars = sorted((deps / "grammars").glob("*.LICENSE"))
+    if len(grammars) != 5:
+        raise Failure("a grammar license is missing")
+    for path in grammars:
+        shutil.copyfile(path, licenses / path.name)
+    if not all((licenses / name).is_file() for name in needed):
+        raise Failure("a library license is missing")
+    return sorted(set(libraries) & SYSTEM_LIBRARIES), grammars
+
+
+def describe(bundle, source, env, system, grammars):
+    def first(*command):
+        return run(*command, env=env).splitlines()[0]
+
+    def revision(name):
+        return git("rev-parse", "HEAD", cwd=source / "build-deps" / name)
+
+    boost = next((bundle / "lib").glob("libboost_json.so.*")).name.split(".so.")[1]
+    commit = git("rev-parse", "HEAD")
+    text = f"""BranchLore repomem
+Source      : https://github.com/Springerstine/BranchLore, commit {commit}
+License     : GPL-3.0-or-later (LICENSE). Libraries keep their own licenses (licenses/).
+Build       : Release, llama.cpp on, Tree-sitter on, GPU layers 0, {host()} {platform.machine()}
+Rebuild     : python3 packaging/bundle.py build, at that commit
+
+TOOLCHAIN
+  {first(env.get("CC", "cc"), "--version")}
+  {first(env.get("CXX", "c++"), "--version")}
+  {first("ld", "--version")}
+  {first("cmake", "--version")}
+  Python {platform.python_version()}, zlib {zlib.ZLIB_RUNTIME_VERSION} (packing)
+
+LIBRARIES IN lib/
+  libgit2 {revision("libgit2")}
+  llama.cpp {revision("llama.cpp")}
+  tree-sitter {TREE_SITTER[0]} {TREE_SITTER[1]}
+  Boost.JSON {boost}, from the build system
+
+GRAMMARS IN THE BINARY
+  {", ".join(path.name[:-len(".LICENSE")] for path in grammars)}
+
+NEEDED FROM THE SYSTEM
+  {", ".join(system)}
+  On x86_64, embeddings also need a processor with AVX2, FMA, F16C and BMI2.
+
+RUN
+  Keep bin/ and lib/ together, and replace both when upgrading. LD_LIBRARY_PATH is not needed.
+  bin/repomem context --root REPO --state-dir PRIVATE_DIR --task "QUERY" --compact
+
+CHECK
+  packaging/bundle.py verify {bundle.name}{SUFFIX}
+  or, after unpacking next to it: sha256sum -c {bundle.name}{SUFFIX}.sha256
+"""
+    (bundle / "BUILD.txt").write_text(text, encoding="ascii")
+
+
+def unpack(archive, folder):
+    with tarfile.open(archive) as tar:
+        tar.extractall(folder, **({"filter": "data"} if hasattr(tarfile, "data_filter") else {}))
+
+
+def try_out(archive, folder):
+    """Runs the packed binary, with the build's own libraries out of reach."""
+    unpack(archive, folder)
+    binary = folder / archive.name[:-len(SUFFIX)] / "bin/repomem"
+    libraries = linked_libraries(binary, {"PATH": os.environ["PATH"]})
+    stray = [name for name, path in libraries.items()
+             if name not in SYSTEM_LIBRARIES and Path(path).parent.resolve() != (binary.parent.parent / "lib").resolve()]
+    if stray or "missing" in libraries.values():
+        raise Failure(f"the unpacked binary does not find its own libraries: {', '.join(stray)}")
+    code = folder / "code"
+    code.mkdir()
+    (code / "door.py").write_text("def open_door():\n    return 1\n")
+    answer = run(binary, "context", "--root", code, "--state-dir", folder / "state", "--task", "open_door",
+                 "--view", "explain", "--budget-bytes", "8192", env={})
+    if "door.py" not in answer or '"parsed":1' not in answer:
+        raise Failure("the unpacked binary does not answer a query with parsed code")
+
+
+def build_bundle(target, out, jobs):
+    require_target(target)
+    out = Path(out).absolute()
+    if git("status", "--porcelain"):
+        raise Failure("the working tree has changes. Commit them first, a bundle is made from a commit")
+    name = f"repomem-{git('rev-parse', 'HEAD')[:12]}-{target}-{platform.machine()}"
+    if (out / f"{name}{SUFFIX}").exists():
+        raise Failure(f"{out / name}{SUFFIX} already exists")
+    os.umask(0o022)
+    with tempfile.TemporaryDirectory(prefix="branchlore-bundle-") as folder:
+        folder = Path(folder).resolve()
+        if not re.fullmatch(r"[\w/.+-]+", str(folder)):
+            raise Failure(f"the temporary directory {folder} has a space or special character. Set TMPDIR to another")
+        source, bundle, build = folder / "source", folder / name, folder / "source/build"
+        env = build_environment(source)
+        print("preparing sources", file=sys.stderr)
+        prepare(source)
+        print("building libraries", file=sys.stderr)
+        run("sh", "cmake/build-local-libs.sh", cwd=source, env=env)
+        cache = (source / "build-deps/llama-build/CMakeCache.txt").read_text()
+        if platform.machine() == "x86_64" and "GGML_AVX2:BOOL=ON" not in cache:
+            raise Failure("llama.cpp was built without AVX2, which makes embeddings much slower")
+        build_tree_sitter(source, env, jobs)
+        run("sh", "cmake/build-local-grammars.sh", cwd=source, env=env)
+        print("building repomem", file=sys.stderr)
+        run("cmake", "-S", source, "-B", build, "-DCMAKE_BUILD_TYPE=Release", "-DBUILD_TESTING=OFF",
+            "-DBRANCHLORE_LLAMA=ON", "-DBRANCHLORE_TREE_SITTER=ON", "-DBRANCHLORE_BUNDLE=ON", env=env)
+        run("cmake", "--build", build, "--parallel", str(jobs), env=env)
+        system, grammars = collect(source, build, bundle, env)
+        describe(bundle, source, env, system, grammars)
+        if any(str(folder).encode() in path.read_bytes() for path in files_in(bundle).values()):
+            raise Failure("the build directory is in the results, so they would not be reproducible")
+        (folder / "out").mkdir()
+        archive = pack(bundle, folder / "out", int(git("show", "-s", "--format=%ct", "HEAD")))
+        check(archive, Path(f"{archive}.sha256").read_bytes())
+        shutil.rmtree(source)
+        (folder / "try").mkdir()
+        try_out(archive, folder / "try")
+        out.mkdir(parents=True, exist_ok=True)
+        for path in (archive, Path(f"{archive}.sha256")):
+            write_new(out / path.name, path.read_bytes())
+    return out / archive.name
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    commands = parser.add_subparsers(dest="command", required=True)
+    build = commands.add_parser("build", help="build the current commit into an archive and a manifest")
+    build.add_argument("--target", choices=("linux", "macos", "windows"), default=host())
+    build.add_argument("--out", default=ROOT / "build-bundle", help="output directory (default: build-bundle/)")
+    build.add_argument("--jobs", type=int, default=os.cpu_count() or 1)
+    verify = commands.add_parser("verify", help="compare an archive or an unpacked directory with its manifest")
+    verify.add_argument("path")
+    verify.add_argument("--manifest", help="default: PATH.sha256")
+    signer = commands.add_parser("sign", help="sign the manifest with both keys")
+    signer.add_argument("archive")
+    for name in ALGORITHMS:
+        verify.add_argument(f"--{name}-public", metavar="FILE", help=f"trusted {ALGORITHMS[name]} public key (PEM)")
+        signer.add_argument(f"--{name}-key", metavar="FILE", required=True,
+                            help=f"{ALGORITHMS[name]} private key (PEM), outside the repository")
+    for command in (verify, signer):
+        command.add_argument("--openssl", default="openssl", help="OpenSSL program, 3.5 or later")
+    args = parser.parse_args()
+    try:
+        if args.command == "build":
+            archive = build_bundle(args.target, args.out, args.jobs)
+            with open(archive, "rb") as stream:
+                print(f"{sha256(stream)}  {archive}")
+        elif args.command == "sign":
+            for path in sign(args.openssl, args.archive, {name: getattr(args, f"{name}_key") for name in ALGORITHMS}):
+                print(path)
+        else:
+            publics = {name: getattr(args, f"{name}_public") for name in ALGORITHMS}
+            if any(publics.values()) and not all(publics.values()):
+                raise Failure("give both public keys. One signature alone is never accepted")
+            manifest = Path(args.manifest or f"{args.path}.sha256")
+            data = manifest.read_bytes()
+            if all(publics.values()):
+                check_signatures(args.openssl, data, signature_files(manifest), publics)
+            count = check(args.path, data)
+            signed = "both signatures are valid" if all(publics.values()) else "signatures were NOT checked"
+            print(f"ok: {count} files match {manifest.name}; {signed}")
+    except (Failure, OSError, subprocess.CalledProcessError) as error:
+        print(f"bundle.py: {error}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
