@@ -246,6 +246,11 @@ class SliceTest(ProjectTest):
                     else:
                         self.assertEqual(self.slice("--symbol", "run")["path"], name)
 
+    def macos_ignores_case(self):
+        """Whether repomem ignores case here whatever the config says: on macOS, unless the volume is case-sensitive."""
+        (self.base / "probe").touch()
+        return sys.platform == "darwin" and (self.base / "PROBE").exists()
+
     def test_a_repository_that_ignores_case(self):
         """With core.ignorecase, Git ignores case in ignore rules on every system. Git itself is asked what it ignores."""
         off = ["", "[core]\n\tignorecase = false\n", "[core]\n\tignorecase = true\n\tignorecase = no\n",
@@ -254,6 +259,7 @@ class SliceTest(ProjectTest):
         on = ["[core]\n\tignorecase = true\n", "[CORE] IgnoreCase=Yes\n", "[core]\n\tignorecase\n", '[core]\nignorecase = "on" # x\n',
               "[core]\r\n\tignorecase = true\r\n", "[core]\n\tignorecase = false\n[a]\n\tb = c\n[core]\n\tignorecase = 1\n",
               "[core]\n\tignorecase = tr\\\nue\n", "\ufeff[core]\n\tignorecase = true"]
+        always = self.macos_ignores_case()
         for number, text in enumerate(off + on):
             with self.subTest(text):
                 self.root = self.base / f"case{number}"
@@ -269,13 +275,14 @@ class SliceTest(ProjectTest):
                     self.assertIn(check.returncode, (0, 1))
                     self.assertEqual(check.returncode == 0, number >= len(off) and name != "open.py")
                     # On a macOS disk that ignores case, repomem does too, whatever the setting.
-                    if check.returncode == 0 or (sys.platform == "darwin" and name != "open.py"):
+                    if check.returncode == 0 or (always and name != "open.py"):
                         self.slice("--path", name, error="blocked_path")
                     else:
                         self.assertEqual(self.slice("--path", name)["path"], name)
 
-    @unittest.skipIf(sys.platform == "darwin", "Git ignores case there anyway")
     def test_a_config_that_cannot_be_read_excludes_more(self):
+        if self.macos_ignores_case():
+            self.skipTest("repomem ignores case here anyway")
         self.write(".gitignore", "*.LOCAL.py\n")
         self.write("x.local.py", "def run():\n    return 1\n")
         subprocess.run(["git", "init", "-q", self.root], check=True)
