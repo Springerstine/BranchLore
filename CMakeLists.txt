@@ -150,6 +150,8 @@ if(BUILD_TESTING)
     set_tests_properties(${_name} PROPERTIES TIMEOUT 120)
   endforeach()
   add_test(NAME evaluation COMMAND Python3::Interpreter -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/evaluation.py")
+  add_test(NAME packaging COMMAND Python3::Interpreter -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/packaging.py")
+  set_tests_properties(packaging PROPERTIES TIMEOUT 60)
   add_test(NAME changes COMMAND Python3::Interpreter
     "${CMAKE_CURRENT_SOURCE_DIR}/tests/changes.py" $<TARGET_FILE:repomem> -v)
   add_test(NAME change_aware COMMAND Python3::Interpreter -B
