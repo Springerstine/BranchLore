@@ -20,6 +20,8 @@ struct Library {
     ~Library() { git_libgit2_shutdown(); }
 };
 
+void start_library() { static Library library; }
+
 struct Fd {
     int fd;
     explicit Fd(int fd) : fd(fd) {}
@@ -155,7 +157,7 @@ string git_identity(const fs::path& root, string& lineage, string& revision) {
 }
 
 GitScope::GitScope(const fs::path& root) {
-    static Library library;
+    start_library();
     identity = git_identity(root, lineage, head);
     // Borrow Git's ignore matcher, not its discovery, target config or worktree redirects.
     git_repository* raw = nullptr;
@@ -181,24 +183,35 @@ bool GitScope::ignored(const string& path) const {
     return result != 0;
 }
 
-json::object git_history(const fs::path& root, const Inventory& inv, const std::vector<const Span*>& selected) {
-    GitScope scope(root);
-    auto directory = root / ".git/objects";
-    json::object unknown{{"complete",false},{"reason","local_history_unavailable"}};
-    if (scope.head.size() != 40 || fs::symlink_status(directory).type() != fs::file_type::directory)
-        return unknown;
+ObjectStore::ObjectStore(const fs::path& root) {
+    start_library();
+    const auto directory = root / ".git/objects";
+    const Error refused("history_unavailable");
+    if (fs::symlink_status(directory).type() != fs::file_type::directory) throw refused;
     // Do not follow alternates, Git config, or a redirected object database.
     size_t count = 0;
-    for (const auto& entry : fs::recursive_directory_iterator(directory)) {
+    for (const auto& entry : fs::recursive_directory_iterator(directory))
         if (++count > 100000 || entry.is_symlink() || entry.path().filename() == "alternates" ||
-            (!entry.is_directory() && !entry.is_regular_file())) return unknown;
-    }
+            (!entry.is_directory() && !entry.is_regular_file())) throw refused;
     git_odb* raw = nullptr;
-    if (git_odb_open(&raw,directory.c_str()) < 0) return unknown;
-    std::unique_ptr<git_odb,decltype(&git_odb_free)> odb(raw,git_odb_free);
+    if (git_odb_open(&raw,directory.c_str()) < 0) throw refused;
+    objects.reset(raw);
     git_repository* wrapped = nullptr;
-    if (git_repository_wrap_odb(&wrapped,raw) < 0) return unknown;
-    std::unique_ptr<git_repository,decltype(&git_repository_free)> repository(wrapped,git_repository_free);
+    if (git_repository_wrap_odb(&wrapped,raw) < 0) throw refused;
+    repo.reset(wrapped);
+}
+
+json::object git_history(const fs::path& root, const Inventory& inv, const std::vector<const Span*>& selected) {
+    GitScope scope(root);
+    json::object unknown{{"complete",false},{"reason","local_history_unavailable"}};
+    if (scope.head.size() != 40) return unknown;
+    std::optional<ObjectStore> store;
+    try {
+        store.emplace(root);
+    } catch (const Error&) {
+        return unknown;
+    }
+    auto* wrapped = store->repository();
     git_oid oid{};
     if (git_oid_fromstr(&oid,scope.head.c_str()) < 0) return unknown;
     std::set<string> paths;

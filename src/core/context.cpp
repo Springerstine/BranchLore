@@ -106,6 +106,14 @@ Request validate(string_view op, const json::object& args) {
     if (args.contains("view")) r.view = text("view");
     r.to = text("to");
     const bool chain = r.view == "path" || r.view == "explain";
+    if (auto* on = args.if_contains("records")) r.records = on->as_bool();
+    r.since = text("since");
+    if (auto mode = text("since_mode"); !mode.empty()) {
+        if (r.since.empty()) throw UsageError("invalid_arguments", "A mode for changed files needs a ref to compare with.");
+        r.only_changed = mode == "only";
+    }
+    if (!r.since.empty() && r.view != "find_code" && r.view != "symbol_history")
+        throw UsageError("invalid_arguments", "Only views find_code and symbol_history can prefer what changed since a ref.");
     if (args.contains("to") != (r.view == "path"))
         throw UsageError("invalid_arguments", "View path needs to, the destination symbol. Other views do not take it.");
     if (chain) {
@@ -245,12 +253,18 @@ public:
     }
 };
 
+json::object describe(const Request& req, const Branch& branch) {
+    return {{"ref", branch.ref}, {"commit", branch.commit}, {"base", branch.base},
+            {"mode", req.only_changed ? "only" : "prefer"}, {"changed", branch.files.size()}};
+}
+
 json::object compact_answer(const Inventory& inv, const Request& req, const Embeddings& model, bool grouped,
-                            const std::vector<const Span*>& spans) {
+                            const std::vector<const Span*>& spans, const Branch* branch) {
     json::object packet{{"mode", model.reason.empty() ? "hybrid" : "lexical_only"}};
     if (!grouped || inv.excluded) packet["excluded"] = inv.excluded;
     if (!grouped || inv.partial) packet["partial_paths"] = inv.partial;
     packet["omitted"] = spans.size();
+    if (branch) packet["since"] = json::object{{"commit", branch->commit}, {"changed", branch->files.size()}};
     auto key = grouped ? "rows" : "lines";
     packet[key] = json::array{};
     if (!model.reason.empty() && model.reason != "model_not_configured") packet["reason"] = model.reason;
@@ -302,7 +316,7 @@ json::object compact_answer(const Inventory& inv, const Request& req, const Embe
     if (req.around && packet.contains("omitted") && packet.at("omitted").to_number<int64_t>() > 0) {
         Request bare = req;
         bare.around = 0;
-        auto fallback = compact_answer(inv, bare, model, grouped, spans);
+        auto fallback = compact_answer(inv, bare, model, grouped, spans, branch);
         if (fallback.at(grouped ? "rows" : "lines").as_array().size() >
             packet.at(grouped ? "rows" : "lines").as_array().size())
             return fallback;
@@ -358,6 +372,12 @@ json::object answer(Database& db, const Project& project, const Request& req, co
         if (project.list_excluded) packet["excluded_entries"] = excluded_entries(inv);
         return packet;
     }
+    std::optional<Branch> branch;
+    if (!req.since.empty() && project.retrieval.starts_with("graph"))
+        throw UsageError("invalid_arguments", "Graph retrieval does not rank files, so it cannot prefer what changed since a ref.");
+    if (!req.since.empty()) branch = branch_changes(project.root, inv, req.since);
+    const Branch* changed = branch ? &*branch : nullptr;
+    if (changed && !project.compact) packet["since"] = describe(req, *changed);
     json::array errors;
     // The reports do not depend on the ranking, so they come first and show how much room it has.
     constexpr size_t frame = string_view(R"({"id":"e","kind":"source","path":,"start":,"end":,"text":,"handle":""})").size() + 32;
@@ -419,7 +439,7 @@ json::object answer(Database& db, const Project& project, const Request& req, co
         // The structure report starts from the leading files and leaves an unknown amount of room.
         room.bytes = structured || used > budget ? 0 : budget - used;
     }
-    auto spans = select(index, req, inv, query, errors, project.retrieval, room);
+    auto spans = select(index, req, inv, query, errors, project.retrieval, room, changed);
     Statement row(db, "SELECT body,handle FROM spans WHERE path=? AND line=?");
     // The stored row of a cited line gives its handle, and must hold what the file says.
     auto stored_handle = [&](const Span& s) {
@@ -441,7 +461,7 @@ json::object answer(Database& db, const Project& project, const Request& req, co
             if (hit == spans.end()) throw Error("invalid_focus");
             spans = {*hit};
         }
-        return compact_answer(inv, req, model, project.grouped, spans);
+        return compact_answer(inv, req, model, project.grouped, spans, changed);
     }
     if (!errors.empty()) packet["errors"] = std::move(errors);
     packet["decisions"] = json::array{};
@@ -473,6 +493,11 @@ json::object answer(Database& db, const Project& project, const Request& req, co
         checks(db,inv,packet,project.traces,spans,index);
         if (project.changes) packet["changes"] = std::move(changes);
         if (project.architecture) packet["architecture"] = std::move(architecture);
+        if (req.records && !req.explore && project.retrieval != "graph") {
+            // They take only what leaves room for the other fields and for some evidence.
+            const size_t used = json_size(packet) + 1024, limit = std::min<size_t>(budget / 4, budget > used ? budget - used : 0);
+            if (auto why = records(inv, req.task, spans, limit); !why.empty()) packet["records"] = std::move(why);
+        }
         if (project.retrieval == "graph") spans.clear();
         if (project.delta) packet["receipt"] = string(32,'0');
     }

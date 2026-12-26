@@ -60,7 +60,7 @@ object refusal(const Error& error, const Operation* op, const Project& project) 
     const string_view code = error.what();
     const bool invalid = code.starts_with("invalid_") || code == "unsupported_view" || code == "too_many_terms" ||
                          code == "budget_too_small" || code == "blocked_path" || code == "symbol_not_found" ||
-                         code == "no_definition";
+                         code == "no_definition" || code == "unknown_ref" || code == "since_requires_git";
     if (auto* text = data.if_contains("message")) message += ": " + string(text->as_string());
     if (auto* names = data.if_contains("valid_arguments")) message += " Valid arguments: " + joined(*names) + ".";
     data.erase("message");

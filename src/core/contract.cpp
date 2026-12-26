@@ -74,6 +74,13 @@ const Parameter drawn = text("task", "--task", max_line, "Words or names to draw
 const Parameter scope = text("scope", "--scope", 2048, "Search only this project-relative directory.", "invalid_scope", "DIR");
 const Parameter focus = text("focus", "--focus", 2060, "Return only this match, as path:line from an earlier answer.",
                              "invalid_focus", "PATH:LINE");
+const Parameter since = text("since", "--since", 256, "Prefer files that changed since a branch started, by its base ref: "
+                                                      "a branch, tag or commit such as main or HEAD~3. Counts uncommitted "
+                                                      "changes. Later changes weigh more.", "invalid_ref", "REF");
+const Parameter since_mode{.key = "since_mode", .flag = "--since-mode", .kind = Kind::choice, .choices = {"prefer", "only"},
+    .fallback = "prefer", .value = "MODE", .about = "prefer ranks changed files higher. only leaves out all others. Needs since."};
+const Parameter records{.key = "records", .flag = "--records", .kind = Kind::toggle, .choices = {"on", "off"}, .fallback = "on",
+    .value = on_off, .about = "Add decision records and design documents that name the files or symbols found."};
 const Parameter phase = text("phase", "--phase", 64, "A label that is copied to the answer.");
 const Parameter receipt = text("prior_receipt", "--prior-receipt", 128, "The receipt of the answer you already have.",
                                "invalid_arguments", "ID");
@@ -141,20 +148,21 @@ const Uses toggles{{&graph, in_cli | without_compact}, {&contrasted, in_cli | wi
     {&architecture, in_cli | without_compact}, {&impact_hops, in_cli | without_compact}};
 const Uses ordinary{{&anchors, both | without_compact}, {&phase, both | without_compact},
     {&proposed, both | without_compact}, {&receipt, both | without_compact | with_delta}};
+const Uses branch{{&since, both}, {&since_mode, both}};
 const Uses compact_only{{&scope, both | with_compact}, {&around, both | with_compact}, {&focus, both | with_grouped}};
 const Uses layout{{&compact, in_cli}, {&grouped, in_cli}};
 const Uses written{{&as_json, in_cli}};
 const Uses large{{&budget, both, "16384"}, {&tokens, in_cli}};
 
 const Operation search{"search", "search", "Find source lines. Returns [path, first line, text] rows.",
-    join({{{&task, both | required}}, compact_only})};
+    join({{{&task, both | required}}, branch, compact_only})};
 
 const std::vector<Operation> table{
     {"context", "context", "Find cited source lines for a question or a name.",
      join({{{&task, both | required}}, limit, {{&view, both | without_compact}, {&to, both | without_compact}}, ordinary,
-           {{&retrieval, both | without_compact}}, layout, compact_only, toggles, place, written})},
+           {{&retrieval, both | without_compact}, {&records, both | without_compact}}, branch, layout, compact_only, toggles, place, written})},
     {"explore", {}, "Find source lines, and add the next steps and an explanation of the symbol.",
-     join({{{&task, in_cli | required}}, limit, {{&view, in_cli}}, ordinary, toggles, place, written})},
+     join({{{&task, in_cli | required}}, limit, {{&view, in_cli}}, branch, ordinary, toggles, place, written})},
     {"expand", "expand", "Read the current text of lines by their handles.",
      join({{{&handles, both | required}}, limit, place, written})},
     {"slice", "read_symbol", "Read one function, type or range of lines in full, up to the budget.",
@@ -647,7 +655,14 @@ object problem(const Error& failure, const Operation* op, const Project& project
             {"invalid_model_path", "The model must be an absolute path."},
             {"invalid_root", "The root must be an existing directory."},
             {"input_inside_root", "The input or output file must be outside the project."},
+            {"history_limit", "The history between the ref and HEAD is too large to read. Use a later ref."},
+            {"history_unavailable", "The Git history cannot be read here. Only a plain repository is supported: SHA-1, with "
+                                    "its own objects and all of them present."},
+            {"invalid_ref", "Give one branch, tag or commit, optionally with ~N or ^N. Ranges and options are not accepted."},
             {"interactive_required", "A person has to run this in a terminal and confirm it."},
+            {"shallow_history", "This is a shallow clone without the commits that are needed. Run \"git fetch --unshallow\", or "
+                                "use a later ref."},
+            {"since_requires_git", "Comparing with a ref needs a Git repository at the root."},
             {"snapshot_changed", "Files changed during the request. Try again."},
             {"no_definition", "No definition is around this line. Give an end line to read lines as they are."},
             {"state_inside_root", "The state directory must be outside the project."},
@@ -656,7 +671,9 @@ object problem(const Error& failure, const Operation* op, const Project& project
             {"symbol_not_found", "No indexed source file defines this name. Search for it with context, or give a path alone "
                                  "to list what a file defines."},
             {"too_many_terms", "Use at most 128 different words."},
+            {"unknown_ref", "The repository has no commit with this name. Fetch it first if it is on a remote."},
             {"unknown_revision", "There is no decision with this ID. List them with \"repomem inspect\"."},
+            {"unrelated_history", "The ref and HEAD have no common commit."},
             {"unsupported_schema", "A newer version of BranchLore wrote this index. Use that version."},
         };
         if (auto text = advice.find(code); text != advice.end()) result["message"] = text->second;

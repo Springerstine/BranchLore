@@ -564,7 +564,8 @@ std::vector<std::pair<File*, const Passage*>> passages(std::deque<File>& files, 
 }
 
 std::vector<const Span*> select(Index& index, const Request& req, const Inventory& inv,
-                                const std::vector<float>& query, json::array& errors, const string& retrieval, Room room) {
+                                const std::vector<float>& query, json::array& errors, const string& retrieval, Room room,
+                                const Branch* branch) {
     std::vector<const Span*> selected;
     if (!req.handles.empty()) {
         for (const auto& handle : req.handles) {
@@ -590,6 +591,18 @@ std::vector<const Span*> select(Index& index, const Request& req, const Inventor
                (tail.size() == path.size() || exact.find('/') == string::npos) &&
                std::ranges::equal(tail, exact, {}, fold);
     };
+    // The files that may be cited.
+    auto allowed = [&](string_view path) { return !req.only_changed || !branch || branch->files.contains(path); };
+    // Moves what changed forward in a ranking.
+    auto prefer = [&](auto& ranked, auto path_of) {
+        if (!branch) return;
+        std::vector<std::pair<double, size_t>> places;
+        for (size_t i = 0; i < ranked.size(); ++i) places.emplace_back(branch->weigh(path_of(ranked[i]), i), i);
+        std::ranges::sort(places);
+        auto old = ranked;
+        for (size_t i = 0; i < places.size(); ++i) ranked[i] = old[places[i].second];
+    };
+    auto path_of_file = [](const File* file) { return file->path; };
     std::deque<File> files;
     std::unordered_map<string_view, File*> by_path;
     auto file_at = [&](string_view path) -> File& {
@@ -603,10 +616,11 @@ std::vector<const Span*> select(Index& index, const Request& req, const Inventor
     };
     if (retrieval != "dense" || query.empty())
         for (size_t i = 0; i < index.lexical.size(); ++i)
-            file_at(index.lexical[i]).score += 1 / (k + i + 1);
+            if (allowed(index.lexical[i])) file_at(index.lexical[i]).score += 1 / (k + i + 1);
     File* current = nullptr;
     for (size_t i = 0; i < index.spans.size(); ++i) {
         const auto& span = index.spans[i];
+        if (!allowed(span.path)) continue;
         if (!current || current->path != span.path) {
             current = &file_at(span.path);
             current->first_span = i;
@@ -626,7 +640,7 @@ std::vector<const Span*> select(Index& index, const Request& req, const Inventor
     if (!loaded) {
         for (auto it = inv.files.lower_bound(req.prefix);
              it != inv.files.end() && it->first.starts_with(req.prefix); ++it)
-            if (named(it->first)) file_at(it->first);
+            if (named(it->first) && allowed(it->first)) file_at(it->first);
         for (auto& file : files)
             if (auto it = inv.files.find(string(file.path)); it != inv.files.end()) file.source = &it->second;
     }
@@ -682,6 +696,7 @@ std::vector<const Span*> select(Index& index, const Request& req, const Inventor
         std::ranges::sort(order, [](const File* a, const File* b) {
             return a->score == b->score ? a->path < b->path : a->score > b->score;
         });
+        prefer(order, path_of_file);
         for (auto* file : order) for (int line : file->matches) pick(file, line);
     } else {
         // Breadth first for the leading files, then deeper citations on the
@@ -693,6 +708,8 @@ std::vector<const Span*> select(Index& index, const Request& req, const Inventor
             if (a->top != b->top) return a->top > b->top;
             return a->score == b->score ? a->path < b->path : a->score > b->score;
         });
+        prefer(order, path_of_file);
+        prefer(best, [](const auto& item) { return item.first->path; });
         auto second_line = [](const File* file) {
             if (file->caller >= 0 && !file->lines[file->caller].placed) return file->caller;
             for (int line : file->extras) if (!file->lines[line].placed) return line;
@@ -769,7 +786,8 @@ std::vector<const Span*> select(Index& index, const Request& req, const Inventor
             auto name = text.substr(start, pos - start);
             while (!name.empty() && string_view(".,;:)`'\"").find(name.back()) != string_view::npos)
                 name.remove_suffix(1);
-            if (name.find('.') == string_view::npos || name == file->path || !name.starts_with(req.prefix)) continue;
+            if (name.find('.') == string_view::npos || name == file->path || !name.starts_with(req.prefix) || !allowed(name))
+                continue;
             if (auto known = by_path.find(name); known != by_path.end()) {
                 linked.insert(known->first);
                 continue;
