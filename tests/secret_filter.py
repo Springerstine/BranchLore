@@ -4,6 +4,7 @@ list of excluded entries.
 Every credential here is made up and put together at run time, so this file has none in it.
 Set BRANCHLORE_PREVIOUS_EXE to an earlier build to run the tests that share a database with it.
 """
+import errno
 import json
 import os
 from pathlib import Path
@@ -495,15 +496,28 @@ class SecretFilter(unittest.TestCase):
         (self.root / "latin.txt").write_bytes(b"caf\xe9\n")
         (self.root / "big.txt").write_bytes(b"a\n" * (2 * 1024 * 1024 + 1))
         (self.root / "long.txt").write_text("short\n\n" + "a" * 5000 + "\n")
-        deep = self.root / "/".join("d" * 200 for _ in range(11))
-        deep.mkdir(parents=True)
-        with open(os.fsencode(self.root) + b"/odd\\\xff\n.txt", "w") as file:
-            file.write("plain\n")
+        # One level at a time, because macOS takes at most 1,024 bytes in one path.
+        at = os.open(self.root, os.O_RDONLY)
+        for _ in range(11):
+            os.mkdir("d" * 200, dir_fd=at)
+            below = os.open("d" * 200, os.O_RDONLY, dir_fd=at)
+            os.close(at)
+            at = below
+        os.close(at)
+        odd = {"odd\\\\\\xff\n.txt": {"reason": "name_not_utf8", "path_escaped": True}}
+        try:
+            with open(os.fsencode(self.root) + b"/odd\\\xff\n.txt", "w") as file:
+                file.write("plain\n")
+        except OSError as error:
+            # APFS has no such names.
+            if sys.platform != "darwin" or error.errno != errno.EILSEQ:
+                raise
+            odd = {}
         found = self.listed()
         too_long = [path for path in found if len(path) > 2048]
         self.assertEqual([found.pop(path) for path in too_long], [{"directory": True, "reason": "path_too_long"}])
         folder = {"directory": True}
-        self.assertEqual(found, {
+        self.assertEqual(found, odd | {
             ".git": folder | {"reason": "hidden_name"},
             ".gitignore": {"reason": "hidden_name"},
             "vendor": folder | {"reason": "blocked_name"},
@@ -518,7 +532,6 @@ class SecretFilter(unittest.TestCase):
             "latin.txt": {"reason": "not_utf8"},
             "big.txt": {"reason": "too_large"},
             "long.txt": {"reason": "long_line", "line": 3},
-            "odd\\\\\\xff\n.txt": {"reason": "name_not_utf8", "path_escaped": True},
         })
 
     def test_list_gives_rule_and_line_but_no_value(self):

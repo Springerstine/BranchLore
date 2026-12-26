@@ -84,16 +84,19 @@ string(REPLACE ";" ":" _repomem_build_rpath_text "${_repomem_checked}")
 if(_repomem_build_rpath_text MATCHES "(^|:)$" OR _repomem_build_rpath_text MATCHES "::")
   message(FATAL_ERROR "BUILD_RPATH contains an empty entry: '${_repomem_build_rpath_text}'")
 endif()
-if(APPLE)
-  set(_repomem_install_rpath "@loader_path:@loader_path/../lib")
-else()
-  # Keep the dollar escaped so CMake does not treat ORIGIN as a variable.
-  set(_repomem_install_rpath "\$ORIGIN:\$ORIGIN/../lib")
-endif()
+# Keep the dollar escaped so CMake does not treat ORIGIN as a variable.
+set(_repomem_install_rpath "\$ORIGIN:\$ORIGIN/../lib")
 if(_repomem_install_rpath STREQUAL "" OR _repomem_install_rpath MATCHES "(^|:)$" OR _repomem_install_rpath MATCHES "::")
   message(FATAL_ERROR "INSTALL_RPATH contains an empty entry")
 endif()
-if(_repomem_checked)
+if(APPLE)
+  # A Mach-O program has one load command for each directory, which CMake writes and edits correctly itself.
+  set_target_properties(repomem PROPERTIES
+    BUILD_RPATH "${_repomem_checked}"
+    INSTALL_RPATH "@loader_path;@loader_path/../lib"
+    BUILD_WITH_INSTALL_RPATH ${BRANCHLORE_BUNDLE}
+    INSTALL_RPATH_USE_LINK_PATH FALSE)
+elseif(_repomem_checked)
   list(REMOVE_DUPLICATES _repomem_checked)
   string(REPLACE ";" ":" _repomem_build_rpath_text "${_repomem_checked}")
   # CMake appends a trailing colon to BUILD_RPATH, which is an empty entry.
@@ -108,11 +111,13 @@ if(_repomem_checked)
 endif()
 include(GNUInstallDirs)
 install(TARGETS repomem RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
-install(CODE "
+if(NOT APPLE)
+  install(CODE "
   file(RPATH_SET
     FILE \"\$ENV{DESTDIR}\${CMAKE_INSTALL_PREFIX}/${CMAKE_INSTALL_BINDIR}/repomem\"
     NEW_RPATH \"${_repomem_install_rpath}\")
 ")
+endif()
 
 include(CTest)
 if(BUILD_TESTING)
@@ -121,7 +126,7 @@ if(BUILD_TESTING)
   target_compile_features(snapshot_test PRIVATE cxx_std_20)
   target_include_directories(snapshot_test PRIVATE src "${PROJECT_BINARY_DIR}/generated")
   target_link_libraries(snapshot_test PRIVATE SQLite3::SQLite3 Boost::json OpenSSL::Crypto libgit2::libgit2package)
-  if(_repomem_checked)
+  if(_repomem_checked AND NOT APPLE)
     set_target_properties(snapshot_test PROPERTIES SKIP_BUILD_RPATH TRUE)
     target_link_options(snapshot_test PRIVATE "-Wl,-rpath,${_repomem_build_rpath_text}")
   endif()
@@ -131,7 +136,7 @@ if(BUILD_TESTING)
     target_compile_features(parser_memory_test PRIVATE cxx_std_20)
     target_include_directories(parser_memory_test PRIVATE src)
     target_link_libraries(parser_memory_test PRIVATE ${archives} PkgConfig::TREE_SITTER)
-    if(_repomem_checked)
+    if(_repomem_checked AND NOT APPLE)
       set_target_properties(parser_memory_test PROPERTIES SKIP_BUILD_RPATH TRUE)
       target_link_options(parser_memory_test PRIVATE "-Wl,-rpath,${_repomem_build_rpath_text}")
     endif()
