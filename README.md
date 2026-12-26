@@ -876,8 +876,10 @@ For **trusted, local** Qwen3-Embedding-0.6B Q8 single-file GGUF weights, add
 Run `python3 tests/first_slice.py build/repomem --model /absolute/path/to/model.gguf -v`
 to include the real-model case (paraphrase ranking and stored L2 norms).
 Without usable weights, `mode=lexical_only` includes a reason and remediation.
-With weights, file BM25 and exhaustive normalized line-vector cosine ranks
-are fused with reciprocal rank (k=60). Document vectors include the relative
+With weights, `hybrid` orders files by the sum of two parts that count the same:
+the word score of the best line, and the cosine of the best line above a floor,
+each divided by that of the best file. Files with the same sum are ordered by the
+reciprocal ranks (k=60) of BM25 and cosine. Document vectors include the relative
 path and the source line. Dense and hybrid ranking drop dense-only files
 whose best line cosine is below the calibrated 0.42 floor, so an
 unanswerable query can return empty evidence. Lexical hits always survive

@@ -660,6 +660,7 @@ std::vector<const Span*> select(Index& index, const Request& req, const Inventor
     for (const auto& file : files) corpus_lines += static_cast<int>(file.lines.size());
     ranker.weigh(partial[0], corpus_lines);
 
+    constexpr double min_dense = 0.42;      // The least cosine of a file that only its meaning finds.
     std::vector<File*> order;
     for (auto& file : files) if (!file.lines.empty()) order.push_back(&file);
     if (!query.empty()) {
@@ -669,7 +670,6 @@ std::vector<const Span*> select(Index& index, const Request& req, const Inventor
         // Unanswerable queries otherwise keep every file: cosine RRF scores every
         // spanned path. Drop dense-only files below a calibrated floor so empty
         // queries can refuse, while lexical hits and strong paraphrases remain.
-        constexpr double min_dense = 0.42;
         double peak = order.empty() ? -2 : order.front()->cosine;
         bool any_lexical = std::ranges::any_of(order, [](const File* file) { return file->score > 0; });
         size_t rank = 0;
@@ -708,6 +708,20 @@ std::vector<const Span*> select(Index& index, const Request& req, const Inventor
             if (a->top != b->top) return a->top > b->top;
             return a->score == b->score ? a->path < b->path : a->score > b->score;
         });
+        if (!query.empty()) {
+            // Words and meaning count the same. Their scales differ, so each is measured against the best file.
+            double words = 1, meaning = min_dense + 0.01;
+            for (const auto* file : order) {
+                words = std::max(words, static_cast<double>(file->top));
+                meaning = std::max(meaning, file->cosine);
+            }
+            auto both = [&](const File* file) {
+                return file->top / words + std::max(0.0, file->cosine - min_dense) / (meaning - min_dense);
+            };
+            std::ranges::stable_sort(order, [&](const File* a, const File* b) {
+                return a->named != b->named ? a->named : both(a) > both(b);
+            });
+        }
         prefer(order, path_of_file);
         prefer(best, [](const auto& item) { return item.first->path; });
         auto second_line = [](const File* file) {
