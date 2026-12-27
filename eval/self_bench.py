@@ -16,7 +16,7 @@ from exact_edit import replace_exact
 
 REPO = Path(__file__).resolve().parents[1]
 TASKS = {"ambiguous_match": "eval/exact_edit.py", "invalid_tool": "src/mcp/server.cpp",
-         "stale_handle": "src/core/context.cpp"}
+         "stale_handle": "src/core/select.cpp"}
 BUDGET = 4096
 
 
