@@ -518,7 +518,9 @@ clients may use a different top-level configuration key.
 The server waits for newline-delimited JSON-RPC on stdin, not HTTP. Use
 protocol `2025-06-18`: `initialize`, `notifications/initialized`, then
 `tools/list` and `tools/call`. Close stdin to exit. The client cannot change
-the root, model or state directory through a tool call.
+the root, model or state directory through a tool call. A request line longer
+than 65,536 bytes is refused with `request_too_large`, and the server keeps
+reading.
 
 | Tool | Example arguments or contract |
 |---|---|
@@ -679,15 +681,15 @@ so they stay indexed.
 
 When an indexed file becomes excluded, its text is also erased from the database
 file: from the search index, from stored receipts and from unused space. The
-first `index`, `status`, `context`, `expand` or `explore` after an upgrade does
-the same once for text that an older build left behind, and `rebuild` and
-`purge` do it too. `slice` and `impact` erase it before they answer, but leave text
-from an older build to those commands. This rewrites the file with `VACUUM` after the answer is
-ready, which took about 0.2 seconds for a 9 MiB database, 2 seconds for 83 MiB
-and 5 seconds for 218 MiB. It needs free disk space for a second copy, and extra
-memory of up to that size. If the rewrite fails, for example without enough
-space or while another program reads the database, the answer is still returned
-and the next of these commands tries again. Decisions and reports are kept. If
+first command that scans the project does this before it answers, including when
+that command then fails. The first `index`, `status`, `context`, `expand` or
+`explore` after an upgrade does the same once for text that an older build left
+behind, and `rebuild` and `purge` do it too. This rewrites the file with `VACUUM`
+after the excluded text is committed, which took about 0.2 seconds for a 9 MiB
+database, 2 seconds for 83 MiB and 5 seconds for 218 MiB. It needs free disk
+space for a second copy, and extra memory of up to that size. If the rewrite
+fails, for example without enough space or while another program reads the
+database, the command still finishes and the next of these commands tries again. Decisions and reports are kept. If
 an older build changes the index later, the next command erases once more.
 Copies outside the database, such as backups and blocks that the disk has not
 yet reused, are not erased. A deleted file leaves the index without this
@@ -744,6 +746,7 @@ each path that `excluded` and `partial_paths` count:
 | `symlink`, `hard_link`, `special_file`, `nested_repository` | Links, devices, sockets and pipes, and folders with their own `.git` |
 | `binary`, `not_utf8` | The content has a NUL byte or is not UTF-8 |
 | `too_large`, `path_too_long`, `name_not_utf8` | Over 4 MiB, over 2,048 bytes, or a name that is not UTF-8 |
+| `unreadable` | The file or folder could not be opened because permission was denied. It is left out unread |
 | `long_line` | The file is indexed except for lines over 4,096 bytes. `line` is the first of them |
 
 It never shows the matched value or any text from the file. Only the first match
