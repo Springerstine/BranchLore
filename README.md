@@ -603,7 +603,8 @@ evaluates ignore rules without opening project config. BranchLore reads Git
 configuration as text: `core.ignorecase` and `core.excludesFile` from
 `.git/config`, `.git/config.worktree`, global files (`~/.gitconfig` and
 `$XDG_CONFIG_HOME/git/config` or `~/.config/git/config`), system
-configuration, and `GIT_CONFIG_*` variables, in Git's order. With
+configuration, `GIT_CONFIG_COUNT` with `GIT_CONFIG_KEY_n` and
+`GIT_CONFIG_VALUE_n`, and `GIT_CONFIG_PARAMETERS`, in Git's order. With
 `core.ignorecase`, a rule also covers names that differ from it only in
 letter case, as in Git. The same applies on a macOS volume that is not
 case-sensitive. On macOS a rule also covers names that encode accents
@@ -611,7 +612,8 @@ differently. The rules of `.gitignore` come before those of
 `.git/info/exclude`, as in Git. Linked worktrees are rejected, not followed.
 
 If a configuration file cannot be read safely or includes another one,
-BranchLore does not open the included file. Letter case is then ignored, and
+BranchLore does not open the included file. The same applies if
+`GIT_CONFIG_PARAMETERS` is malformed. Letter case is then ignored, and
 every path is left out, because the unread file may name more ignore rules
 or turn a setting off. `core.excludesFile` replaces the default ignore file
 `~/.config/git/ignore` or `$XDG_CONFIG_HOME/git/ignore`. An empty value

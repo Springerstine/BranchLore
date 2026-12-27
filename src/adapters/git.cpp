@@ -304,6 +304,88 @@ void take_pair(GitSettings& into, const char* key, const char* value) {
     into.values[lower(string(key))] = value;
 }
 
+bool config_space(char c) {
+    return c == ' ' || c == '\t' || c == '\n' || c == '\v' || c == '\f' || c == '\r';
+}
+
+// Git's sq_dequote_step: one single-quoted token, with '\'' and '\!' outside the quotes.
+bool sq_dequote_step(string_view text, size_t& i, string& out) {
+    if (i >= text.size() || text[i] != '\'') return false;
+    out.clear();
+    for (;;) {
+        if (++i >= text.size()) return false;
+        if (text[i] != '\'') {
+            out += text[i];
+            continue;
+        }
+        if (++i >= text.size()) return true;
+        if (text[i] == '\\' && i + 2 < text.size() && (text[i + 1] == '\'' || text[i + 1] == '!') && text[i + 2] == '\'') {
+            out += text[i + 1];
+            i += 2;
+            continue;
+        }
+        return true;
+    }
+}
+
+bool parse_config_key(string key, string& out) {
+    const auto dot = key.rfind('.');
+    if (dot == string::npos || dot == 0 || dot + 1 == key.size()) return false;
+    auto keychar = [](unsigned char c) { return (c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || c == '-'; };
+    bool dotted = false;
+    for (size_t i = 0; i < key.size(); ++i) {
+        const unsigned char c = key[i];
+        if (c == '.') dotted = true;
+        if (!dotted || i > dot) {
+            if (!keychar(c) || (i == dot + 1 && !((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z')))) return false;
+        } else if (c == '\n') return false;
+    }
+    out = lower(std::move(key));
+    return true;
+}
+
+// Old-style 'key=value' or 'key', as Git's git_config_parse_parameter.
+bool take_old_parameter(GitSettings& into, string text) {
+    const auto eq = text.find('=');
+    string key = eq == string::npos ? text : text.substr(0, eq);
+    const char* value = eq == string::npos ? nullptr : text.c_str() + eq + 1;
+    const auto first = key.find_first_not_of(" \t\r");
+    if (first == string::npos) return false;
+    key = key.substr(first, key.find_last_not_of(" \t\r") - first + 1);
+    string name;
+    if (!parse_config_key(std::move(key), name)) return false;
+    take_pair(into, name.c_str(), value ? value : "true");
+    if (name.starts_with("include")) into.unknown = true;
+    return true;
+}
+
+// GIT_CONFIG_PARAMETERS, both 'key=value' and 'key'='value'. False if the text is malformed.
+bool take_parameters(GitSettings& into, string_view text) {
+    size_t i = 0;
+    while (i < text.size()) {
+        string key;
+        if (!sq_dequote_step(text, i, key)) return false;
+        if (i >= text.size() || config_space(text[i])) {
+            if (!take_old_parameter(into, std::move(key))) return false;
+        } else if (text[i] == '=') {
+            ++i;
+            string value;
+            const char* stored = nullptr;
+            if (i < text.size() && text[i] == '\'') {
+                if (!sq_dequote_step(text, i, value)) return false;
+                if (i < text.size() && !config_space(text[i])) return false;
+                stored = value.c_str();
+            } else if (i < text.size() && !config_space(text[i])) return false;
+            string name;
+            if (!parse_config_key(std::move(key), name)) return false;
+            take_pair(into, name.c_str(), stored ? stored : "true");
+            if (name.starts_with("include")) into.unknown = true;
+        } else return false;
+        while (i < text.size() && config_space(text[i])) ++i;
+    }
+    return true;
+}
+
 GitSettings read_git_settings(const fs::path& root, bool have_git) {
     GitSettings settings;
     const char* nosystem = std::getenv("GIT_CONFIG_NOSYSTEM");
@@ -331,6 +413,9 @@ GitSettings read_git_settings(const fs::path& root, bool have_git) {
             }
         }
     }
+    // Git applies this after GIT_CONFIG_COUNT, so it overrides the files and those pairs.
+    if (const char* parameters = std::getenv("GIT_CONFIG_PARAMETERS"); parameters && *parameters)
+        if (!take_parameters(settings, parameters)) settings.unknown = true;
     return settings;
 }
 

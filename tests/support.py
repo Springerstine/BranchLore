@@ -24,10 +24,12 @@ class ProjectTest(unittest.TestCase):
         home = self.base / "git-home"
         home.mkdir()
         self._git_env = {key: os.environ.get(key) for key in
-                         ("HOME", "XDG_CONFIG_HOME", "GIT_CONFIG_NOSYSTEM", "GIT_CONFIG_GLOBAL", "GIT_CONFIG_COUNT")}
+                         ("HOME", "XDG_CONFIG_HOME", "GIT_CONFIG_NOSYSTEM", "GIT_CONFIG_GLOBAL", "GIT_CONFIG_COUNT",
+                          "GIT_CONFIG_PARAMETERS")}
         os.environ.update(HOME=str(home), XDG_CONFIG_HOME=str(home / ".config"), GIT_CONFIG_NOSYSTEM="1",
                           GIT_CONFIG_GLOBAL=os.devnull)
         os.environ.pop("GIT_CONFIG_COUNT", None)
+        os.environ.pop("GIT_CONFIG_PARAMETERS", None)
         self.addCleanup(self._restore_git_env)
 
     def _restore_git_env(self):

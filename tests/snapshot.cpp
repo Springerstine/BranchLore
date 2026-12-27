@@ -59,6 +59,8 @@ int main() {
     setenv("XDG_CONFIG_HOME", (base / "config").c_str(), 1);
     setenv("GIT_CONFIG_NOSYSTEM", "1", 1);
     setenv("GIT_CONFIG_GLOBAL", "/dev/null", 1);
+    unsetenv("GIT_CONFIG_PARAMETERS");
+    unsetenv("GIT_CONFIG_COUNT");
     auto write = [&](const char* text) { std::ofstream(rules, std::ios::trunc) << text; };
     auto changed_after = [&](const char* before, const char* after) {
         write(before);
