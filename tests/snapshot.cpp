@@ -1,10 +1,14 @@
-// Whose stored checks scan() accepts. No command can pass the checks of one root to another, so this calls it.
-#include "core/project.hpp"
+// Whose stored checks scan() accepts, and whether it sees that the ignore file of the user changed while it ran. No command
+// can cause either at will, so this calls them.
+#include "adapters/git.hpp"
 
 #include <unistd.h>
+#include <atomic>
+#include <chrono>
 #include <cstdlib>
 #include <fstream>
 #include <iostream>
+#include <thread>
 
 using namespace lore;
 
@@ -48,6 +52,46 @@ int main() {
     changed = passed;
     changed.hashes["rejected.txt"] = digest("something else");
     expect(!accepts(mine, &changed), "a stored check of other content is ignored");
+
+    const auto rules = base / "config/git/ignore";
+    fs::create_directories(rules.parent_path());
+    setenv("XDG_CONFIG_HOME", (base / "config").c_str(), 1);
+    auto write = [&](const char* text) { std::ofstream(rules, std::ios::trunc) << text; };
+    auto changed_after = [&](const char* before, const char* after) {
+        write(before);
+        GitScope scope(mine);
+        write(after);
+        try {
+            scope.check_unchanged();
+        } catch (const Error& error) {
+            return string_view(error.what()) == "snapshot_changed";
+        }
+        return false;
+    };
+    expect(changed_after("", "plain.txt\n"), "an ignore file that was empty for a moment is noticed");
+    expect(changed_after("a\n", "a\nplain.txt\n"), "and one of which a part was missing");
+    expect(!changed_after("a\n", "a\n"), "the same rules are no change");
+
+    write("");
+    std::atomic<bool> done = false;
+    std::thread editor([&] {
+        for (bool all = false; !done; all = !all) {
+            const auto next = rules.parent_path() / "next";
+            std::ofstream(next) << (all ? "" : "plain.txt\n");
+            fs::rename(next, rules);
+        }
+    });
+    bool seen = false;
+    for (const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(30); !seen && std::chrono::steady_clock::now() < end;) {
+        try {
+            scan(mine, nullptr);
+        } catch (const Error& error) {
+            seen = string_view(error.what()) == "snapshot_changed";
+        }
+    }
+    done = true;
+    editor.join();
+    expect(seen, "a scan during which it changes is refused");
 
     fs::remove_all(base);
     return failures != 0;

@@ -1125,7 +1125,6 @@ void walk(Descriptor& owner, const string& base, Walk& w, Inventory& inv) {
     if (!entries) throw Error("blocked_path");
     owner.fd = -1; // closedir now owns the descriptor used for both enumeration and reads.
     auto ignore = read_entry(directory, ".gitignore", 1 << 20);
-    if (ignore && ignore->find('\0') != string::npos) throw Error("invalid_ignore");
     if (ignore) w.git.enter(base, *ignore);
     while (true) {
         errno = 0;
@@ -1240,6 +1239,7 @@ Inventory inventory(const fs::path& root, const Inventory* expected, const Passe
         else if (passed && passed->current && passed->project == digest(root.string())) w.passed = &passed->hashes;
     }
     walk(directory, "", w, inv);
+    git.check_unchanged();
     if (std::getenv("BRANCHLORE_PROFILE"))
         std::fprintf(stderr, "profile_checks phase=%s hashed=%zu skipped=%zu checked=%zu\n",
                      expected ? "verify" : "scan", w.hashed, w.skipped, w.checked);

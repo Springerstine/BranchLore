@@ -7,6 +7,7 @@ import shutil
 import subprocess
 import sys
 import threading
+import time
 import unicodedata
 import unittest
 import unittest.mock
@@ -396,9 +397,31 @@ class SliceTest(ProjectTest):
             for text in ("**/" * 100000 + "q", "!/" + "**/*/" * 6, "x\n" + "***\\/" * 6 + "q"):
                 with self.subTest(name, text=text[:20]):
                     self.write(name, text)
-                    self.assertIn(".gitignore", self.cli("status", error="invalid_ignore")["message"])
+                    problem = self.cli("status", error="invalid_ignore")
+                    self.assertEqual((problem["path"], problem["line"]), (name, 2 if text.startswith("x") else 1))
+                    self.assertIn(f'"{name}"', problem["message"])
+                    self.assertNotIn("help", problem)
+                    self.assertNotIn("*q", json.dumps(problem))
             self.write(name, "#" + "**/" * 9 + "\n" + "**/" * 5 + "q\n**/*.log/**\n")
             self.cli("status")
+
+    def test_lines_that_libgit2_would_join(self):
+        # It reads a line that ends in a backslash together with the next one, which has a limit of its own.
+        shapes = {"stack": "[n\\\n#]/" + "**/" * 100000 + "q\n", "time": ("**/" * 5 + "[n\\\n]/") * 40 + "q\n",
+                  "comments": "x\\\n" + "".join("#" + "**/" * 50 + "\\\n" for _ in range(40)) + "q\n"}
+        inside = "n/" * 40
+        self.write(inside + "a.py", "x = 1\n")
+        self.write(inside + "b.py", "x = 1\n")
+        subprocess.run(["git", "init", "-q", self.root], check=True)
+        for name in (".gitignore", "n/.gitignore", ".git/info/exclude"):
+            for shape, text in shapes.items():
+                with self.subTest(name, shape=shape):
+                    self.write(name, text + "b.py\n")
+                    begin = time.monotonic()
+                    self.assertEqual(self.slice("--path", inside + "a.py")["lines"], 1)
+                    self.slice("--path", inside + "b.py", error="blocked_path")
+                    self.assertLess(time.monotonic() - begin, 10)
+            self.write(name, "")
 
     def test_random_ignore_files_against_git(self):
         chance = random.Random(7)
@@ -477,6 +500,7 @@ class SliceTest(ProjectTest):
         self.assertEqual(self.slice("--symbol", "run", "--include", "callers")["callers"][0]["path"], "b.py")
         self.assertNotEqual(self.cli("status")["generation"], generation)
         self.assertEqual(self.slice("--symbol", "run_two")["text"], "def run_two():\n    run()")
+
 
 
 if __name__ == "__main__":

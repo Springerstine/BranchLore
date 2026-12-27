@@ -22,6 +22,7 @@ class GitScope {
     };
     // A path is ignored if one of them says so.
     std::vector<View> views;
+    string own;             // The rules of the user's own file.
 public:
     string identity, lineage, head;
     explicit GitScope(const fs::path& root);
@@ -29,6 +30,8 @@ public:
     void enter(const string& folder, const string& rules);
     // Whether Git ignores a path in the last folder that was entered, or below it.
     bool ignored(const string& path, bool directory) const;
+    // Throws snapshot_changed if the user's own file is not the same as before. An editor can empty it for a moment.
+    void check_unchanged() const;
 };
 // The objects of a repository, without its config, its hooks, or the objects of any other repository.
 class ObjectStore {

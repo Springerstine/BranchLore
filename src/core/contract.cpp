@@ -670,14 +670,14 @@ object problem(const Error& failure, const Operation* op, const Project& project
             {"invalid_budget", "The budget is outside its range."},
             {"invalid_scope", "The scope must be a project-relative directory with at least one indexed file."},
             {"invalid_focus", "The focus is not a current match. Search again and use path:line from that answer."},
-            {"invalid_ignore", "A .gitignore or .git/info/exclude of this project contains a NUL byte, or a rule with more than five \"**/\"."},
+            {"invalid_ignore", "A .gitignore or .git/info/exclude of this project cannot be used."},
             {"invalid_user_ignore", "Your own ignore file, ~/.config/git/ignore or $XDG_CONFIG_HOME/git/ignore, cannot be read, is over "
                                     "1 MiB, or contains a NUL byte or a rule with more than five \"**/\"."},
             {"invalid_input", "The input or output file cannot be used. Give a regular file and no other request options."},
             {"invalid_model_path", "The model must be an absolute path."},
             {"invalid_root", "The root must be an existing directory."},
             {"input_inside_root", "The input or output file must be outside the project."},
-            {"history_limit", "The history between the ref and HEAD is too large to read. Use a later ref."},
+            {"history_limit", "The history between the ref and HEAD, or the list of refs, is too large to read. Use a later ref."},
             {"history_unavailable", "The Git history cannot be read here. Only a plain repository is supported: SHA-1, with "
                                     "its own objects and all of them present."},
             {"invalid_ref", "Give one branch, tag or commit, optionally with ~N or ^N. Ranges and options are not accepted."},
@@ -716,7 +716,7 @@ object problem(const Error& failure, const Operation* op, const Project& project
         result[mcp ? "valid_arguments" : "valid_flags"] = strings(valid_names(*op, mcp, project));
     // Only a person is told how to list what is excluded.
     if (!mcp && code == "blocked_path") result["help"] = "repomem status --excluded";
-    if (!mcp && dynamic_cast<const UsageError*>(&failure)) result["help"] = "repomem " + string(op->name) + " --help";
+    if (!mcp && code != "invalid_ignore" && dynamic_cast<const UsageError*>(&failure)) result["help"] = "repomem " + string(op->name) + " --help";
     return result;
 }
 }
