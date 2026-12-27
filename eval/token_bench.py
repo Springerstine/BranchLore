@@ -139,9 +139,13 @@ def measure(exe, root, state):
     corpus = stage(root)
     centers = {}
     for task, path in TARGETS.items():
-        marker = "UPDATE spans SET handle" if task == "randomblob" else task
         lines = (root / path).read_text().splitlines()
-        matches = [n for n, text in enumerate(lines, 1) if marker in text and task in text]
+        # randomblob and budget_too_small each occur more than once in the target file.
+        marker = {"randomblob": "UPDATE spans SET handle",
+                  "budget_too_small": 'throw Error("budget_too_small");'}.get(task, task)
+        matches = [n for n, text in enumerate(lines, 1)
+                   if (text.strip() == marker if task == "budget_too_small"
+                       else marker in text and task in text)]
         if len(matches) != 1:
             raise ValueError(f"expected a unique implementation target for {task}, found {len(matches)}")
         centers[task] = matches[0]
