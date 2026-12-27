@@ -193,6 +193,11 @@ if(BUILD_TESTING)
       "${CMAKE_CURRENT_SOURCE_DIR}/tests/${_name}.py" $<TARGET_FILE:repomem> -v)
     set_tests_properties(${_name} PROPERTIES TIMEOUT 120)
   endforeach()
+  if(WIN32)
+    # The options suite sends every slice and impact call again for each file. On this
+    # Windows build that took about 207 seconds, past the 120 second limit used elsewhere.
+    set_tests_properties(options PROPERTIES TIMEOUT 360)
+  endif()
   # These have time limits, which other tests at the same time would use up.
   set_tests_properties(impact secret_filter PROPERTIES RUN_SERIAL TRUE)
   # The same program with a stand-in for the embedding model. It is only for tests and is not installed.
