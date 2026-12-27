@@ -374,8 +374,10 @@ class SecretFilter(unittest.TestCase):
                 self.assertEqual(db.execute("SELECT prior_snapshot FROM meta").fetchone(), before[:1])
                 self.assertEqual(db.execute("SELECT path FROM docs").fetchall(), [("b.go",)])
                 # With the old text back, the file is indexed again, although the snapshot is the first one again.
-                target.write_text(f'{PASS} = "{WORDS}"\n')
+                target.write_text(f'other := "{WORDS}"\n')
                 self.run_cli("index")
+                self.assertEqual(db.execute("SELECT path FROM docs ORDER BY path").fetchall(), [("a.go",), ("b.go",)])
+                self.assertEqual(db.execute("SELECT snapshot FROM meta").fetchone(), before[:1])
 
     def test_an_index_that_lost_a_file_is_completed(self):
         target = self.root / "a.go"
