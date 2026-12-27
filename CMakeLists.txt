@@ -168,7 +168,7 @@ if(BUILD_TESTING)
   # These have time limits, which other tests at the same time would use up.
   set_tests_properties(impact secret_filter PROPERTIES RUN_SERIAL TRUE)
   # The same program with a stand-in for the embedding model. It is only for tests and is not installed.
-  add_executable(repomem_stub tests/stub_embeddings.cpp "$<FILTER:$<TARGET_OBJECTS:repomem>,EXCLUDE,embeddings>")
+  add_executable(repomem_stub tests/stub_embeddings.cpp "$<FILTER:$<TARGET_OBJECTS:repomem>,EXCLUDE,/embeddings[.][^/]*$>")
   target_compile_features(repomem_stub PRIVATE cxx_std_20)
   target_include_directories(repomem_stub PRIVATE src)
   target_link_libraries(repomem_stub PRIVATE $<TARGET_PROPERTY:repomem,LINK_LIBRARIES>)
