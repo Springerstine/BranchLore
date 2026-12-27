@@ -25,6 +25,8 @@ struct Step {
     const Link* link = nullptr;
 };
 
+using Roots = std::vector<std::pair<Place, bool>>;
+
 class Walk {
     const CodeMap& map;
     const Boundaries& boundaries;
@@ -33,11 +35,14 @@ public:
     bool complete = true;
     Walk(const CodeMap& map, const Boundaries& boundaries) : map(map), boundaries(boundaries) {}
 
-    std::vector<Step> run(const std::vector<Place>& roots, bool callers, int hops) {
+    // Starts at each root, which says whether it is certain that the chain starts there.
+    std::vector<Step> run(const Roots& roots, bool callers, int hops) {
         std::vector<Step> found;
         std::map<Place, bool> known;       // Whether a chain of certain links leads there.
         std::vector<Place> level;
-        for (auto root : roots) if (known.emplace(root, true).second) level.push_back(root);
+        for (auto [root, certain] : roots)
+            if (auto [entry, added] = known.emplace(root, certain); added) level.push_back(root);
+            else entry->second |= certain;
         for (int hop = 1; hop <= hops && !level.empty(); ++hop) {
             std::vector<Step> steps;
             for (auto place : level) {
@@ -51,7 +56,7 @@ public:
                 for (auto& link : callers ? boundaries.incoming(place) : boundaries.outgoing(place)) {
                     links.push_back(link);
                     const auto& kept = links.back();
-                    steps.push_back({callers ? kept.use->place : kept.candidates == 1 ? kept.handler->place : Place{}, place, hop, kept.use->line,
+                    steps.push_back({callers ? kept.use->place : kept.leads() ? kept.handler->place : Place{}, place, hop, kept.use->line,
                                      kept.use->key, kept.reason, kept.candidates, certain && kept.certain, &kept});
                 }
                 if (steps.size() > most_reached) { complete = false; break; }
@@ -67,7 +72,8 @@ public:
                     if (!known.contains(step.place) && unclear.insert({callers ? string_view{} : step.name, step.place}).second) found.push_back(step);
                     continue;
                 }
-                if (!known.emplace(step.place, step.certain).second) continue;
+                // What calls the function around a handler, or is called there, need not have to do with the handler.
+                if (!known.emplace(step.place, step.certain && (!step.link || step.link->exact())).second) continue;
                 level.push_back(step.place);
                 found.push_back(step);
             }
@@ -84,10 +90,16 @@ void locate(object& row, const CodeMap& map, Place place) {
     }
 }
 
-void judge(object& row, bool certain, string_view reason, size_t candidates) {
+void rate(object& row, bool certain, string_view reason, size_t candidates) {
     row["certainty"] = certain ? "certain" : "inferred";
     row["reason"] = reason;
     if (candidates > 1) row["candidates"] = candidates;
+}
+
+string joined(const std::vector<string_view>& names) {
+    string all;
+    for (auto name : names) all += (all.empty() ? "" : ",") + string(name);
+    return all;
 }
 
 object describe(const CodeMap& map, const Step& step) {
@@ -97,7 +109,7 @@ object describe(const CodeMap& map, const Step& step) {
     row["hop"] = step.hop;
     row["call_line"] = step.line;
     if (step.hop > 1) row["through"] = map.definition(step.other)->name;
-    judge(row, step.certain, step.reason, step.candidates);
+    rate(row, step.certain, step.reason, step.candidates);
     if (step.link) {
         row["protocol"] = step.link->use->protocol;
         row["key"] = step.link->use->key;
@@ -108,18 +120,18 @@ object describe(const CodeMap& map, const Step& step) {
 object describe(const CodeMap& map, const Boundaries& boundaries, const Link& link, bool used) {
     const auto& site = used ? *link.use : *link.handler;
     object row{{"protocol", site.protocol}, {"key", link.use->key}, {"role", used ? "used_by" : "uses"}};
-    const auto method = link.handler->method.empty() ? link.use->method : link.handler->method;
-    if (!method.empty()) row["method"] = method;
+    const auto& methods = link.use->methods.empty() ? link.handler->methods : link.use->methods;
+    if (!methods.empty()) row["method"] = joined(methods);
     locate(row, map, site.place);
     row["line"] = site.line;
-    judge(row, link.certain, link.reason, link.candidates);
+    rate(row, link.certain, link.reason, link.candidates);
     if (auto compared = boundaries.arguments(link); !compared.empty()) row["arguments"] = std::move(compared);
     return row;
 }
 
 object describe(const CodeMap& map, const Site& site) {
     object row{{"protocol", site.protocol}, {"key", site.key}, {"role", site.handler ? "handler" : "use"}};
-    if (!site.method.empty()) row["method"] = site.method;
+    if (!site.methods.empty()) row["method"] = joined(site.methods);
     locate(row, map, site.place);
     row["line"] = site.line;
     return row;
@@ -138,20 +150,22 @@ bool serialized(const CodeFile& file, const Definition& item) {
     return false;
 }
 
-// The changed definition, and for a type also what is defined in it.
-std::vector<Place> members(const CodeMap& map, Place chosen, bool& complete) {
-    std::vector<Place> out{chosen};
+// The changed definition, and for a type also what is defined in it. It is certain that something belongs to the type
+// when it is written inside of it, or when the file has no other type with this name.
+Roots members(const CodeMap& map, Place chosen, bool& complete) {
+    Roots out{{chosen, true}};
     const auto& item = *map.definition(chosen);
     if (!type_like(item.kind) && item.kind != "trait" && item.kind != "impl" && item.kind != "module") return out;
     const auto& all = map.file(chosen).outline.definitions;
+    const bool only = std::ranges::count_if(all, [&](const Definition& other) { return other.name == item.name && other.kind != "impl" && other.kind != "function"; }) <= 1;
     for (size_t i = 0; i < all.size(); ++i) {
         if (all[i].kind != "function" || static_cast<int>(i) == chosen.item) continue;
-        bool part = all[i].owner == item.name;
-        for (int up = all[i].parent; up >= 0 && !part; up = all[static_cast<size_t>(up)].parent)
-            part = up == chosen.item || (all[static_cast<size_t>(up)].kind == "impl" && all[static_cast<size_t>(up)].name == item.name);
+        bool part = all[i].owner == item.name, inside = false;
+        for (int up = all[i].parent; up >= 0 && !inside; up = all[static_cast<size_t>(up)].parent)
+            part |= (inside = up == chosen.item) || (all[static_cast<size_t>(up)].kind == "impl" && all[static_cast<size_t>(up)].name == item.name);
         if (!part) continue;
         if (out.size() == most_members) { complete = false; break; }
-        out.push_back({chosen.file, static_cast<int>(i)});
+        out.push_back({{chosen.file, static_cast<int>(i)}, inside || only});
     }
     return out;
 }
@@ -181,8 +195,14 @@ object impact(Database& db, const Inventory& inv, const object& args) {
         if (keyed.empty() && alone.empty()) throw Error(map.unread(path) ? "extraction_limit" : "symbol_not_found");
     }
     std::map<string_view, array> lists;
+    auto tell = [&](const std::set<string_view>& gaps) {
+        if (gaps.empty()) return;
+        auto& all = packet["gaps"] = array{};
+        for (auto gap : gaps) all.as_array().emplace_back(gap);
+    };
     if (places.size() > 1) {
         packet["ambiguous"] = true;
+        tell(map.gaps);
         for (auto place : places) {
             if (lists["definitions"].size() == most_listed) break;
             auto row = describe(map.file(place), *map.definition(place));
@@ -196,7 +216,7 @@ object impact(Database& db, const Inventory& inv, const object& args) {
     }
 
     Walk walk(map, boundaries);
-    std::vector<Place> above, below;
+    Roots above, below;
     std::map<string_view, size_t> totals;
     auto list = [&](string_view key, auto row) {
         if (++totals[key] <= most_listed) lists[key].push_back(row());
@@ -210,7 +230,7 @@ object impact(Database& db, const Inventory& inv, const object& args) {
         packet["kind"] = item.kind;
         above = below = members(map, places[0], walk.complete);
         if (above.size() > 1) packet["members"] = above.size() - 1;
-        for (auto place : above) {
+        for (auto [place, _] : above) {
             for (const auto& link : boundaries.incoming(place)) list("bindings", [&] { return describe(map, boundaries, link, true); });
             for (const auto& link : boundaries.outgoing(place)) list("bindings", [&] { return describe(map, boundaries, link, false); });
         }
@@ -222,13 +242,14 @@ object impact(Database& db, const Inventory& inv, const object& args) {
                 list("bindings", [&] {
                     object row{{"protocol", "shared_type"}, {"key", item.name}, {"role", "same_name"}};
                     locate(row, map, other);
-                    judge(row, false, "same_type_name", 1);
+                    rate(row, false, "same_type_name", 1);
                     return row;
                 });
             }
     } else {
         packet["kind"] = "key";
-        std::set<Place> users, handlers;
+        // Whether some certain link has the function on this side.
+        std::map<Place, bool> users, handlers;
         for (const auto& link : keyed) {
             list("bindings", [&] {
                 auto row = describe(map, boundaries, link, true);
@@ -239,12 +260,13 @@ object impact(Database& db, const Inventory& inv, const object& args) {
                 row.erase("role");
                 return row;
             });
-            users.insert(link.use->place);
-            if (link.candidates == 1) handlers.insert(link.handler->place);
+            users[link.use->place] |= link.certain;
+            if (link.leads()) handlers[link.handler->place] |= link.certain && link.exact();
         }
         for (const auto* site : alone) {
             list("unlinked", [&] { return describe(map, *site); });
-            (site->handler ? handlers : users).insert(site->place);
+            if (!site->handler) users[site->place] |= false;
+            else if (site->answer != Answer::unknown) handlers[site->place] |= false;
         }
         above.assign(users.begin(), users.end());
         below.assign(handlers.begin(), handlers.end());
@@ -257,10 +279,7 @@ object impact(Database& db, const Inventory& inv, const object& args) {
     if (boundaries.dynamic) packet["dynamic_keys"] = boundaries.dynamic;
     auto gaps = map.gaps;
     if (!boundaries.complete || !walk.complete) gaps.insert("impact_limit");
-    if (!gaps.empty()) {
-        auto& all = packet["gaps"] = array{};
-        for (auto gap : gaps) all.as_array().emplace_back(gap);
-    }
+    tell(gaps);
     packet["complete"] = false;
     if (totals.contains("unlinked")) reserve(packet, "unlinked", totals["unlinked"]);
     for (string_view key : {"bindings", "callers", "callees"}) reserve(packet, key, totals[key]);

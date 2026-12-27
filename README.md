@@ -272,26 +272,55 @@ links code that shares only a key:
 | `http_route` | Handlers in common Python, JavaScript, Rust, Go and Java frameworks, and `fetch`, `axios`, `requests` and similar clients |
 | `shared_type` | Types with the same name in two languages, if one is written to be serialized |
 
-Every link has a `certainty` and a `reason`. It is `certain` only for a call that an
-operator imported, or for an exact key with one registered handler. For the first,
-it must be the only call with that name in its line. For the second,
-the key must be the whole argument, and the file must import `invoke` from
-`@tauri-apps/`, or `ipcRenderer` or `ipcMain` from `electron`, and use that name for
-nothing else. Everything else is `inferred`, including calls in Rust clients, text
-between tags that looks like a call, and all calls that match by name, and so is whatever is
-reached through an inferred link. An `ambiguous` link gives the number of
-`candidates` and is not followed. `dynamic_keys` counts calls whose key is not
-written as text. A function that is passed as a value, a type that is only named,
-and a key built at run time are not found, so an empty list does not prove that
-nothing depends on the symbol.
+Every link has a `certainty` and a `reason`, and is `inferred` unless everything below
+is true. A call is `certain` (`approved_import`) only if an operator imported what it
+means, it is the only call with that name in its line, and the import names exactly one
+definition. A link by key is `certain` (`exact_key`) only if:
 
-`gaps` says when work stopped at a limit: `impact_limit` for too many keys, links or
-steps, and `relation_limit` when too many calls share a name with too many
-definitions. `extraction_limit` means that there was too much source to read all of
-it. Links by key are then `inferred`, with the reason `incomplete_extraction`, and a
-name that is not found gives the error `extraction_limit`; with `--path`, that file is
-read first. `bindings_rejected` means that an imported call did not match the source.
-`slice` reports the ones about calls in `relation_gaps`.
+- it is a Tauri command or an Electron channel. Events and routes never are: an event can
+  have several listeners, and a server can add a prefix to a route;
+- one handler has the key, and a Tauri command is listed for the application;
+- both keys are one complete literal, and the same;
+- both files import `invoke` from `@tauri-apps/`, or `ipcRenderer` or `ipcMain` from
+  `electron`, use that name for nothing else, and replace none of its functions;
+- the handler is written where it is registered, and not only named there;
+- no other handler can be out of sight: every key can be read, every source file that
+  could hold a handler was read in full, and no limit was reached.
+
+Whatever is reached through an inferred link is inferred too. For a link by key, `reason`
+says what was missing:
+
+| `reason` | Meaning |
+|---|---|
+| `ambiguous` | Several targets match. `candidates` says how many, and the link is not followed |
+| `not_registered` | No `generate_handler!` or `collect_commands!` of the application lists the command |
+| `same_key` | The key is the same, but one side may not be what it looks like |
+| `unknown_handler` | What answers is not a function that was found, and is not followed |
+| `handler_by_name` | The function that answers was found by its name |
+| `unread_keys` | Other handlers can exist whose key was not read |
+| `incomplete_extraction` | A source file was not read in full, or a limit was reached |
+| `same_event_name`, `same_type_name`, `same_route`, `route_suffix` | Always inferred |
+
+`dynamic_keys` counts calls whose key is not one complete literal, such as
+`fetch('/users/' + id)`. They get no link. A function that is passed as a value, a type
+that is only named, and a key built at run time are not found, so an empty list does not
+prove that nothing depends on the symbol.
+
+`gaps` says why an answer is incomplete, and `complete` is then false:
+
+- `impact_limit`: too many keys, links or steps.
+- `relation_limit`: too many calls share a name with too many definitions.
+- `extraction_limit`: a source file is too large, or there was too much source to read
+  all of it. A name that is not found then gives the error `extraction_limit`. With
+  `--path`, that file is read first.
+- `source_excluded`: a source file was left out, for example because of a secret in it.
+- `bindings_rejected`: an imported call did not match the source. `slice` reports the
+  ones about calls in `relation_gaps`.
+
+Files that Git ignores, hidden files, files with very long lines, and folders for
+dependencies and build output such as `node_modules`, `vendor`, `build` and `target` are
+not part of the source here, and do not make an answer incomplete. `slice --symbol` gives `lookup_gaps` when another
+definition of the name can be in a file that was too large to read.
 
 ### Prefer what a branch changed
 

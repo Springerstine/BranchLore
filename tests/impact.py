@@ -374,13 +374,166 @@ class Impact(ProjectTest):
         self.assertIn("bindings_rejected", packet["gaps"])
 
     def test_electron_calls_reach_only_handlers_of_their_kind(self):
-        self.write("main.js", "const { ipcMain } = require('electron');\nfunction setup() {\n  ipcMain.on('x', f);\n  ipcMain.handle('y', f);\n"
-                              "  ipcMain.on('z', f);\n  ipcMain.handleOnce('z', f);\n}\n")
+        self.write("main.js", "const { ipcMain } = require('electron');\nfunction setup() {\n  ipcMain.on('x', () => 1);\n  ipcMain.handle('y', () => 1);\n"
+                              "  ipcMain.on('z', () => 1);\n  ipcMain.handleOnce('z', () => 1);\n}\n")
         for call, key, protocol in (("invoke", "x", None), ("send", "x", "electron_send"), ("sendSync", "x", "electron_send"), ("postMessage", "x", "electron_send"),
                                     ("invoke", "y", "electron_ipc"), ("send", "y", None), ("invoke", "z", "electron_ipc"), ("send", "z", "electron_send")):
             with self.subTest(call=call, key=key):
                 self.write("page.js", f"const {{ ipcRenderer }} = require('electron');\nfunction page() {{ return ipcRenderer.{call}('{key}'); }}\n")
                 self.assertEqual([(b["protocol"], b["certainty"]) for b in self.impact("page")["bindings"]], [(protocol, "certain")] if protocol else [])
+
+    def test_when_a_link_by_key_is_certain(self):
+        """Boundaries::judge lists what must be true. Each row changes one thing in a project where all of it is."""
+        rust = "#[tauri::command]\nfn save() {}\nfn main() { tauri::generate_handler![save]; }\n"
+        core = 'import { invoke } from "@tauri-apps/api/core";\n'
+        ask = core + 'function page() { return invoke("save"); }\n'
+        main = "const { ipcMain } = require('electron');\nfunction setup() {\n  ipcMain.handle('save', async (event) => 1);\n}\n"
+        head = "const { ipcRenderer } = require('electron');\n"
+        page = head + "function page() { return ipcRenderer.invoke('save'); }\n"
+        tauri, electron = {"main.rs": rust, "page.ts": ask}, {"main.js": main, "page.js": page}
+        long, secret = "x = 1\n" * 750_000, 'token = "ghp_' + 'a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8"\n'
+        plugin = "use tauri::plugin::{Builder, TauriPlugin};\npub fn init() -> TauriPlugin<R> { Builder::new(\"p\").invoke_handler(tauri::generate_handler![save]).build() }\n"
+        yes, unsure = ("certain", "exact_key"), lambda reason: ("inferred", reason)
+        same, unread, keys = unsure("same_key"), unsure("incomplete_extraction"), unsure("unread_keys")
+        rows = [
+            # Everything holds.
+            ("tauri", tauri, {}, yes), ("electron", electron, {}, yes),
+            ("a listed handler", tauri, {"main.rs": rust.replace("generate_handler![save]", "Builder::default().invoke_handler(tauri::generate_handler![save])")}, yes),
+            ("a function", electron, {"main.js": main.replace("async (event) => 1", "function (event) { return 1; }")}, yes),
+            ("one name", electron, {"main.js": main.replace("async (event) => 1", "event => 1")}, yes),
+            ("a send", electron, {"main.js": main.replace("handle", "on"), "page.js": page.replace("invoke", "send")}, yes),
+            ("optional calls", electron, {"page.js": page.replace(".invoke(", "?.invoke?.(")}, yes),
+            ("a long line", electron, {"data.js": "x = '" + "a" * 9000 + "';\n"}, yes),
+            ("other files", electron, {"notes.md": "ipcMain\n", "big.txt": long, ".gitignore": "old.js\n", "old.js": main, "a.env": secret, "key.py": secret}, yes),
+            ("a comment", electron, {"other.js": "// ipcMain is passed on: f(ipcMain)\n"}, yes),
+            ("no handler is left", electron, {"main.js": main + "ipcMain.removeHandler('other');\n"}, yes),
+            # Another handler, or one that was not seen.
+            ("two handlers", electron, {"two.js": main}, unsure("ambiguous")),
+            ("a source file that is too large", electron, {"big.js": long}, unread), ("one in another language", tauri, {"big.py": long}, unread),
+            ("a source file with a secret", electron, {"key.js": secret}, unread), ("in Rust", tauri, {"key.rs": secret}, unread),
+            ("a source file that is not text", electron, {"odd.js": b"x\0"}, unread), ("in another encoding", electron, {"odd.js": b"x\xff"}, unread),
+            ("too many brackets", electron, {"deep.js": "(" * 1500}, unread), ("too many texts", electron, {"many.js": "''," * 70000}, unread),
+            ("too many routes", electron, {"routes.js": "".join(f"app.get('/r{i}', f);\n" for i in range(2049))}, unread),
+            ("a handler with a key made at run time", electron, {"more.js": head.replace("Renderer", "Main") + "ipcMain.handle(name, f);\n"}, keys),
+            ("a part of a key", electron, {"more.js": head.replace("Renderer", "Main") + "ipcMain.handle('sa' + 've', f);\n"}, keys),
+            ("passed on", electron, {"more.js": head.replace("Renderer", "Main") + "register(ipcMain);\n"}, keys),
+            ("another name", electron, {"more.js": "const { ipcMain: bus } = require('electron');\nbus.handle('save', f);\n"}, keys),
+            ("read by its name", electron, {"more.js": "require('electron')['ipcMain'].handle('save', f);\n"}, keys),
+            ("another way to add one", electron, {"main.js": main + "ipcMain.addListener('save', f);\n"}, keys),
+            ("the handlers of a window", electron, {"more.js": "win.webContents.ipc.handle('save', f);\n"}, keys),
+            ("brackets that do not match", electron, {"more.js": head.replace("Renderer", "Main") + "ipcMain.handle('other', () => 1);\n)\n"}, keys),
+            ("brackets that do not match in Rust", tauri, {"more.rs": "#[tauri::command]\nfn other() {}\n)\n"}, keys),
+            ("commands under another name", tauri, {"more.rs": "use tauri::command as cmd;\n#[cmd]\nfn save() {}\n"}, keys),
+            ("a handler that decides by itself", tauri, {"more.rs": "fn run(b: B) { b.invoke_handler(move |call| own(call)); }\n"}, keys),
+            # Not the library, or not only.
+            ("a function of ipcRenderer is replaced", electron, {"page.js": head + "ipcRenderer.invoke = () => Promise.resolve(1);\n" + page[len(head):]}, same),
+            ("in another file", electron, {"more.js": head + "ipcRenderer.invoke = () => 1;\n"}, same),
+            ("by its name", electron, {"more.js": head + "ipcRenderer['invoke'] = () => 1;\n"}, same),
+            ("by another function", electron, {"more.js": head + "Object.assign(ipcRenderer, { invoke });\n"}, same),
+            ("a function of ipcMain is replaced", electron, {"main.js": main + "ipcMain.handle = () => 1;\n"}, same),
+            ("passed on by the client", electron, {"page.js": page + "wrap(ipcRenderer);\n"}, same),
+            ("a client that is not closed", electron, {"page.js": page + "function more() {\n"}, same),
+            ("not imported", electron, {"page.js": page[len(head):]}, same), ("imported from elsewhere", electron, {"page.js": page.replace("'electron'", "'./mine'")}, same),
+            ("a command with another key", tauri, {"main.rs": rust.replace("command]", 'command(rename = "other")]')}, same),
+            ("asked of a plugin", tauri, {"page.ts": ask.replace('"save"', '"plugin:p|save"')}, same),
+            ("a command of a plugin", tauri, {"plugin.rs": plugin}, same),
+            # The function that answers is not known, or only by its name.
+            ("a handler with a name", electron, {"main.js": main.replace("async (event) => 1", "answer") + "function answer() {}\n"}, unsure("handler_by_name")),
+            ("a name that is not found", electron, {"main.js": main.replace("async (event) => 1", "answer")}, unsure("unknown_handler")),
+            ("a handler that is made", electron, {"main.js": main.replace("async (event) => 1", "wrap(answer)")}, unsure("unknown_handler")),
+            ("a command that is not listed", tauri, {"main.rs": rust.split("fn main")[0]}, unsure("not_registered")),
+            ("only in a plugin", tauri, {"main.rs": rust.split("fn main")[0], "plugin.rs": plugin}, unsure("not_registered")),
+            # Not one whole key, so there is no link.
+            ("a key in two parts", electron, {"page.js": page.replace("'save'", "'save' + x")}, None), ("a key with a variable", electron, {"page.js": page.replace("'save'", "`save${x}`")}, None),
+            ("a key that is a name", tauri, {"page.ts": ask.replace('"save"', "save")}, None),
+        ]
+        for name, files, changes, want in rows:
+            with self.subTest(name):
+                self.root = self.base / name.replace(" ", "-")
+                self.root.mkdir()
+                for path, text in {**files, **changes}.items():
+                    self.write(path, text)
+                if ".gitignore" in changes:
+                    (self.root / ".git").mkdir()
+                    self.write(".git/HEAD", "ref: refs/heads/main\n")
+                packet = self.impact("page", "--path", "page.ts" if files is tauri else "page.js")
+                links = [(b["certainty"], b["reason"]) for b in packet["bindings"]]
+                self.assertEqual(set(links), set() if want is None else {want})
+                self.assertEqual([c["certainty"] for c in packet["callees"] if c["hop"] == 1 and "key" in c], [link[0] for link in links[:1]])
+                if want == unread:
+                    self.assertFalse(packet["complete"])
+                    self.assertTrue({"extraction_limit", "source_excluded", "impact_limit"} & set(packet["gaps"]))
+
+    def test_a_handler_is_not_the_function_that_registers_it(self):
+        self.write("main.js", "const { ipcMain } = require('electron');\nfunction setup() {\n  ipcMain.handle('save', realHandler);\n  ipcMain.handle('open', wrap(other));\n"
+                              "  ipcMain.handle('load-one', () => inner());\n}\nfunction realHandler() { store(); }\nfunction store() {}\nfunction inner() {}\n")
+        self.write("page.js", "const { ipcRenderer } = require('electron');\nfunction save() { return ipcRenderer.invoke('save'); }\n"
+                              "function open() { return ipcRenderer.invoke('open'); }\nfunction load() { return ipcRenderer.invoke('load-one'); }\n")
+        self.assertEqual([(c["symbol"], c["hop"]) for c in self.impact("save")["callees"]], [("realHandler", 1), ("store", 2)])
+        self.assertEqual([b["symbol"] for b in self.impact("realHandler")["bindings"]], ["save"])
+        packet = self.impact("open")
+        self.assertEqual([(b["symbol"], b["reason"]) for b in packet["bindings"]], [("setup", "unknown_handler")])
+        self.assertEqual([(c["symbol"], c["reason"]) for c in packet["callees"]], [("open", "unknown_handler")])
+        # The code is written inside of this one, but what else it calls is not part of the answer.
+        self.bind(("main.js", 5, "inner", "main.js", 9))
+        self.assertEqual([(c["symbol"], c["certainty"]) for c in self.impact("load")["callees"] if c["symbol"] in ("setup", "inner")], [("setup", "certain"), ("inner", "inferred")])
+        self.assertEqual([c["certainty"] for c in self.impact("load-one")["callees"] if c["symbol"] == "inner"], ["inferred"])
+
+    def test_a_chain_is_not_more_certain_than_its_start(self):
+        self.write("page.js", "function save() { return emit('user-saved'); }\nfunction start() {\n  save();\n}\n")
+        self.write("other.js", "function finish() {}\nfunction watch() {\n  finish();\n}\nfunction setup() { listen('user-saved', watch); }\n")
+        self.bind(("other.js", 3, "finish", "other.js", 1), ("page.js", 3, "save", "page.js", 1))
+        for symbol in ("user-saved", "save", "watch"):
+            packet = self.impact(symbol, "--hops", "3")
+            rows = {c["symbol"]: (c["certainty"], c["reason"]) for key in ("callers", "callees") for c in packet[key]}
+            self.assertEqual(rows.get("finish"), ("certain" if symbol == "watch" else "inferred", "approved_import"), symbol)
+            self.assertEqual(rows.get("start"), ("certain" if symbol == "save" else "inferred", "approved_import"), symbol)
+
+    def test_routes_are_compared_in_full(self):
+        """Whatever a client and a server say about an address and a method counts, or there is no link."""
+        long = "/a" * 24
+        python = "@app.route('/users', methods=['POST'])\ndef write_users():\n    pass\n"
+        go = 'package main\nfunc read_users(w http.ResponseWriter, r *http.Request) {}\nfunc main() { http.HandleFunc("/users", read_users) }\n'
+        for name, server, client, want in (
+                ("other ends", f"@app.get('{long}/users')\ndef one():\n    pass\n", f"fetch('{long}/orders')", []),
+                ("the same end", f"@app.get('{long}/users')\ndef one():\n    pass\n", f"fetch('{long}/users')", ["one"]),
+                ("two parts", "@app.get('/users')\ndef one():\n    pass\n", "fetch('/users' + '/me')", []),
+                ("two parts and options", "@app.get('/users')\ndef one():\n    pass\n", "axios.get('/users' + id, { x })", []),
+                ("a handler in two parts", "@app.get('/users' + '/me')\ndef one():\n    pass\n", "fetch('/users')", []),
+                ("GET of POST", python, "fetch('/users')", []), ("POST", python, "fetch('/users', { method: 'POST' })", ["write_users"]),
+                ("one of two", python.replace("['POST']", "('PUT', \"GET\")"), "fetch('/users')", ["write_users"]),
+                ("none given", python.replace(", methods=['POST']", ", strict=True"), "fetch('/users', { method: 'POST' })", []),
+                ("none given, asked", python.replace(", methods=['POST']", ""), "fetch('/users')", ["write_users"]),
+                ("not known", python.replace("['POST']", "METHODS"), "fetch('/users')", ["write_users"]), ("not known either", python.replace("methods=['POST']", "**more"), "fetch('/users')", ["write_users"])):
+            with self.subTest(name):
+                self.write("server.py", server)
+                self.write("page.ts", f"export function page(id) {{ return {client}; }}\n")
+                packet = self.impact("page")
+                self.assertEqual([b["symbol"] for b in packet["bindings"]], want)
+                self.assertEqual({b["certainty"] for b in packet["bindings"]}, {"inferred"} if want else set())
+                self.assertEqual(packet.get("dynamic_keys", 0), "two parts" in name)
+        os.remove(self.root / "server.py")
+        self.write("server.go", go)
+        for call, method in (('NewRequest("GET", "https://example.test/users", nil)', "GET"), ("NewRequest(http.MethodPost, \"/users\", nil)", "POST"),
+                             ('NewRequestWithContext(ctx, "PUT", "/users", nil)', "PUT"), ('NewRequest(kind, "/users", nil)', None)):
+            with self.subTest(call):
+                self.write("client.go", f"package main\nfunc ask() {{ http.{call} }}\n")
+                link, = self.impact("ask")["bindings"]
+                self.assertEqual((link["symbol"], link.get("method")), ("read_users", method))
+
+    def test_a_file_that_was_skipped_makes_an_answer_incomplete(self):
+        self.write("a.py", "def one():\n    return 1\n")
+        self.assertTrue(self.impact("one")["complete"])
+        self.assertNotIn("lookup_gaps", self.cli("slice", "--symbol", "one"))
+        self.write("b.py", "x = 1\n" * 750_000)
+        packet = self.impact("one")
+        self.assertEqual((packet["complete"], packet["gaps"]), (False, ["extraction_limit"]))
+        self.cli("impact", "--symbol", "two", error="extraction_limit")
+        self.assertEqual(self.cli("slice", "--symbol", "one")["lookup_gaps"], ["extraction_limit"])
+        self.cli("slice", "--symbol", "two", error="extraction_limit")
+        self.write("c.py", "def one():\n    return 2\n")
+        self.assertEqual(self.impact("one")["gaps"], ["extraction_limit"])
+        self.assertEqual(self.cli("slice", "--symbol", "one")["lookup_gaps"], ["extraction_limit"])
 
     def test_the_method_in_the_options_of_fetch(self):
         self.write("server.py", "@app.get('/users')\ndef read_all():\n    return 1\n\n@app.post('/users')\ndef create_one():\n    return 1\n")

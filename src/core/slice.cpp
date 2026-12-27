@@ -188,7 +188,7 @@ object slice(Database& db, const Inventory& inv, const object& args) {
     auto packet = begin_packet(inv, budget);
     CodeFile file;
     int chosen = -1;
-    if (!path.empty()) file = {found->first, source_language(path), &found->second, parsed_outline(path, found->second), {}};
+    if (!path.empty()) file = {found->first, source_language(path), &found->second, parsed_outline(path, found->second)};
     // Lists definitions instead of the text of one.
     auto list = [&](size_t count, auto get) {
         array rows;
@@ -216,6 +216,8 @@ object slice(Database& db, const Inventory& inv, const object& args) {
             map.emplace(inv, db, Bindings{}, string_view(symbol).substr(begin, end - begin));
             const auto places = map->find(symbol);
             if (places.empty()) throw Error(map->unread() ? "extraction_limit" : "symbol_not_found");
+            // Another definition can be in what was not read.
+            if (map->unread()) packet["lookup_gaps"] = array{"extraction_limit"};
             if (places.size() > 1) {
                 packet["symbol"] = symbol;
                 packet["ambiguous"] = true;
@@ -223,7 +225,7 @@ object slice(Database& db, const Inventory& inv, const object& args) {
             }
             const auto& source = map->file(places[0]);
             const auto name_at = map->definition(places[0])->name_at;
-            file = {source.path, source.language, source.text, parsed_outline(source.path, *source.text), {}};
+            file = {source.path, source.language, source.text, parsed_outline(source.path, *source.text)};
             for (size_t i = 0; i < file.outline.definitions.size(); ++i)
                 if (file.outline.definitions[i].name_at == name_at) chosen = static_cast<int>(i);
             if (chosen < 0) {
