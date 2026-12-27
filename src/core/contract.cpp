@@ -173,7 +173,7 @@ const std::vector<Operation> table{
     {"slice", "read_symbol", "Read a whole function, type or range of lines. Give `symbol`, `path` or both.",
      join({{{&sliced, both}, {&file_path, both}, {&line, both}, {&end_line, both}, {&outer, both}, {&include, both}},
            limit, place, written})},
-    {"impact", "impact", "List what a change reaches: callers, callees, and users of a command, event or route.",
+    {"impact", "impact", "List what a change reaches: callers, callees, and users of a command, event or route. Found by name or key, so others can exist, even if `complete` is true.",
      join({{{&affected, both | required}, {&affected_path, both}, {&hops, both}}, limit, place, written})},
     {"path", {}, "Follow calls from one symbol to another.",
      join({{{&from, in_cli | required}, {&destination, in_cli | required}}, large, {{&phase, in_cli}}, place, written})},

@@ -272,39 +272,44 @@ links code that shares only a key:
 | `http_route` | Handlers in common Python, JavaScript, Rust, Go and Java frameworks, and `fetch`, `axios`, `requests` and similar clients |
 | `shared_type` | Types with the same name in two languages, if one is written to be serialized |
 
-Every link has a `certainty` and a `reason`, and is `inferred` unless everything below
-is true. A call is `certain` (`approved_import`) only if an operator imported what it
-means, it is the only call with that name in its line, and the import names exactly one
-definition. A link by key is `certain` (`exact_key`) only if:
+Every link has a `certainty` and a `reason`. A call is `certain` (`approved_import`) only
+if an operator imported what it means, it is the only call with that name in its line, and
+the import names exactly one definition. Everything else is `inferred`, because it was
+found by a name or a key. That includes every link by key: the text cannot show that a key
+has no other handler, or that an object is what its name says. Whatever is reached through
+an inferred link is inferred too.
 
-- it is a Tauri command or an Electron channel. Events and routes never are: an event can
-  have several listeners, and a server can add a prefix to a route;
-- one handler has the key, and a Tauri command is listed for the application;
-- both keys are one complete literal, and the same;
-- both files import `invoke` from `@tauri-apps/`, or `ipcRenderer` or `ipcMain` from
-  `electron`, use that name for nothing else, and replace none of its functions;
-- the handler is written where it is registered, and not only named there;
-- no other handler can be out of sight: every key can be read, every source file that
-  could hold a handler was read in full, and no limit was reached.
-
-Whatever is reached through an inferred link is inferred too. For a link by key, `reason`
-says what was missing:
+For a link by key, `reason` says what was found:
 
 | `reason` | Meaning |
 |---|---|
+| `exact_key` | Both sides write the same complete key and use the library of the protocol, and one handler was found |
 | `ambiguous` | Several targets match. `candidates` says how many, and the link is not followed |
-| `not_registered` | No `generate_handler!` or `collect_commands!` of the application lists the command |
+| `not_registered` | No `generate_handler!` or `collect_commands!` lists the command. An entry such as `files::save` counts only for a `save` in a file, folder or module `files` |
 | `same_key` | The key is the same, but one side may not be what it looks like |
 | `unknown_handler` | What answers is not a function that was found, and is not followed |
 | `handler_by_name` | The function that answers was found by its name |
-| `unread_keys` | Other handlers can exist whose key was not read |
-| `incomplete_extraction` | A source file was not read in full, or a limit was reached |
-| `same_event_name`, `same_type_name`, `same_route`, `route_suffix` | Always inferred |
+| `same_event_name`, `same_type_name`, `same_route`, `route_suffix` | The same event, type or address, or the end of an address |
 
 `dynamic_keys` counts calls whose key is not one complete literal, such as
 `fetch('/users/' + id)`. They get no link. A function that is passed as a value, a type
-that is only named, and a key built at run time are not found, so an empty list does not
-prove that nothing depends on the symbol.
+that is only named, and a key built at run time are not found.
+
+Handlers are found in the common ways to write them, also with line breaks and comments
+between the parts, and with another name as in `const bus = win.webContents.ipc`. These
+are not found, so a link can be `exact_key` while another handler exists:
+
+- an object that is passed to a function, or read by a text, as in `electron['ipcMain']`;
+- a command that a macro makes, a renamed attribute (`use tauri::command as cmd`), and
+  attributes with unusual spaces or inside of `cfg_attr` without `tauri::command`;
+- a call with type arguments that hold a function type or have over 256 characters;
+- code that is taken for a text or a comment, for example after a division or a regular
+  expression that is hard to tell apart. The other way around, text between
+  the tags of a component can look like a call.
+
+`complete` says only that no limit was reached and no source file was skipped. It does not
+say that every caller or handler was found, so neither a full nor an empty list proves
+that nothing else depends on the symbol. The `note` in each answer says so too.
 
 `gaps` says why an answer is incomplete, and `complete` is then false:
 

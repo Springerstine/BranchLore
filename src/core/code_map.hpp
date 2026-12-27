@@ -43,7 +43,6 @@ class CodeMap {
     // inventory. The names are copies, because the bindings can be gone before the map is.
     std::map<std::tuple<string_view, int, string>, std::pair<string_view, int>, std::less<>> approved;
     mutable size_t comparisons = 20'000'000;       // Definitions that calls may still be compared with.
-    std::set<string_view> unseen;       // Languages with source that was not read in full, or "" when it can be any.
     Reference refer(int file, int call) const;
 public:
     mutable std::set<string_view> gaps;
@@ -62,9 +61,6 @@ public:
     std::vector<Place> find(string_view symbol, string_view path = {}) const;
     // Whether a name that was not found can still be in what was not read, of this file or of all.
     bool unread(string_view path = {}) const;
-    // Whether every source file of this language in the project was read in full. Ignored and hidden files, dependencies
-    // and build output are not part of the project.
-    bool all_read(string_view language) const { return !unseen.contains("") && !unseen.contains(language); }
     std::vector<Reference> callers(Place) const;
     std::vector<Reference> callees(Place) const;
 };

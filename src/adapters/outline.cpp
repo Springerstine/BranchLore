@@ -732,8 +732,15 @@ void find_calls(const string& text, const Language& lang, Outline& out) {
                 }
             }
         }
-        while (next < code.size() && next < i + 256 && blank(code[next])) ++next;
-        if (lang.js && code.compare(next, 3, "?.(") == 0) next += 2;     // Called only if it is there.
+        // The bracket can be on another line where a line end does not end a statement.
+        auto pass = [&](size_t at) {
+            while (at < code.size() && (blank(code[at]) || ((lang.js || lang.rust) && code[at] == '\n'))) ++at;
+            return at;
+        };
+        next = pass(next);
+        // Called only if it is there.
+        if (lang.js && code.compare(next, 2, "?.") == 0)
+            if (const auto open = pass(next + 2); open < code.size() && code[open] == '(') next = open;
         if (next >= code.size() || code[next] != '(' || name.size() > 192 || digit(name[0]) || control(name) || attribute(name) ||
             keywords.contains(name) || defined.contains(begin)) continue;
         if (out.calls.size() == most_items) {

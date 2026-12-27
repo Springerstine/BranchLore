@@ -51,21 +51,18 @@ string_view module_name(string_view path) {
     return name;
 }
 
-// The language of the source that can be in what the inventory left out, "" when it can be any, and no value when there is
-// none. Rules of the project leave out ignored and hidden files, dependencies and build output, so those do not count.
-std::optional<string_view> left_out(const Exclusion& item) {
+// Whether source can be in what the inventory left out. Rules of the project leave out ignored and hidden files,
+// dependencies and build output, so those do not count.
+bool left_out(const Exclusion& item) {
     const string_view path = item.path, name = path.substr(path.rfind('/') + 1);
-    if (item.reason == "gitignored" || item.reason == "hidden_name" || item.reason == "special_file" || item.reason == "long_line") return {};
+    if (item.reason == "gitignored" || item.reason == "hidden_name" || item.reason == "special_file" || item.reason == "long_line") return false;
     if (item.directory) {
         const auto folder = lower(string(name));
-        if (item.reason != "blocked_name" || folder == "private" || folder == "secrets" || folder == "credentials") return "";
-        return {};
+        return item.reason != "blocked_name" || folder == "private" || folder == "secrets" || folder == "credentials";
     }
-    if (name.ends_with(".min.js") || name.ends_with(".generated.cpp")) return {};
+    if (name.ends_with(".min.js") || name.ends_with(".generated.cpp")) return false;
     // A link without a type can stand for a folder.
-    if (item.reason == "symlink" && name.find('.') == string_view::npos) return "";
-    const auto language = source_language(path);
-    return language.empty() ? std::nullopt : std::optional(language);
+    return (item.reason == "symlink" && name.find('.') == string_view::npos) || !source_language(path).empty();
 }
 
 bool callable(const Definition& item) {
@@ -89,18 +86,14 @@ CodeMap::CodeMap(const Inventory& inv, Database& db, const Bindings& bindings, s
     const auto first = needed.empty() ? inv.files.end() : inv.files.find(string(needed));
     size_t left = most_source - (first == inv.files.end() ? 0 : std::min(first->second.size(), most_source));
     for (const auto& item : inv.exclusions)
-        if (const auto language = left_out(item)) {
-            const bool limit = item.reason == "too_large" || item.reason == "path_too_long" || item.reason == "name_not_utf8";
-            unseen.insert(limit ? string_view{} : *language);
-            gaps.insert(limit ? "extraction_limit" : "source_excluded");
-        }
+        if (left_out(item))
+            gaps.insert(item.reason == "too_large" || item.reason == "path_too_long" || item.reason == "name_not_utf8" ? "extraction_limit" : "source_excluded");
     for (const auto& [path, text] : inv.files) {
         const auto language = source_language(path);
         if (language.empty() || (!word.empty() && text.find(word) == string::npos)) continue;
         if (path != needed) {
             if (text.size() > left) {
                 gaps.insert("extraction_limit");
-                unseen.insert("");
                 continue;
             }
             left -= text.size();
@@ -131,10 +124,7 @@ CodeMap::CodeMap(const Inventory& inv, Database& db, const Bindings& bindings, s
     for (size_t f = 0; f < all.size(); ++f) {
         const auto& outline = all[f].outline;
         const int file = static_cast<int>(f);
-        if (!outline.complete) {
-            gaps.insert("extraction_limit");
-            unseen.insert("");
-        }
+        if (!outline.complete) gaps.insert("extraction_limit");
         for (size_t i = 0; i < outline.definitions.size(); ++i)
             named[outline.definitions[i].name].push_back({file, static_cast<int>(i)});
         for (size_t i = 0; i < outline.calls.size(); ++i) called[outline.calls[i].name].push_back({file, static_cast<int>(i)});

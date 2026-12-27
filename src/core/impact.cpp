@@ -57,7 +57,7 @@ public:
                     links.push_back(link);
                     const auto& kept = links.back();
                     steps.push_back({callers ? kept.use->place : kept.leads() ? kept.handler->place : Place{}, place, hop, kept.use->line,
-                                     kept.use->key, kept.reason, kept.candidates, certain && kept.certain, &kept});
+                                     kept.use->key, kept.reason, kept.candidates, false, &kept});
                 }
                 if (steps.size() > most_reached) { complete = false; break; }
             }
@@ -72,8 +72,7 @@ public:
                     if (!known.contains(step.place) && unclear.insert({callers ? string_view{} : step.name, step.place}).second) found.push_back(step);
                     continue;
                 }
-                // What calls the function around a handler, or is called there, need not have to do with the handler.
-                if (!known.emplace(step.place, step.certain && (!step.link || step.link->exact())).second) continue;
+                if (!known.emplace(step.place, step.certain).second) continue;
                 level.push_back(step.place);
                 found.push_back(step);
             }
@@ -124,7 +123,7 @@ object describe(const CodeMap& map, const Boundaries& boundaries, const Link& li
     if (!methods.empty()) row["method"] = joined(methods);
     locate(row, map, site.place);
     row["line"] = site.line;
-    rate(row, link.certain, link.reason, link.candidates);
+    rate(row, false, link.reason, link.candidates);
     if (auto compared = boundaries.arguments(link); !compared.empty()) row["arguments"] = std::move(compared);
     return row;
 }
@@ -150,14 +149,13 @@ bool serialized(const CodeFile& file, const Definition& item) {
     return false;
 }
 
-// The changed definition, and for a type also what is defined in it. It is certain that something belongs to the type
-// when it is written inside of it, or when the file has no other type with this name.
+// The changed definition, and for a type also what is defined in it. It is certain that something belongs to the type only
+// when it is written inside of it. A block such as `impl Store` can be for another type with this name.
 Roots members(const CodeMap& map, Place chosen, bool& complete) {
     Roots out{{chosen, true}};
     const auto& item = *map.definition(chosen);
     if (!type_like(item.kind) && item.kind != "trait" && item.kind != "impl" && item.kind != "module") return out;
     const auto& all = map.file(chosen).outline.definitions;
-    const bool only = std::ranges::count_if(all, [&](const Definition& other) { return other.name == item.name && other.kind != "impl" && other.kind != "function"; }) <= 1;
     for (size_t i = 0; i < all.size(); ++i) {
         if (all[i].kind != "function" || static_cast<int>(i) == chosen.item) continue;
         bool part = all[i].owner == item.name, inside = false;
@@ -165,7 +163,7 @@ Roots members(const CodeMap& map, Place chosen, bool& complete) {
             part |= (inside = up == chosen.item) || (all[static_cast<size_t>(up)].kind == "impl" && all[static_cast<size_t>(up)].name == item.name);
         if (!part) continue;
         if (out.size() == most_members) { complete = false; break; }
-        out.push_back({{chosen.file, static_cast<int>(i)}, inside || only});
+        out.push_back({{chosen.file, static_cast<int>(i)}, inside});
     }
     return out;
 }
@@ -248,8 +246,7 @@ object impact(Database& db, const Inventory& inv, const object& args) {
             }
     } else {
         packet["kind"] = "key";
-        // Whether some certain link has the function on this side.
-        std::map<Place, bool> users, handlers;
+        std::set<Place> users, handlers;
         for (const auto& link : keyed) {
             list("bindings", [&] {
                 auto row = describe(map, boundaries, link, true);
@@ -260,22 +257,23 @@ object impact(Database& db, const Inventory& inv, const object& args) {
                 row.erase("role");
                 return row;
             });
-            users[link.use->place] |= link.certain;
-            if (link.leads()) handlers[link.handler->place] |= link.certain && link.exact();
+            users.insert(link.use->place);
+            if (link.leads()) handlers.insert(link.handler->place);
         }
         for (const auto* site : alone) {
             list("unlinked", [&] { return describe(map, *site); });
-            if (!site->handler) users[site->place] |= false;
-            else if (site->answer != Answer::unknown) handlers[site->place] |= false;
+            if (!site->handler) users.insert(site->place);
+            else if (site->answer != Answer::unknown) handlers.insert(site->place);
         }
-        above.assign(users.begin(), users.end());
-        below.assign(handlers.begin(), handlers.end());
+        for (auto place : users) above.emplace_back(place, false);
+        for (auto place : handlers) below.emplace_back(place, false);
     }
     for (bool callers : {true, false})
         for (const auto& step : walk.run(callers ? above : below, callers, hops))
             list(callers ? "callers" : "callees", [&] { return describe(map, step); });
 
     packet["hops"] = hops;
+    packet["note"] = "Found by name or key, so others can exist. complete only means that no limit was reached and no source file was skipped.";
     if (boundaries.dynamic) packet["dynamic_keys"] = boundaries.dynamic;
     auto gaps = map.gaps;
     if (!boundaries.complete || !walk.complete) gaps.insert("impact_limit");
