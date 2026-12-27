@@ -1,4 +1,7 @@
+#include "core/contract.hpp"
 #include "memory/memory.hpp"
+#include "memory/stats.hpp"
+#include "core/boundary.hpp"
 #include "core/select.hpp"
 #include "adapters/git.hpp"
 #ifdef BRANCHLORE_STRUCTURE
@@ -81,81 +84,47 @@ json::array excluded_entries(const Inventory& inv) {
     return list;
 }
 
-Request validate(string_view op, const json::object& args, const Project& project) {
+// Reads arguments that prepare() has checked one by one, and refuses combinations that do not work.
+Request validate(string_view op, const json::object& args) {
     Request r;
-    if (op == "index" || op == "status" || op == "rebuild") {
-        if (!args.empty()) throw Error("invalid_arguments");
-        return r;
+    if (op == "index" || op == "status" || op == "rebuild") return r;
+    r.explore = op == "explore";
+    auto text = [&](const char* key) {
+        auto* value = args.if_contains(key);
+        return value ? string(value->as_string()) : string{};
+    };
+    r.budget = args.at("budget").as_object().at("bytes").as_int64();
+    if (auto* batch = args.if_contains("handles"))
+        for (const auto& handle : batch->as_array()) r.handles.emplace_back(handle.as_string());
+    if (op == "expand") return r;
+    if (auto scope = text("scope"); !scope.empty()) {
+        if (scope.ends_with('/')) scope.pop_back();
+        check_path(scope, "invalid_scope");
+        r.prefix = scope + "/";
     }
-    if (op != "context" && op != "expand" && op != "explore") throw Error("unsupported_operation");
-    if (op == "explore") r.explore = true;
-    auto* b = args.if_contains("budget");
-    if (!b || !b->is_object() || b->as_object().size() != 1) throw Error("invalid_budget");
-    auto* bytes = b->as_object().if_contains("bytes");
-    if (!bytes || !bytes->is_int64() || bytes->as_int64() <= 0 || bytes->as_int64() > max_budget)
-        throw Error("invalid_budget");
-    r.budget = bytes->as_int64();
-    if (op == "expand") {
-        auto* batch = args.if_contains("handles");
-        if (args.size() != 2 || !batch || !batch->is_array() || batch->as_array().empty() ||
-            batch->as_array().size() > max_handles) throw Error("invalid_arguments");
-        for (const auto& h : batch->as_array()) {
-            if (!h.is_string() || h.as_string().empty() || h.as_string().size() > 128)
-                throw Error("invalid_handle");
-            r.handles.emplace_back(h.as_string());
-        }
-        return r;
+    r.focus = text("focus");
+    if (auto* radius = args.if_contains("around")) r.around = static_cast<int>(radius->as_int64());
+    if (args.contains("view")) r.view = text("view");
+    r.to = text("to");
+    const bool chain = r.view == "path" || r.view == "explain";
+    if (auto* on = args.if_contains("records")) r.records = on->as_bool();
+    r.since = text("since");
+    if (auto mode = text("since_mode"); !mode.empty()) {
+        r.only_changed = mode == "only";
+        if (r.only_changed && r.since.empty()) throw UsageError("invalid_arguments", "Only changed files needs a ref to compare with.");
     }
-    for (const auto& item : args) {
-        auto key = item.key();
-        if (project.compact) {
-            if (key == "scope") {
-                auto scope = field(args, "scope", 2048, "invalid_scope");
-                if (scope.ends_with('/')) scope.pop_back();
-                check_path(scope, "invalid_scope");
-                r.prefix = scope + "/";
-                continue;
-            }
-            if (project.grouped && key == "focus") {
-                r.focus = field(args, "focus", 2060, "invalid_focus");
-                continue;
-            }
-            if (key != "task" && key != "budget" && key != "around") throw Error("invalid_arguments");
-            continue;
-        }
-        if (key != "task" && key != "budget" && key != "view" && key != "anchors" && key != "to" &&
-            key != "phase" && key != "proposed_changes" && key != "prior_receipt")
-            throw Error("invalid_arguments");
-    }
-    if (auto* radius = args.if_contains("around")) {
-        if (!radius->is_int64() || radius->as_int64() < 0 || radius->as_int64() > max_around)
-            throw Error("invalid_arguments");
-        r.around = static_cast<int>(radius->as_int64());
-    }
-    if (args.contains("view")) r.view = field(args,"view");
-    if (r.view != "find_code" && r.view != "impact_slice" && r.view != "repo_map" &&
-        r.view != "symbol_history" && r.view != "path" && r.view != "explain") throw Error("unsupported_view");
-    if (r.view == "path") r.to = field(args,"to",192);
-    else if (args.contains("to")) throw Error("invalid_arguments");
-    if (r.view == "path" || r.view == "explain") {
-        if (args.contains("anchors") || args.contains("proposed_changes")) throw Error("invalid_arguments");
+    if (!r.since.empty() && r.view != "find_code" && r.view != "symbol_history")
+        throw UsageError("invalid_arguments", "Only views find_code and symbol_history can prefer what changed since a ref.");
+    if (args.contains("to") != (r.view == "path"))
+        throw UsageError("invalid_arguments", "View path needs to, the destination symbol. Other views do not take it.");
+    if (chain) {
+        if (args.contains("anchors") || args.contains("proposed_changes"))
+            throw UsageError("invalid_arguments", "Views path and explain take no anchors or proposed changes.");
         field(args,"task",192,"invalid_task");
     }
-    if (auto* a = args.if_contains("anchors")) {
-        if (!a->is_array() || a->as_array().empty() || a->as_array().size() > 16) throw Error("invalid_arguments");
-        for (const auto& path : a->as_array()) {
-            if (!path.is_string()) throw Error("invalid_arguments");
-            r.anchors.emplace_back(path.as_string());
-            check_path(r.anchors.back());
-        }
-    }
-    if (args.contains("phase")) field(args,"phase",64);
-    auto* task = args.if_contains("task");
-    if (!task || !task->is_string())
-        throw Error("invalid_arguments");
-    r.task = string(task->as_string());
-    if (r.task.size() > max_line || !utf8(r.task) || r.task.find('\0') != string::npos ||
-        r.task.find_first_not_of(" \t\n\r\v\f") == string::npos) throw Error("invalid_task");
+    if (auto* paths = args.if_contains("anchors"))
+        for (const auto& path : paths->as_array()) r.anchors.emplace_back(path.as_string());
+    r.task = text("task");
     string words = lower(r.task);
     for (char& c : words) {
         if (static_cast<unsigned char>(c) < 128 && !std::isalnum(static_cast<unsigned char>(c)) && c != '_')
@@ -285,12 +254,18 @@ public:
     }
 };
 
+json::object describe(const Request& req, const Branch& branch) {
+    return {{"ref", branch.ref}, {"commit", branch.commit}, {"base", branch.base},
+            {"mode", req.only_changed ? "only" : "prefer"}, {"changed", branch.files.size()}};
+}
+
 json::object compact_answer(const Inventory& inv, const Request& req, const Embeddings& model, bool grouped,
-                            const std::vector<const Span*>& spans) {
+                            const std::vector<const Span*>& spans, const Branch* branch) {
     json::object packet{{"mode", model.reason.empty() ? "hybrid" : "lexical_only"}};
     if (!grouped || inv.excluded) packet["excluded"] = inv.excluded;
     if (!grouped || inv.partial) packet["partial_paths"] = inv.partial;
     packet["omitted"] = spans.size();
+    if (branch) packet["since"] = json::object{{"commit", branch->commit}, {"changed", branch->files.size()}};
     auto key = grouped ? "rows" : "lines";
     packet[key] = json::array{};
     if (!model.reason.empty() && model.reason != "model_not_configured") packet["reason"] = model.reason;
@@ -342,7 +317,7 @@ json::object compact_answer(const Inventory& inv, const Request& req, const Embe
     if (req.around && packet.contains("omitted") && packet.at("omitted").to_number<int64_t>() > 0) {
         Request bare = req;
         bare.around = 0;
-        auto fallback = compact_answer(inv, bare, model, grouped, spans);
+        auto fallback = compact_answer(inv, bare, model, grouped, spans, branch);
         if (fallback.at(grouped ? "rows" : "lines").as_array().size() >
             packet.at(grouped ? "rows" : "lines").as_array().size())
             return fallback;
@@ -398,6 +373,12 @@ json::object answer(Database& db, const Project& project, const Request& req, co
         if (project.list_excluded) packet["excluded_entries"] = excluded_entries(inv);
         return packet;
     }
+    std::optional<Branch> branch;
+    if (!req.since.empty() && project.retrieval.starts_with("graph"))
+        throw UsageError("invalid_arguments", "Graph retrieval does not rank files, so it cannot prefer what changed since a ref.");
+    if (!req.since.empty()) branch = branch_changes(project.root, inv, req.since);
+    const Branch* changed = branch ? &*branch : nullptr;
+    if (changed && !project.compact) packet["since"] = describe(req, *changed);
     json::array errors;
     // The reports do not depend on the ranking, so they come first and show how much room it has.
     constexpr size_t frame = string_view(R"({"id":"e","kind":"source","path":,"start":,"end":,"text":,"handle":""})").size() + 32;
@@ -459,7 +440,7 @@ json::object answer(Database& db, const Project& project, const Request& req, co
         // The structure report starts from the leading files and leaves an unknown amount of room.
         room.bytes = structured || used > budget ? 0 : budget - used;
     }
-    auto spans = select(index, req, inv, query, errors, project.retrieval, room);
+    auto spans = select(index, req, inv, query, errors, project.retrieval, room, changed);
     Statement row(db, "SELECT body,handle FROM spans WHERE path=? AND line=?");
     // The stored row of a cited line gives its handle, and must hold what the file says.
     auto stored_handle = [&](const Span& s) {
@@ -481,7 +462,7 @@ json::object answer(Database& db, const Project& project, const Request& req, co
             if (hit == spans.end()) throw Error("invalid_focus");
             spans = {*hit};
         }
-        return compact_answer(inv, req, model, project.grouped, spans);
+        return compact_answer(inv, req, model, project.grouped, spans, changed);
     }
     if (!errors.empty()) packet["errors"] = std::move(errors);
     packet["decisions"] = json::array{};
@@ -504,6 +485,12 @@ json::object answer(Database& db, const Project& project, const Request& req, co
                                             load_bindings(db,inv,index.project), &db,req.to,
                                             project.impact_hops, project.task_map);
 #endif
+        // Anchors, relationships, decisions and checks can each add files.
+        bool unchanged = false;
+        auto keep_changed = [&] {
+            if (req.only_changed && changed) unchanged |= std::erase_if(spans, [&](const Span* s) { return !changed->files.contains(s->path); }) > 0;
+        };
+        keep_changed();
         if (req.view == "symbol_history") {
             packet["history"] = history(db,inv,spans);
             if (inv.git) packet["git_history"] = git_history(project.root,inv,spans);
@@ -511,8 +498,15 @@ json::object answer(Database& db, const Project& project, const Request& req, co
         }
         lessons(db,inv,project,req.task,args,spans,index,packet);
         checks(db,inv,packet,project.traces,spans,index);
+        keep_changed();
+        if (unchanged) packet.at("unknowns").as_array().push_back("Files that did not change since the ref were left out of the evidence.");
         if (project.changes) packet["changes"] = std::move(changes);
         if (project.architecture) packet["architecture"] = std::move(architecture);
+        if (req.records && !req.explore && project.retrieval != "graph") {
+            // They take only what leaves room for the other fields and for some evidence.
+            const size_t used = json_size(packet) + 1024, limit = std::min<size_t>(budget / 4, budget > used ? budget - used : 0);
+            if (auto why = records(inv, req.task, spans, limit); !why.empty()) packet["records"] = std::move(why);
+        }
         if (project.retrieval == "graph") spans.clear();
         if (project.delta) packet["receipt"] = string(32,'0');
     }
@@ -581,6 +575,13 @@ json::object answer(Database& db, const Project& project, const Request& req, co
 }
 
 json::object run(const Project& project, string_view op, const json::object& args) {
+    Quoted quoted;
+    return run(project, op, args, quoted);
+}
+
+json::object run(const Project& project, string_view op, const json::object& args, Quoted& quoted) {
+    // It does not need the index, so it answers even while that is locked.
+    if (op == "stats") return usage_report(project);
     using clock = std::chrono::steady_clock;
     const bool profile = std::getenv("BRANCHLORE_PROFILE") != nullptr;
     auto t0 = clock::now();
@@ -593,6 +594,8 @@ json::object run(const Project& project, string_view op, const json::object& arg
         verify_snapshot(project.root, inv);
         db.exec("COMMIT");
         db.erase();
+        quoted = measure(inv, packet);
+        if (op == "purge") forget_usage(project);
         if (profile) {
             auto ms = [](clock::time_point a, clock::time_point b) {
                 return std::chrono::duration<double, std::milli>(b - a).count();
@@ -606,7 +609,18 @@ json::object run(const Project& project, string_view op, const json::object& arg
     };
     if (op == "propose" || op == "review" || op == "inspect" || op == "revoke" ||
         op == "import" || op == "purge") return publish(operate(db,inv,op,args));
-    auto req = validate(op, args, project);
+    if (op == "slice" || op == "impact") {
+        // First, because the file that is asked for may be the one that is now excluded.
+        if (drop_excluded(db, inv)) {
+            verify_snapshot(project.root, inv);
+            db.exec("COMMIT");
+            db.erase();
+            db.exec("BEGIN IMMEDIATE");
+        }
+        db.store_passed(inv);
+        return publish(op == "slice" ? slice(db, inv, args) : impact(db, inv, args));
+    }
+    auto req = validate(op, args);
     if (!req.prefix.empty()) {
         auto first = inv.files.lower_bound(req.prefix);
         if (first == inv.files.end() || !first->first.starts_with(req.prefix)) throw Error("invalid_scope");
@@ -615,7 +629,6 @@ json::object run(const Project& project, string_view op, const json::object& arg
     for (const auto& path : req.anchors)
         if (!inv.files.contains(path)) throw Error("blocked_path");
     if (auto* hypothetical = args.if_contains("proposed_changes")) {
-        if (!hypothetical->is_object() || hypothetical->as_object().size() != 2) throw Error("invalid_arguments");
         auto from = field(hypothetical->as_object(),"from"), to = field(hypothetical->as_object(),"to");
         check_path(from);
         check_path(to);

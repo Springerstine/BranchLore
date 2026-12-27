@@ -1,24 +1,36 @@
 #include "adapters/git.hpp"
+#include "core/contract.hpp"
 
 #include <git2/index.h>
 #include <git2/sys/repository.h>
 #include <fcntl.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#ifdef __APPLE__
+#include <iconv.h>
+#endif
+#include <algorithm>
 #include <cerrno>
+#include <cstdlib>
+#include <map>
 #include <memory>
+#include <ranges>
 #include <set>
 #include <sstream>
 #include <string>
+#include <type_traits>
 
 namespace lore {
 namespace {
 struct Library {
     Library() {
-        if (git_libgit2_init() < 0) throw Error("git_unavailable");
+        // GitScope reads the default ignore file of the user itself.
+        if (git_libgit2_init() < 0 || git_libgit2_opts(GIT_OPT_SET_SEARCH_PATH, GIT_CONFIG_LEVEL_XDG, "") < 0) throw Error("git_unavailable");
     }
     ~Library() { git_libgit2_shutdown(); }
 };
+
+void start_library() { static Library library; }
 
 struct Fd {
     int fd;
@@ -28,9 +40,9 @@ struct Fd {
     ~Fd() { if (fd >= 0) close(fd); }
 };
 
-struct TempIndex {
+struct TempFile {
     string dir, path;
-    TempIndex() {
+    TempFile() {
         char shm[] = "/dev/shm/branchlore-index-XXXXXX";
         char tmp[] = "/tmp/branchlore-index-XXXXXX";
         char* made = mkdtemp(shm);
@@ -39,25 +51,25 @@ struct TempIndex {
         dir = made;
         path = dir + "/index";
     }
-    TempIndex(const TempIndex&) = delete;
-    TempIndex& operator=(const TempIndex&) = delete;
-    ~TempIndex() {
+    TempFile(const TempFile&) = delete;
+    TempFile& operator=(const TempFile&) = delete;
+    ~TempFile() {
         if (!path.empty()) unlink(path.c_str());
         if (!dir.empty()) rmdir(dir.c_str());
     }
 };
 
-string read_verified(int fd, size_t size) {
+string read_verified(int fd, size_t size, const char* error = "invalid_git_index") {
     string data(size, '\0');
     size_t offset = 0;
     int retries = 0;
     while (offset < size) {
         auto n = read(fd, data.data() + offset, size - offset);
         if (n < 0 && errno == EINTR) {
-            if (++retries > 64) throw Error("invalid_git_index");
+            if (++retries > 64) throw Error(error);
             continue;
         }
-        if (n <= 0) throw Error("invalid_git_index");
+        if (n <= 0) throw Error(error);
         offset += static_cast<size_t>(n);
         retries = 0;
     }
@@ -129,7 +141,7 @@ string git_identity(const fs::path& root, string& lineage, string& revision) {
             static_cast<unsigned long long>(st.st_size) > (64ull << 20))
             throw Error("invalid_git_index");
         auto bytes = read_verified(index_fd.fd, static_cast<size_t>(st.st_size));
-        TempIndex copy;
+        TempFile copy;
         write_private(copy.path, bytes);
         git_index* raw = nullptr;
         if (git_index_open(&raw, copy.path.c_str()) != 0) throw Error("invalid_git_index");
@@ -152,53 +164,354 @@ string git_identity(const fs::path& root, string& lineage, string& revision) {
     }
     return digest(lineage + ":" + digest(staged));
 }
+
+// Reads a Git config file into {"section.key": last value}, in lower case. Git includes are not followed. False if the
+// text is not a config file.
+bool read_settings(string_view text, std::map<string, string>& out) {
+    if (text.starts_with("\xef\xbb\xbf")) text.remove_prefix(3);
+    string section;
+    size_t i = 0;
+    auto more = [&] { return i < text.size() && text[i] != '\n'; };
+    auto skip_line = [&] { while (more()) ++i; };
+    auto blank = [](char c) { return c == ' ' || c == '\t' || c == '\r'; };
+    auto named = [](char c) { return (c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || c == '-'; };
+    while (i < text.size()) {
+        const char c = text[i];
+        if (c == '\n' || blank(c)) { ++i; continue; }
+        if (c == '#' || c == ';') { skip_line(); continue; }
+        if (c == '[') {
+            section.clear();
+            bool quoted = false;
+            for (++i; more() && (quoted || text[i] != ']'); ++i) {
+                if (text[i] == '"') quoted = !quoted;
+                if (quoted && text[i] == '\\') ++i;
+                if (more()) section += text[i];
+            }
+            if (!more()) return false;
+            ++i;
+            section = lower(section);
+            continue;
+        }
+        const auto start = i;
+        while (more() && named(text[i])) ++i;
+        if (i == start) return false;
+        const auto key = section + "." + lower(string(text.substr(start, i - start)));
+        while (more() && blank(text[i])) ++i;
+        if (!more() || text[i] == '#' || text[i] == ';') {
+            out[key] = "true";
+            continue;
+        }
+        if (text[i++] != '=') return false;
+        string value;
+        bool quoted = false;
+        for (; more(); ++i) {
+            if (!quoted && (text[i] == '#' || text[i] == ';')) { skip_line(); break; }
+            if (text[i] == '"') { quoted = !quoted; continue; }
+            if (text[i] == '\\') {
+                if (++i < text.size() && text[i] == '\r') ++i;
+                if (i == text.size()) return false;
+                if (text[i] == '\n') continue;
+            }
+            value += text[i];
+        }
+        if (quoted) return false;
+        const auto first = value.find_first_not_of(" \t\r");
+        out[key] = first == string::npos ? "" : lower(value.substr(first, value.find_last_not_of(" \t\r") - first + 1));
+    }
+    return true;
+}
+
+// Whether the repository's own config makes Git ignore case. If the config cannot be read, or includes a file that may
+// say so, assume that it does, because that only excludes more.
+bool config_ignores_case(const fs::path& root) try {
+    std::map<string, string> settings;
+    auto on = [&](const char* key) {
+        const auto found = settings.find(key);
+        if (found == settings.end()) return false;
+        const auto& value = found->second;
+        return !(value.empty() || value == "false" || value == "no" || value == "off" || value == "0");
+    };
+    auto add = [&](const char* path) {
+        const auto text = read_local(root, path, 1 << 20);
+        return !text || read_settings(*text, settings);
+    };
+    if (!add(".git/config") || (on("extensions.worktreeconfig") && !add(".git/config.worktree"))) return true;
+    const auto include = settings.lower_bound("include");
+    return on("core.ignorecase") || (include != settings.end() && include->first.starts_with("include"));
+} catch (const Error&) {
+    return true;
+}
+
+#ifdef __APPLE__
+// The form in which Git on macOS compares a name: with composed accents, whatever the file system returns.
+string composed(const string& path) {
+    if (std::ranges::all_of(path, [](unsigned char c) { return c < 0x80; })) return path;
+    std::unique_ptr<std::remove_pointer_t<iconv_t>, decltype(&iconv_close)> map(iconv_open("UTF-8", "UTF-8-MAC"), iconv_close);
+    if (map.get() == reinterpret_cast<iconv_t>(-1)) {
+        map.release();
+        throw Error("git_ignore_failed");
+    }
+    string from = path, to(path.size() * 2 + 16, '\0');
+    char *in = from.data(), *out = to.data();
+    size_t left = from.size(), room = to.size();
+    if (iconv(map.get(), &in, &left, &out, &room) == static_cast<size_t>(-1) || left) return path;
+    to.resize(to.size() - room);
+    return to;
+}
+#endif
+
+Settings settings(bool ignore_case) {
+    git_config* made = nullptr;
+    if (git_config_new(&made) < 0) throw Error("git_unavailable");
+    Settings config(made, git_config_free);
+    if (ignore_case) {
+        // libgit2 takes settings only from a file. The snapshot stays when the file is gone.
+        TempFile file;
+        write_private(file.path, "[core]\n\tignorecase = true\n");
+        if (git_config_add_file_ondisk(config.get(), file.path.c_str(), GIT_CONFIG_LEVEL_APP, nullptr, 0) < 0 ||
+            git_config_snapshot(&made, config.get()) < 0) throw Error("git_unavailable");
+        config.reset(made);
+    }
+    return config;
+}
+
+Repository matcher(const Settings& config) {
+    git_repository* raw = nullptr;
+    if (git_repository_new(&raw) < 0) throw Error("git_unavailable");
+    Repository repo(raw, git_repository_free);
+    if (git_repository_set_config(raw, config.get()) < 0) throw Error("git_unavailable");
+    return repo;
+}
+
+bool matches(const Repository& repo, const string& path) {
+    int result = 0;
+    if (git_ignore_path_is_ignored(&result, repo.get(), path.c_str()) < 0) throw Error("git_ignore_failed");
+    return result != 0;
+}
+
+// Whether libgit2 can read these rules itself. It never finishes with a line that starts with a vertical tab or a form
+// feed, and it crashes on a line that has nothing to include again, such as !// or a backslash after the mark. It skips
+// carriage returns in front of a line, so one that does not end a line could hide such a mark. It joins a line that ends in
+// a backslash with the next one, so the length of a rule would be unknown to check_rules.
+bool safe_rules(string_view rules) {
+    if (rules.starts_with("\xef\xbb\xbf")) rules.remove_prefix(3);
+    if (rules.find_first_of("\v\f") != string_view::npos || rules.find("\\\n") != string_view::npos) return false;
+    for (auto i = rules.find('\r'); i != string_view::npos; i = rules.find('\r', i + 1))
+        if (!rules.substr(i + 1).starts_with('\n')) return false;
+    for (size_t i = 0; i < rules.size(); i = std::min(rules.find('\n', i), rules.size()) + 1)
+        if (rules[i] == '!' && rules.find_first_not_of("!/\\ \t\r", i) == rules.find('\n', i)) return false;
+    return true;
+}
+
+// Every **/ in a rule multiplies the time that libgit2 takes to match a deep path, and many of them exhaust its stack. Git
+// itself is not slow with them, so this limit is one of this program.
+// Returns what is wrong and in which line, or nothing.
+struct Problem { const char* what = nullptr; int line = 0; };
+Problem problem_in(string_view rules) {
+    constexpr int most = 5;
+    for (int number = 1; !rules.empty(); ++number) {
+        const auto line = rules.substr(0, rules.find('\n'));
+        rules.remove_prefix(std::min(line.size() + 1, rules.size()));
+        if (line.find('\0') != string_view::npos) return {"a NUL byte", number};
+        if (line.starts_with('#')) continue;
+        int count = 0;
+        for (auto i = line.find("**"); i != string_view::npos; i = line.find("**", i)) {
+            i = std::min(line.find_first_not_of('*', i), line.size());
+            if ((line.substr(i).starts_with('/') || line.substr(i).starts_with("\\/")) && ++count > most)
+                return {"a rule with more than five \"**/\"", number};
+        }
+    }
+    return {};
+}
+
+// Names the file and the line, and never the rule. The path is one inside of the project.
+void check_rules(string_view rules, const string& path) {
+    const auto found = problem_in(rules);
+    if (!found.what) return;
+    UsageError error("invalid_ignore", "\"" + path + "\" contains " + found.what + " in line " + std::to_string(found.line) + ".");
+    error.detail["path"] = path;
+    error.detail["line"] = found.line;
+    throw error;
+}
+
+// Git before 2.52 compares the text in front of the first special character by itself. So for it, two stars there can
+// stand for folders although no slash is in front of them: a**/b also matches a/x/b and ab. For libgit2, that takes two
+// rules. A rule that includes again keeps the narrow meaning that newer versions give it, because that excludes more.
+std::vector<string> split_rule(string_view line) {
+    if (line.starts_with('!')) return {string(line)};
+    string head = "/";
+    auto rule = line;
+    if (rule.starts_with('/')) rule.remove_prefix(1);
+    const string_view end = rule.ends_with('/') ? "/" : "";
+    rule.remove_suffix(end.size());
+    const auto star = rule.find_first_of("*?[\\");
+    if (star == 0 || star == string_view::npos || rule[star - 1] == '/' || !rule.substr(star).starts_with("**") ||
+        (rule.find('/') == string_view::npos && line.front() != '/')) return {string(line)};
+    auto rest = rule.substr(std::min(rule.find_first_not_of('*', star), rule.size()));
+    if (!rest.empty() && rest[0] != '/') return {string(line)};
+    // More stars for any folders add nothing.
+    while (rest.starts_with("/**")) {
+        const auto after = std::min(rest.find_first_not_of('*', 1), rest.size());
+        if (after < rest.size() && rest[after] != '/') break;
+        rest.remove_prefix(after);
+    }
+    head += rule.substr(0, star);
+    return {(head + (rest.empty() ? "*" : "")).append(rest.empty() ? rest : rest.substr(1)).append(end),
+            (head + "*/**").append(rest).append(end)};
+}
+
+// Ignore rules written so that libgit2 reads each line as Git does, which rejects more. For Git, a line that starts with
+// two slashes, or that ends in a backslash without or before a slash, matches nothing. libgit2 joins the second one with
+// the next line. It also drops tabs and carriage returns at the end, and ends a line at some other spaces.
+string readable_rules(string_view text) {
+    if (text.starts_with("\xef\xbb\xbf")) text.remove_prefix(3);
+    string out;
+    while (!text.empty()) {
+        const auto end = std::min(text.find('\n'), text.size());
+        auto line = text.substr(0, end);
+        text.remove_prefix(std::min(end + 1, text.size()));
+        if (line.ends_with('\r')) line.remove_suffix(1);
+        size_t used = 0;    // Without the spaces at the end.
+        bool escaped = false, slash = false;    // Whether the last character is a slash after a backslash.
+        for (size_t i = 0; i < line.size(); ++i) {
+            if (line[i] != ' ' || escaped) {
+                used = i + 1;
+                slash = line[i] == '/' && escaped;
+            }
+            escaped = line[i] == '\\' && !escaped;
+        }
+        line = line.substr(0, used);
+        if (line.empty() || line[0] == '#' || escaped || slash || line.starts_with("//") || line.starts_with("!//")) continue;
+        for (const auto& rule : split_rule(line)) {
+            escaped = false;
+            for (char c : rule) {
+                if ((c == '\t' || c == '\v' || c == '\f' || c == '\r') && !escaped) out += '\\';
+                out += c;
+                escaped = c == '\\' && !escaped;
+            }
+            if (out.ends_with('\r')) out += '\r';   // libgit2 drops the last one.
+            out += '\n';
+        }
+    }
+    return out;
+}
+
+// The default ignore file of the user. It can be a link. Like Git, goes on without one that is missing or not permitted.
+// Any other failure can be temporary, and going on would then return what the file excludes.
+string user_rules() {
+    const char* folder = std::getenv("XDG_CONFIG_HOME");
+    const char* home = std::getenv("HOME");
+    if (!(folder && *folder) && !home) return "";
+    const string path = folder && *folder ? string(folder) + "/git/ignore" : string(home) + "/.config/git/ignore";
+    Fd file(open(path.c_str(), O_RDONLY | O_NONBLOCK | O_CLOEXEC));
+    if (file.fd < 0 && (errno == ENOENT || errno == ENOTDIR || errno == EACCES || errno == EPERM || errno == ELOOP)) return "";
+    struct stat st{};
+    if (file.fd < 0 || fstat(file.fd, &st) != 0) throw Error("invalid_user_ignore");
+    if (!S_ISREG(st.st_mode)) return "";    // Such as a link to /dev/null. Reading a pipe could wait forever.
+    if (st.st_size > (1 << 20)) throw Error("invalid_user_ignore");
+    auto rules = read_verified(file.fd, static_cast<size_t>(st.st_size), "snapshot_changed");
+    if (problem_in(rules).what) throw Error("invalid_user_ignore");
+    return rules;
+}
 }
 
 GitScope::GitScope(const fs::path& root) {
-    static Library library;
+    start_library();
     identity = git_identity(root, lineage, head);
     // Borrow Git's ignore matcher, not its discovery, target config or worktree redirects.
-    git_repository* raw = nullptr;
-    if (git_repository_new(&raw) < 0) throw Error("git_unavailable");
-    repo.reset(raw);
-    git_config* config = nullptr;
-    if (git_config_new(&config) < 0) throw Error("git_unavailable");
-    std::unique_ptr<git_config, decltype(&git_config_free)> empty(config, git_config_free);
-    if (git_repository_set_config(raw, config) < 0 || git_repository_set_workdir(raw, root.c_str(), 0) < 0)
-        throw Error("git_unavailable");
-    if (!identity.empty()) {
-        auto excludes = read_local(root, ".git/info/exclude", 1 << 20);
-        if (excludes && (excludes->find('\0') != string::npos ||
-                         git_ignore_add_rule(raw, excludes->c_str()) < 0))
-            throw Error("invalid_ignore");
+    std::optional<string> excludes;
+    if (!identity.empty()) excludes = read_local(root, ".git/info/exclude", 1 << 20);
+    if (excludes) check_rules(*excludes, ".git/info/exclude");
+    auto add = [&](bool ignore_case) {
+        auto config = settings(ignore_case);
+        auto all = matcher(config);
+        if (git_repository_set_workdir(all.get(), root.c_str(), 0) < 0) throw Error("git_unavailable");
+        if (excludes && safe_rules(*excludes) && git_ignore_add_rule(all.get(), excludes->c_str()) < 0) throw Error("invalid_ignore");
+        views.push_back({std::move(config), std::move(all), {}});
+    };
+    // The exact comparison always stays, because a rule such as !Keep can also include more when case is ignored.
+    add(false);
+    bool ignore_case = !identity.empty() && config_ignores_case(root);
+#ifdef __APPLE__
+    // Here `git init` turns this on.
+    ignore_case = ignore_case || pathconf(root.c_str(), _PC_CASE_SENSITIVE) != 1;
+#endif
+    if (ignore_case) add(true);
+    own = user_rules();
+    enter("", own);
+    for (auto& view : views)
+        for (auto& file : view.files) file.safe = true;     // View::all does not read this one.
+    if (excludes) enter("", *excludes);
+}
+
+void GitScope::check_unchanged() const {
+    if (user_rules() != own) throw Error("snapshot_changed");
+}
+
+void GitScope::enter(const string& folder, const string& rules) {
+    check_rules(rules, folder + ".gitignore");
+    const auto text = readable_rules(rules);
+    const bool safe = safe_rules(rules);
+    for (auto& view : views) {
+        while (!view.files.empty() && !folder.starts_with(view.files.back().folder)) view.files.pop_back();
+        if (text.empty() && safe) continue;
+        File file{folder, matcher(view.config), {nullptr, git_repository_free}, safe};
+        if (text.find('!') != string::npos) file.includes = matcher(view.config);
+        if (git_ignore_add_rule(file.excludes.get(), ("!*\n" + text).c_str()) < 0 ||
+            (file.includes && git_ignore_add_rule(file.includes.get(), ("*\n" + text).c_str()) < 0)) throw Error("invalid_ignore");
+        view.files.push_back(std::move(file));
     }
 }
 
-bool GitScope::ignored(const string& path) const {
-    int result = 0;
-    if (git_ignore_path_is_ignored(&result, repo.get(), path.c_str()) < 0)
-        throw Error("git_ignore_failed");
-    return result != 0;
+bool GitScope::ignored(const string& path, bool directory) const {
+    auto by_name = [&](auto form) {
+        return std::ranges::any_of(views, [&](const View& view) {
+            auto above = view.files | std::views::filter([&](const File& file) { return path.starts_with(file.folder); });
+            if (std::ranges::all_of(above, &File::safe) && matches(view.all, form(path))) return true;
+            for (const auto& file : above | std::views::reverse) {
+                const auto name = form(path.substr(file.folder.size())) + (directory ? "/" : "");
+                if (matches(file.excludes, name)) return true;
+                if (file.includes && !matches(file.includes, name)) return false;
+            }
+            return false;
+        });
+    };
+    if (by_name([](const string& name) { return name; })) return true;
+#ifdef __APPLE__
+    if (composed(path) != path) return by_name(composed);
+#endif
+    return false;
+}
+
+ObjectStore::ObjectStore(const fs::path& root) {
+    start_library();
+    const auto directory = root / ".git/objects";
+    const Error refused("history_unavailable");
+    if (fs::symlink_status(directory).type() != fs::file_type::directory) throw refused;
+    // Do not follow alternates, Git config, or a redirected object database.
+    size_t count = 0;
+    for (const auto& entry : fs::recursive_directory_iterator(directory))
+        if (++count > 100000 || entry.is_symlink() || entry.path().filename() == "alternates" ||
+            (!entry.is_directory() && !entry.is_regular_file())) throw refused;
+    git_odb* raw = nullptr;
+    if (git_odb_open(&raw,directory.c_str()) < 0) throw refused;
+    objects.reset(raw);
+    git_repository* wrapped = nullptr;
+    if (git_repository_wrap_odb(&wrapped,raw) < 0) throw refused;
+    repo.reset(wrapped);
 }
 
 json::object git_history(const fs::path& root, const Inventory& inv, const std::vector<const Span*>& selected) {
     GitScope scope(root);
-    auto directory = root / ".git/objects";
     json::object unknown{{"complete",false},{"reason","local_history_unavailable"}};
-    if (scope.head.size() != 40 || fs::symlink_status(directory).type() != fs::file_type::directory)
+    if (scope.head.size() != 40) return unknown;
+    std::optional<ObjectStore> store;
+    try {
+        store.emplace(root);
+    } catch (const Error&) {
         return unknown;
-    // Do not follow alternates, Git config, or a redirected object database.
-    size_t count = 0;
-    for (const auto& entry : fs::recursive_directory_iterator(directory)) {
-        if (++count > 100000 || entry.is_symlink() || entry.path().filename() == "alternates" ||
-            (!entry.is_directory() && !entry.is_regular_file())) return unknown;
     }
-    git_odb* raw = nullptr;
-    if (git_odb_open(&raw,directory.c_str()) < 0) return unknown;
-    std::unique_ptr<git_odb,decltype(&git_odb_free)> odb(raw,git_odb_free);
-    git_repository* wrapped = nullptr;
-    if (git_repository_wrap_odb(&wrapped,raw) < 0) return unknown;
-    std::unique_ptr<git_repository,decltype(&git_repository_free)> repository(wrapped,git_repository_free);
+    auto* wrapped = store->repository();
     git_oid oid{};
     if (git_oid_fromstr(&oid,scope.head.c_str()) < 0) return unknown;
     std::set<string> paths;

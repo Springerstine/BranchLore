@@ -4,6 +4,7 @@ list of excluded entries.
 Every credential here is made up and put together at run time, so this file has none in it.
 Set BRANCHLORE_PREVIOUS_EXE to an earlier build to run the tests that share a database with it.
 """
+import errno
 import json
 import os
 from pathlib import Path
@@ -15,6 +16,7 @@ import time
 import unittest
 
 EXE = sys.argv.pop(1)
+SLOWDOWN = int(os.environ.get("BRANCHLORE_TEST_SLOWDOWN", 1))    # CMake sets it for sanitizer builds.
 PREVIOUS = os.environ.get("BRANCHLORE_PREVIOUS_EXE")
 PASS, TOKEN, SECRET, KEY = "pass" + "word", "tok" + "en", "sec" + "ret", "api" + "_key"
 MIXED = "fAkEvAl" + "xQzWpRtKjHg"        # Mixed case without a two-digit run, so it could be a name.
@@ -332,7 +334,7 @@ class SecretFilter(unittest.TestCase):
                 path.write_text(body + "\n")
                 started = time.monotonic()
                 self.run_cli("status")
-                self.assertLess(time.monotonic() - started, 20)
+                self.assertLess(time.monotonic() - started, 20 * SLOWDOWN)
                 path.unlink()
 
     def leftovers(self, value):
@@ -352,6 +354,41 @@ class SecretFilter(unittest.TestCase):
         packet = json.loads(self.run_cli("context", "--task", WORDS, "--budget-bytes", "8192"))
         self.assertEqual([e for e in packet["evidence"] if e["path"] == "a.go"], [])
         self.assertEqual(self.leftovers(WORDS), 0)
+
+    def test_slice_and_impact_erase_what_is_now_excluded(self):
+        target = self.root / "a.go"
+        (self.root / "b.go").write_text("package main\nfunc door() {}\n")
+        for query, code in ((("slice", "--path", "b.go"), 0), (("impact", "--symbol", "door"), 0), (("slice", "--path", "a.go"), 1)):
+            with self.subTest(query):
+                target.write_text(f'other := "{WORDS}"\n')
+                self.run_cli("index")
+                db = self.database()
+                before = db.execute("SELECT snapshot,generation FROM meta").fetchone()
+                self.assertGreater(self.leftovers(WORDS), 0)
+                target.write_text(f'{PASS} = "{WORDS}"\n')
+                result = subprocess.run([EXE, *query, "--root", str(self.root), "--state-dir", str(self.state)], capture_output=True, timeout=30)
+                self.assertEqual(result.returncode, code, result.stderr)
+                self.assertEqual(self.leftovers(WORDS), 0)
+                self.assertIsNone(self.erases())
+                # The rest of the index was kept, and the snapshot before this one is still known.
+                self.assertEqual(db.execute("SELECT prior_snapshot FROM meta").fetchone(), before[:1])
+                self.assertEqual(db.execute("SELECT path FROM docs").fetchall(), [("b.go",)])
+                # With the old text back, the file is indexed again, although the snapshot is the first one again.
+                target.write_text(f'other := "{WORDS}"\n')
+                self.run_cli("index")
+                self.assertEqual(db.execute("SELECT path FROM docs ORDER BY path").fetchall(), [("a.go",), ("b.go",)])
+                self.assertEqual(db.execute("SELECT snapshot FROM meta").fetchone(), before[:1])
+
+    def test_an_index_that_lost_a_file_is_completed(self):
+        target = self.root / "a.go"
+        (self.root / "b.go").write_text("package main\n")
+        target.write_text(f'other := "{WORDS}"\n')
+        self.run_cli("index")
+        target.write_text(f'{PASS} = "{WORDS}"\n')
+        self.run_cli("slice", "--path", "b.go")
+        target.write_text(f'other := "{WORDS}"\n')
+        found = json.loads(self.run_cli("context", "--task", WORDS, "--budget-bytes", "8192"))["evidence"]
+        self.assertEqual([entry["path"] for entry in found], ["a.go"])
 
     def test_newly_excluded_file_leaves_no_text(self):
         self.excluded_later(EXE)
@@ -495,15 +532,28 @@ class SecretFilter(unittest.TestCase):
         (self.root / "latin.txt").write_bytes(b"caf\xe9\n")
         (self.root / "big.txt").write_bytes(b"a\n" * (2 * 1024 * 1024 + 1))
         (self.root / "long.txt").write_text("short\n\n" + "a" * 5000 + "\n")
-        deep = self.root / "/".join("d" * 200 for _ in range(11))
-        deep.mkdir(parents=True)
-        with open(os.fsencode(self.root) + b"/odd\\\xff\n.txt", "w") as file:
-            file.write("plain\n")
+        # One level at a time, because macOS takes at most 1,024 bytes in one path.
+        at = os.open(self.root, os.O_RDONLY)
+        for _ in range(11):
+            os.mkdir("d" * 200, dir_fd=at)
+            below = os.open("d" * 200, os.O_RDONLY, dir_fd=at)
+            os.close(at)
+            at = below
+        os.close(at)
+        odd = {"odd\\\\\\xff\n.txt": {"reason": "name_not_utf8", "path_escaped": True}}
+        try:
+            with open(os.fsencode(self.root) + b"/odd\\\xff\n.txt", "w") as file:
+                file.write("plain\n")
+        except OSError as error:
+            # APFS has no such names.
+            if sys.platform != "darwin" or error.errno != errno.EILSEQ:
+                raise
+            odd = {}
         found = self.listed()
         too_long = [path for path in found if len(path) > 2048]
         self.assertEqual([found.pop(path) for path in too_long], [{"directory": True, "reason": "path_too_long"}])
         folder = {"directory": True}
-        self.assertEqual(found, {
+        self.assertEqual(found, odd | {
             ".git": folder | {"reason": "hidden_name"},
             ".gitignore": {"reason": "hidden_name"},
             "vendor": folder | {"reason": "blocked_name"},
@@ -518,7 +568,6 @@ class SecretFilter(unittest.TestCase):
             "latin.txt": {"reason": "not_utf8"},
             "big.txt": {"reason": "too_large"},
             "long.txt": {"reason": "long_line", "line": 3},
-            "odd\\\\\\xff\n.txt": {"reason": "name_not_utf8", "path_escaped": True},
         })
 
     def test_list_gives_rule_and_line_but_no_value(self):

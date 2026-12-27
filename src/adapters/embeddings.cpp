@@ -74,8 +74,13 @@ ModelIdentity identity_of(const fs::path& path) {
     id.device = st.st_dev;
     id.inode = st.st_ino;
     id.size = st.st_size;
+#ifdef __APPLE__
+    id.mtime = st.st_mtimespec;
+    id.ctime = st.st_ctimespec;
+#else
     id.mtime = st.st_mtim;
     id.ctime = st.st_ctim;
+#endif
     id.valid = true;
     return id;
 }

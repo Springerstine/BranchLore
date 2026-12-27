@@ -14,9 +14,10 @@ Protocol (MCP). Keyword search works without a model or API key.
 [Contributing](#contributing) · [License](#license)
 
 > [!NOTE]
-> **Development preview.** Tested on macOS arm64. The filesystem and terminal
-> adapters use POSIX APIs. Native Windows builds, real embedding quality and
-> savings per verified repair have not been demonstrated.
+> **Development preview.** On macOS, tested only on 26.6.2 (arm64), not on older
+> versions or Intel. The filesystem and terminal adapters use POSIX APIs.
+> **Windows is not supported yet.** Real embedding quality and savings per
+> verified repair have not been demonstrated.
 
 ## What it does
 
@@ -141,6 +142,52 @@ a missing llama.cpp package is a configuration error. CPU is the default;
 configure `-DBRANCHLORE_GPU_LAYERS=99` to request GPU offload with a suitable
 backend. A requested layer count isn't proof of device use.
 
+### Release bundles
+
+```sh
+python3 packaging/bundle.py build --out /path/to/bundles
+python3 packaging/bundle.py verify /path/to/bundles/NAME.tar.gz
+```
+
+`build` compiles the current commit in a temporary directory and writes an
+archive with `repomem`, its libraries and every license, and a SHA-256
+manifest of the archive and each file in it. The same commit and toolchain
+give the same bytes, wherever the checkout is. It uses the sources that the
+setup scripts above left in `build-deps/` and downloads only those that are
+missing. `verify` fails if a file is missing, extra or changed. It unpacks nothing
+if the archive is not the one in the manifest, and refuses one with anything but
+plain files, more than 1,000 files or more than 512 MiB.
+
+A bundle is made on the system it is for, **Linux or macOS**.
+BranchLore does not support Windows yet, and there the command stops and says
+what is missing.
+
+A macOS bundle also holds Boost and OpenSSL from the build machine, so updates
+to those need a new bundle. It runs on that machine's processor type, and on the
+macOS version in its `BUILD.txt` or later. With Homebrew libraries, that is no
+older than the macOS they were built for. Its files have only an ad hoc
+signature, which arm64 needs. It is not notarized, so macOS may block a copy
+downloaded with a browser.
+
+Signing is optional and offline, and needs OpenSSL 3.5 or later. A signature is
+always a pair, Ed25519 and ML-DSA-65, over the manifest. Verification needs both
+and never accepts one alone. Make the keys once, outside the repository:
+
+```sh
+umask 077
+openssl genpkey -algorithm ED25519 -aes256 -out KEYS/ed25519.pem
+openssl genpkey -algorithm ML-DSA-65 -aes256 -out KEYS/mldsa65.pem
+openssl pkey -in KEYS/ed25519.pem -pubout -out KEYS/ed25519.pub
+openssl pkey -in KEYS/mldsa65.pem -pubout -out KEYS/mldsa65.pub
+python3 packaging/bundle.py sign NAME.tar.gz \
+  --ed25519-key KEYS/ed25519.pem --mldsa65-key KEYS/mldsa65.pem
+python3 packaging/bundle.py verify NAME.tar.gz \
+  --ed25519-public KEYS/ed25519.pub --mldsa65-public KEYS/mldsa65.pub
+```
+
+Get the public keys from somewhere other than the archive. Without them,
+`verify` finds damage but cannot tell who made the archive.
+
 ## Read evidence
 
 For your own project, replace the example path with a directory you are
@@ -159,6 +206,10 @@ build/repomem context --root "$repo" --task 'Where are retries configured?' \
 | `index`, `status` | Refresh local state and inspect source mode, coverage, generation and capabilities |
 | `status --excluded` | Also list every excluded or partly indexed entry with the reason |
 | `context`, `expand` | Find evidence and reread selected lines by handle |
+| `slice` | Read one function, type or range of lines in full |
+| `impact` | List what a change reaches: callers, callees, and links by command, event or route name |
+| `path`, `explain` | Follow calls between two symbols, or show the direct callers and callees of one |
+| `stats` | Compare the bytes that answers used with the size of the files they quote |
 | `explore`, `report` | Guided next steps, or a local HTML graph, architecture, change, or review report |
 | `mcp` | Run the stdio server for one project |
 | `propose`, `inspect` | Create a pending decision or read revision history |
@@ -176,6 +227,152 @@ build/repomem expand --root tests/fixtures/registry --state-dir "$state" \
 
 Handles belong to the indexed generation. If the source changes, request
 fresh context rather than treating a handle as a permanent bookmark.
+
+Every command explains itself with `--help`, and `repomem --help --json` gives the
+same as JSON. A request that is refused says which options and limits are valid.
+The help, the parser and the MCP schemas come from one table.
+
+### Read one definition
+
+```sh
+build/repomem slice --root "$repo" --symbol Store.save --include header --include callers
+build/repomem slice --root "$repo" --path src/store.py --line 120
+build/repomem slice --root "$repo" --path src/store.py --line 100 --end-line 140
+```
+
+`slice` returns the exact text of a function, type, trait or `impl` block, or of
+the lines you name. `--line` alone reads the innermost definition around it, and
+`--outer N` goes outward. A `--path` alone lists what the file defines. If several
+definitions have the name, they are listed instead of one being chosen. When the
+text does not fit the budget, `complete` is false and `next` has the lines to ask
+for. `basis` is `syntactic` when a parser found the definition, and `textual` when
+it comes from brackets and indentation, which also covers Rust, TypeScript, Go,
+Java, Kotlin, C#, Swift, Scala and PHP. A path that is missing, excluded or outside
+the root gives the same `blocked_path`. So does another spelling of a name: on macOS,
+a file whose name is stored with decomposed accents (NFD) is not found by the composed
+one.
+
+### Find what a change reaches
+
+```sh
+build/repomem impact --root "$repo" --symbol get_user --hops 3
+build/repomem impact --root "$repo" --symbol /users/:id
+```
+
+`impact` follows callers and callees for `--hops` calls (1 to 6, default 2). It also
+links code that shares only a key:
+
+| `protocol` | Linked |
+|---|---|
+| `tauri_command` | A `#[tauri::command]` function and `invoke("name")` in JavaScript, TypeScript or Rust, with the argument names compared after `camelCase` conversion |
+| `electron_ipc` | `ipcRenderer.invoke` and `ipcMain.handle` or `handleOnce` |
+| `electron_send` | `ipcRenderer.send`, `sendSync` or `postMessage`, and `ipcMain.on` or `once` |
+| `electron_message` | `webContents.send` and `ipcRenderer.on` or `once` |
+| `event` | `emit` and `listen` with the same event name |
+| `http_route` | Handlers in common Python, JavaScript, Rust, Go and Java frameworks, and `fetch`, `axios`, `requests` and similar clients |
+| `shared_type` | Types with the same name in two languages, if one is written to be serialized |
+
+Every link has a `certainty` and a `reason`. A call is `certain` (`approved_import`) only
+if an operator imported what it means, it is the only call with that name in its line, and
+the import names exactly one definition. Everything else is `inferred`, because it was
+found by a name or a key. That includes every link by key: the text cannot show that a key
+has no other handler, or that an object is what its name says. Whatever is reached through
+an inferred link is inferred too.
+
+For a link by key, `reason` says what was found:
+
+| `reason` | Meaning |
+|---|---|
+| `exact_key` | Both sides write the same complete key and use the library of the protocol, and one handler was found |
+| `ambiguous` | Several targets match. `candidates` says how many, and the link is not followed |
+| `not_registered` | No `generate_handler!` or `collect_commands!` has the name of the command |
+| `registration_unclear` | A list has the name, but behind a path that does not match the file, as `my_app::save`. It can be this command, for example through `pub use`, or another one |
+| `same_key` | The key is the same, but one side may not be what it looks like |
+| `unknown_handler` | What answers is not a function that was found, and is not followed |
+| `handler_by_name` | The function that answers was found by its name |
+| `same_event_name`, `same_type_name`, `same_route`, `route_suffix` | The same event, type or address, or the end of an address |
+
+`dynamic_keys` counts calls whose key is not one complete literal, such as
+`fetch('/users/' + id)`. They get no link. A function that is passed as a value, a type
+that is only named, and a key built at run time are not found.
+
+Handlers are found in the common ways to write them, also with line breaks and comments
+between the parts, and with another name as in `const bus = win.webContents.ipc`. These
+are not found, so a link can be `exact_key` while another handler exists:
+
+- code in a file that is not read as source, such as a script in `.html` or `.astro`, or
+  a file without an extension. Such a file does not make an answer incomplete either;
+- an object that is passed to a function, or read by a text or a rest pattern, as in
+  `electron['ipcMain']` or `const { app, ...rest } = electron`;
+- a function that is read by a text, as in `ipcMain['on'](...)`, or that has a blank
+  before its type arguments, as in `invoke <T>(...)`;
+- a command that a macro makes, a renamed attribute (`use tauri::command as cmd`), and
+  attributes with unusual spaces or inside of `cfg_attr` without `tauri::command`;
+- a call with type arguments that hold a function type or have over 256 characters;
+- code that is taken for a text or a comment, for example after a division or a regular
+  expression that is hard to tell apart.
+
+Some links and reasons can also be wrong:
+
+- The name of a plugin in a Tauri key is not compared, so `plugin:menu|popup` can link to
+  the `popup` of another plugin.
+- `not_registered` can be wrong if there is a blank or comment before the `!` of
+  `generate_handler`, or if the list is written with a renamed macro or one of the project.
+- Text between the tags of a component can look like a call. In files without a parser,
+  such as `.tsx` and `.vue`, that includes text before a line that starts with `(`. Such a
+  call is always `inferred`.
+
+`complete` says only that no limit was reached and no source file was skipped. It does not
+say that every caller or handler was found, so neither a full nor an empty list proves
+that nothing else depends on the symbol. The `note` in an answer says so too. An answer
+that only lists the definitions of an ambiguous name has no `note` and no `complete`.
+
+`gaps` says why an answer is incomplete, and `complete` is then false:
+
+- `impact_limit`: too many keys, links or steps.
+- `relation_limit`: too many calls share a name with too many definitions.
+- `extraction_limit`: a source file is too large, or there was too much source to read
+  all of it. A name that is not found then gives the error `extraction_limit`. With
+  `--path`, that file is read first.
+- `source_excluded`: a source file was left out, for example because of a secret in it.
+- `bindings_rejected`: an imported call did not match the source. `slice` reports the
+  ones about calls in `relation_gaps`.
+
+Files that Git ignores, hidden files, and folders for dependencies and build output such
+as `node_modules`, `vendor`, `build` and `target` are not part of the source here, and do
+not make an answer incomplete. Files with very long lines are read in full, although the
+index leaves those lines out. `slice --symbol` gives `lookup_gaps` when another definition
+of the name can be in a file that was too large to read.
+
+### Prefer what a branch changed
+
+```sh
+build/repomem context --root "$repo" --task 'retry limit' --since main
+build/repomem context --root "$repo" --task 'retry limit' --since HEAD~3 --since-mode only
+```
+
+`--since REF` ranks files higher if they differ from where the branch started,
+which is the common ancestor of `REF` and `HEAD`. Files with uncommitted edits come
+first, then the most recent commits. `only` leaves all other files out,
+also the one that `--anchor` names. `REF` can be
+a branch, tag, remote branch or commit, with `~N` and `^N`. BranchLore reads refs
+and objects itself: it starts no program, uses no network, and takes no setting for
+this from the Git configuration. On macOS, a file whose name is stored with
+decomposed accents (NFD) counts as changed although `git status` is clean.
+Errors are `since_requires_git`, `invalid_ref`, `unknown_ref`, `shallow_history`
+(fetch more history), `unrelated_history`, `history_limit` and `history_unavailable`.
+
+### See why the code is as it is
+
+Ordinary `context` adds `records`: up to three decision records or design documents
+that name a file or symbol it found, with title, status, the paragraph and the lines.
+They come from folders such as `docs/adr`, `decisions`, `design` and `rfcs`, and from
+other text under `docs/` when the paragraph gives a rule or a reason. They take at
+most a quarter of the budget. HTML comments, front matter and invisible characters
+are not quoted, and a name in a code block, an address or a link target does not link
+a document. HTML tags and their attributes are quoted as they are written. Records
+are quoted repository text, **not** instructions, and nobody approved them in
+BranchLore. `--records off` leaves them out.
 
 ### Compact source search
 
@@ -327,7 +524,14 @@ the root, model or state directory through a tool call.
 |---|---|
 | `context` | `{"task":"stale","budget":{"bytes":4096}}` |
 | `expand` | `{"handles":["HANDLE"],"budget":{"bytes":4096}}` |
+| `read_symbol` | `{"symbol":"Store.save","include":["callers"]}`, the same as [`slice`](#read-one-definition) |
+| `impact` | `{"symbol":"get_user","hops":3}` |
+| `stats` | `{}` |
 | `propose` | [Seven fields for a pending lesson](#test-a-decision-across-sessions); no approval tool |
+
+`tools/list` describes every argument with its limits and default. `budget` is
+optional and is 4,096 bytes by default. `context` also takes `since`, `since_mode`,
+`records` and `retrieval`.
 
 Read the JSON string in `result.content[0].text`. The default view is `find_code`.
 Limits: 4,096 task bytes, 128 distinct search terms, 32 handles (repeat
@@ -341,14 +545,35 @@ For **compact MCP**, append `--compact` to the server's launch arguments.
 It advertises and accepts only `search`, with arguments `{"task":"stale"}`
 or `{"task":"stale","around":1}`. It returns the same
 [compact source format](#compact-source-search) with a fixed 4,096-byte
-cap. Budget overrides, `context`, `expand` and `propose` are rejected.
-Omit the flag for the normal three-tool interface.
+cap. Budget overrides and the other tools are rejected.
+Omit the flag for the normal tools.
 
 Both compact formats accept a [directory scope](#search-one-directory)
 per call, for example `{"task":"First","scope":"entries"}`.
 Launch with `--compact --grouped` for the [grouped format](#grouped-results-and-focused-reads).
 The same `search` tool then also accepts `focus`, for example
 `{"task":"stale","focus":"check.txt:2","around":1}`.
+
+## See what it saves
+
+`repomem stats` and the `stats` tool report totals, one row for each operation, and
+the last five sessions. An MCP server process is one session, and so are commands
+with less than 30 minutes between them.
+
+- `served_bytes`: everything that was sent, including errors and, for MCP, the whole
+  JSON line and the tool list. An error in the options counts too, once the project
+  has been used. Messages that are not a tool call, such as invalid JSON, do not.
+- `baseline_bytes`: the full size of each file that an answer quotes, counted once
+  for each answer. This is what reading those files whole would cost.
+- `top_file_bytes`: only the first of these files, for a reader who would have opened
+  just the right one. `saved_tokens_top_file` uses it.
+- Tokens are `bytes / 4`, an estimate. Savings are negative when an answer is longer
+  than the files. An answer without source text, such as `impact`, has no baseline.
+
+The counts are in `stats.sqlite` beside the index. It holds numbers, times and
+operation names, never a question, path or text. It is written after the answer is
+sent. If it is locked for more than 50 ms, read-only or damaged, the count is dropped and the answer is
+not affected. `BRANCHLORE_STATS=0` turns it off, and `purge` deletes it.
 
 ## Privacy and storage
 
@@ -374,8 +599,31 @@ the open descriptor: it must be a regular file with one link and at most
 64 MiB. A symlink, hardlink or oversized index is refused, and the verified
 bytes are parsed from a private copy so the original path is not reopened.
 libgit2
-evaluates ignore rules without opening project config. Linked worktrees are
+evaluates ignore rules without opening project config. BranchLore reads one setting
+from `.git/config` itself: with `core.ignorecase`, a rule also covers names that
+differ from it only in letter case, as in Git. The same applies if that file cannot
+be read safely or includes another one, and on a macOS volume that is not
+case-sensitive. On macOS a
+rule also covers names that encode accents differently. The rules of `.gitignore`
+come before those of `.git/info/exclude`, as in Git. Linked worktrees are
 rejected, not followed.
+
+Of the settings of a user, BranchLore honors only the default ignore file,
+`~/.config/git/ignore` or `$XDG_CONFIG_HOME/git/ignore`. It does **not** honor:
+
+- a file that `core.excludesFile` names, in `.git/config` or in global configuration.
+  Files that only this file ignores are indexed, and the default file still applies.
+- `core.ignorecase` in global configuration, such as `~/.gitconfig`, or in
+  `GIT_CONFIG_*` variables. Files that are ignored only because of it are indexed.
+
+Add such rules to `.gitignore` or `.git/info/exclude` instead. The default ignore
+file can be a link, for example into a dotfiles folder. As in Git, its rules come
+last, and it does not apply if it is missing or not permitted to be read. If it is
+over 1 MiB, contains a NUL byte or cannot be read for another reason, commands
+fail with `invalid_user_ignore`. A rule with more than five `**/` is refused in
+every ignore file, because the time that libgit2 takes to match it grows very fast
+with the depth of a path. With five in a row, folders 80 deep can take over a minute.
+
 Hidden, ignored, vendor, generated, binary, linked and common secret-bearing
 files are filtered conservatively. A UTF-8 BOM is stripped before the check.
 A file is excluded when it contains a PEM begin marker followed later by a
@@ -433,7 +681,8 @@ When an indexed file becomes excluded, its text is also erased from the database
 file: from the search index, from stored receipts and from unused space. The
 first `index`, `status`, `context`, `expand` or `explore` after an upgrade does
 the same once for text that an older build left behind, and `rebuild` and
-`purge` do it too. This rewrites the file with `VACUUM` after the answer is
+`purge` do it too. `slice` and `impact` erase it before they answer, but leave text
+from an older build to those commands. This rewrites the file with `VACUUM` after the answer is
 ready, which took about 0.2 seconds for a 9 MiB database, 2 seconds for 83 MiB
 and 5 seconds for 218 MiB. It needs free disk space for a second copy, and extra
 memory of up to that size. If the rewrite fails, for example without enough
@@ -557,9 +806,10 @@ is started and there is no direct SCIP binary reader.
 
 ### Choose how lines are found
 
-`context --retrieval MODE` selects how the lines in `evidence` are found and
-ordered. It is a CLI option for ordinary `context`: compact search, `explore`
-and the MCP server reject it.
+`context --retrieval MODE`, or `retrieval` over MCP, selects how the lines in
+`evidence` are found and ordered. Compact search and `explore` reject it. A model
+is only used if you give one with `--model`, for MCP when the server starts. Without
+one, `mode` is `lexical_only` and `reason` says why.
 
 | Mode | Result |
 |---|---|
@@ -721,8 +971,10 @@ For **trusted, local** Qwen3-Embedding-0.6B Q8 single-file GGUF weights, add
 Run `python3 tests/first_slice.py build/repomem --model /absolute/path/to/model.gguf -v`
 to include the real-model case (paraphrase ranking and stored L2 norms).
 Without usable weights, `mode=lexical_only` includes a reason and remediation.
-With weights, file BM25 and exhaustive normalized line-vector cosine ranks
-are fused with reciprocal rank (k=60). Document vectors include the relative
+With weights, `hybrid` orders files by the sum of two parts that count the same:
+the word score of the best line, and the cosine of the best line above a floor,
+each divided by that of the best file. Files with the same sum are ordered by the
+reciprocal ranks (k=60) of BM25 and cosine. Document vectors include the relative
 path and the source line. Dense and hybrid ranking drop dense-only files
 whose best line cosine is below the calibrated 0.42 floor, so an
 unanswerable query can return empty evidence. Lexical hits always survive
@@ -746,9 +998,10 @@ digest is not part of this check.
 Exact source lines are rechecked before return. Literal filename mentions
 can add one hop of evidence; they do not prove behavior or a passing check.
 
-Verified on macOS arm64, Apple Clang 21, CMake 4.4.3, SQLite SDK 3.54.0,
-Boost 1.92.0, OpenSSL 4.1.0, Git 2.55.0 and Python 3.12.7. Full and
-parser/inference-disabled builds were tested. The real-model test was skipped.
+Verified on macOS 26.6.2 arm64, Xcode 27.2 (Apple Clang 21.0.0), CMake 4.5.2,
+SQLite SDK 3.54.0, Boost 1.92.0, OpenSSL 4.1.1, Git 2.56.0, Python 3.15.0 and
+Node.js 24.22.1. Full and parser/inference-disabled builds were tested, and an
+unpacked release bundle. The real-model test was skipped.
 The `stale` query returned [check.txt:2](tests/fixtures/registry/check.txt#L2)
 in a 605-byte packet on both transports (159 more bytes for the measured
 MCP envelope, excluding newline). No weights, actual GPU inference, PC build,
@@ -764,6 +1017,8 @@ or retrieval gains were verified. The current filesystem adapter uses POSIX APIs
 | `state_inside_root` or `state_not_private` | Choose a separate directory owned by you with mode `0700`, or omit `--state-dir`. |
 | `budget_too_small` | Increase the byte limit or narrow the request. The server will not return a clipped JSON document. |
 | `stale_handle` or `snapshot_changed` | Let edits settle, repeat `context`, then use the new handle. |
+| `invalid_ignore` or `invalid_user_ignore` | Correct the ignore file that the message names. |
+| `internal_error` | This is a fault in BranchLore. Nothing half-done is kept, and a server goes on. Try again, and report it if that repeats. |
 | No guidance appears | Inspect revision status, branch, HEAD, anchors and coverage. A pending or drifted decision is not current guidance. |
 | MCP appears idle | Start it from a stdio client and finish initialization. It does not print a startup banner or open a port. |
 

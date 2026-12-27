@@ -1,4 +1,5 @@
-#include "core/project.hpp"
+#include "core/contract.hpp"
+#include "memory/stats.hpp"
 
 #include <condition_variable>
 #include <deque>
@@ -12,113 +13,82 @@ using json::array;
 using json::object;
 using json::value;
 
-object search_tool(bool grouped) {
-    object properties{
-        {"task", object{{"type","string"},{"minLength",1},{"maxLength",max_line}}},
-        {"scope", object{{"type","string"},{"description","Project-relative directory"},{"minLength",1},{"maxLength",2048}}},
-        {"around", object{{"type","integer"},{"minimum",0},{"maximum",max_around}}}
-    };
-    if (grouped) properties["focus"] = object{{"type","string"},{"minLength",1},{"maxLength",2060}};
-    return {{"name","search"},
-            {"description",grouped
-                ? "Source [path,line,text], repeated path omitted. Focus path:line; around adds context."
-                : "Find source [path, first line, text]. Optional around adds lines on each side."},
-            {"inputSchema",object{{"type","object"},{"additionalProperties",false},
-                                  {"required",array{"task"}},{"properties",properties}}}};
-}
-
-object proposal_tool() {
-    object fields;
-    array required;
-    for (auto key : {"lesson","rationale","scope","example","counterexample","rejected_alternative"}) {
-        fields[key] = object{{"type","string"},{"minLength",1},{"maxLength",1024}};
-        required.emplace_back(key);
-    }
-    fields["anchors"] = object{{"type","array"},{"minItems",1},{"maxItems",16},
-                               {"items",object{{"type","string"},{"minLength",1},{"maxLength",2048}}}};
-    required.push_back("anchors");
-    return {{"name","propose"}, {"description","Submit a pending lesson for local human review."},
-            {"inputSchema",object{{"type","object"},{"additionalProperties",false},
-                                  {"properties",fields},{"required",required}}}};
-}
-
-object tool(bool expand, bool delta) {
-    object properties{
-        {"budget", object{
-            {"type", "object"}, {"additionalProperties", false}, {"required", array{"bytes"}},
-            {"properties", object{{"bytes", object{
-                {"type", "integer"}, {"minimum", 1}, {"maximum", max_budget}}}}}
-        }}
-    };
-    if (expand) {
-        properties["handles"] = object{
-            {"type", "array"}, {"minItems", 1}, {"maxItems", max_handles},
-            {"items", object{{"type", "string"}, {"minLength", 1}, {"maxLength", 128}}}
-        };
-    } else {
-        properties["task"] = object{{"type", "string"}, {"minLength", 1}, {"maxLength", max_line}};
-        properties["view"] = object{{"type", "string"},
-            {"enum", array{"find_code","repo_map","impact_slice","symbol_history","path","explain"}}};
-        properties["to"] = object{{"type","string"},{"minLength",1},{"maxLength",192},
-            {"description","Only for path: task is the start symbol, to is the destination. Explain takes one symbol."}};
-        properties["anchors"] = object{{"type","array"},{"minItems",1},{"maxItems",16},
-            {"items",object{{"type","string"},{"minLength",1},{"maxLength",2048}}}};
-        properties["phase"] = object{{"type","string"},{"minLength",1},{"maxLength",64}};
-        properties["proposed_changes"] = object{{"type","object"},{"additionalProperties",false},
-            {"properties",object{{"from",object{{"type","string"}}},{"to",object{{"type","string"}}}}},
-            {"required",array{"from","to"}}};
-        if (delta) properties["prior_receipt"] = object{{"type","string"},{"minLength",1},{"maxLength",128}};
-    }
-    return {
-        {"name", expand ? "expand" : "context"},
-        {"description", expand ? "Read current lines by opaque handle." : "Find cited source lines."},
-        {"inputSchema", object{
-            {"type", "object"}, {"additionalProperties", false},
-            {"required", array{expand ? "handles" : "task", "budget"}}, {"properties", properties}
-        }}
-    };
-}
-
 object failure(int code, const char* message) {
     return {{"error", object{{"code", code}, {"message", message}}}};
 }
 
-void send(const value& id, object response) {
+// Returns how many bytes it sent.
+size_t send(const value& id, object response) {
     response["jsonrpc"] = "2.0";
     response["id"] = id;
-    std::cout << json::serialize(response) << '\n' << std::flush;
+    // An error can name a folder, whose name can hold any character.
+    const auto line = response.contains("error") ? ascii(json::serialize(response)) : json::serialize(response);
+    std::cout << line << '\n' << std::flush;
+    return line.size() + 1;
 }
 
 struct Call {
     value id;
-    string op;
+    const Operation* op;
     object args;
     bool cancelled = false;
 };
 
-bool valid_tool(const object& params, bool compact) {
+const Operation* find_tool(const object& params, bool compact) {
     auto* name = params.if_contains("name");
     auto* args = params.if_contains("arguments");
-    if (!name || !name->is_string() || !args || !args->is_object()) return false;
-    const auto& op = name->as_string();
-    if (compact) return op == "search" && !args->as_object().contains("budget");
-    return op == "context" || op == "expand" || (op == "propose" && args->as_object().size() == 7);
+    if (!name || !name->is_string() || (args && !args->is_object())) return nullptr;
+    const auto& wanted = name->as_string();
+    if (compact) return wanted == search_operation().tool ? &search_operation() : nullptr;
+    auto* op = find_operation(wanted);
+    return op && op->tool == wanted ? op : nullptr;
 }
 
-object invoke(const Project& project, const Call& call) {
+array tool_list(const Project& project) {
+    if (project.compact) return {tool_schema(search_operation(), project)};
+    array tools;
+    for (const auto& op : operations())
+        if (!op.tool.empty()) tools.emplace_back(tool_schema(op, project));
+    return tools;
+}
+
+string joined(const value& names) {
+    string all;
+    for (const auto& name : names.as_array()) all += (all.empty() ? "" : ", ") + string(name.as_string());
+    return all;
+}
+
+// Clients may show only the message, so it holds everything that is needed to correct the call.
+object refusal(const Error& error, const Operation* op, const Project& project) {
+    auto data = problem(error, op, project, true);
+    string message(data.at("error").as_string());
+    const string_view code = error.what();
+    const bool invalid = code.starts_with("invalid_") || code == "unsupported_view" || code == "too_many_terms" ||
+                         code == "budget_too_small" || code == "blocked_path" || code == "symbol_not_found" ||
+                         code == "no_definition" || code == "unknown_ref" || code == "since_requires_git";
+    if (auto* text = data.if_contains("message")) message += ": " + string(text->as_string());
+    if (auto* names = data.if_contains("valid_arguments")) message += " Valid arguments: " + joined(*names) + ".";
+    data.erase("message");
+    return {{"error", object{{"code", invalid ? -32602 : code == "internal_error" ? -32603 : -32000}, {"message", message}, {"data", std::move(data)}}}};
+}
+
+object invoke(const Project& project, Call& call, Quoted& quoted) {
     try {
-        auto result = run(project, call.op, call.args);
+        const auto chosen = prepare(*call.op, call.args, project, true);
+        if (project.compact) call.args["budget"] = object{{"bytes", compact_budget}};
+        auto result = run(chosen, project.compact ? "context" : call.op->name, call.args, quoted);
         return {{"result", object{
             {"content", array{object{{"type", "text"}, {"text", json::serialize(result)}}}},
             {"isError", result.contains("errors")}
         }}};
     } catch (const fs::filesystem_error&) {
-        return failure(-32000, "filesystem_unavailable");
+        return refusal(Error("filesystem_unavailable"), call.op, project);
     } catch (const Error& e) {
-        string_view error = e.what();
-        bool invalid = error.starts_with("invalid_") || error == "unsupported_view" ||
-                       error == "too_many_terms" || error == "budget_too_small";
-        return failure(invalid ? -32602 : -32000, e.what());
+        return refusal(e, call.op, project);
+    } catch (const std::exception&) {
+        // A fault in this program. Its text can hold anything, so it is not repeated. The database has closed by now, which
+        // undoes what was not finished.
+        return refusal(Error("internal_error"), call.op, project);
     }
 }
 }
@@ -130,6 +100,7 @@ void serve(const Project& project) {
     std::condition_variable wake;
     std::deque<Call> calls;
     bool eof = false;
+    Usage usage(project, true);
     // Keep reading notifications while a single worker owns the project writer.
     std::thread worker([&] {
         std::unique_lock lock(mutex);
@@ -139,9 +110,17 @@ void serve(const Project& project) {
             auto& call = calls.front();
             if (!call.cancelled) {
                 lock.unlock();
-                auto response = invoke(project, call);
+                Quoted quoted;
+                auto response = invoke(project, call, quoted);
+                const bool failed = response.contains("error") || response.at("result").at("isError").as_bool();
+                const auto name = call.op->name;
                 lock.lock();
-                if (!call.cancelled) send(call.id, std::move(response));
+                const auto sent = call.cancelled ? 0 : send(call.id, std::move(response));
+                if (sent) {
+                    lock.unlock();
+                    usage.add(name, sent, failed, quoted);
+                    lock.lock();
+                }
             }
             calls.pop_front();
         }
@@ -149,7 +128,8 @@ void serve(const Project& project) {
     std::cin.tie(nullptr);
     string line;
     while (std::getline(std::cin, line)) {
-        std::lock_guard lock(mutex);
+        // Counts are stored without it, because another process can make that wait and the worker needs it to answer.
+        std::unique_lock lock(mutex);
         if (line.size() > 65536) {
             send(nullptr, failure(-32600, "request_too_large"));
             continue;
@@ -207,24 +187,28 @@ void serve(const Project& project) {
         } else if (state != State::ready) {
             send(*id, failure(-32002, "not_initialized"));
         } else if (method == "tools/list") {
-            auto tools = project.compact ? array{search_tool(project.grouped)}
-                                         : array{tool(false,project.delta),tool(true,false),proposal_tool()};
-            send(*id, {{"result", object{{"tools", std::move(tools)}}}});
+            const auto sent = send(*id, {{"result", object{{"tools", tool_list(project)}}}});
+            lock.unlock();
+            usage.add("tools/list", sent, false, {});
         } else if (method == "tools/call") {
-            if (!valid_tool(params, project.compact)) {
-                send(*id, failure(-32602, "invalid_tool"));
+            auto* op = find_tool(params, project.compact);
+            if (!op) {
+                string names;
+                for (const auto& tool : tool_list(project))
+                    names += (names.empty() ? "" : ", ") + string(tool.at("name").as_string());
+                const auto sent = send(*id, refusal(UsageError("invalid_tool", "Call one of these tools with an object of arguments: " +
+                                                                               names + "."), nullptr, project));
+                lock.unlock();
+                usage.add("tools/call", sent, true, {});
                 continue;
             }
             if (calls.size() >= 32) {
-                send(*id, failure(-32000, "busy"));
+                const auto sent = send(*id, refusal(Error("busy"), op, project));
+                lock.unlock();
+                usage.add(op->name, sent, true, {});
             } else {
-                auto& args = params.at("arguments").as_object();
-                string op(params.at("name").as_string());
-                if (project.compact) {
-                    op = "context";
-                    args["budget"] = object{{"bytes", compact_budget}};
-                }
-                calls.push_back({*id, std::move(op), std::move(args)});
+                auto* args = params.if_contains("arguments");
+                calls.push_back({*id, op, args ? std::move(args->as_object()) : object{}});
                 wake.notify_one();
             }
         } else {

@@ -11,7 +11,8 @@ namespace lore {
 // copy gigabytes or read the rest of the file again for every token, and Tree-sitter does not ask the caller
 // in between. Going over the limit leaves it by longjmp, which C code allows, and frees all of its memory.
 // Only the state of the grammar's scanner, under a kilobyte, is not in its hands and stays behind. The
-// result is stored, so that happens once for each such text. A thread works on one file at a time.
+// graph stores the result, so there that happens once for each such text, but slice and impact try again each time.
+// A thread works on one file at a time.
 struct Heap {
     struct alignas(std::max_align_t) Block { Block *before, *after; };
     Block all{&all, &all};

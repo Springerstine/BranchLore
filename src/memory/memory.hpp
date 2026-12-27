@@ -11,6 +11,8 @@ json::object import_report(Database&, const Inventory&, const json::object&);
 void checks(Database&, const Inventory&, json::object&, bool traces, std::vector<const Span*>&, const Index&);
 void lessons(Database&, const Inventory&, const Project&, const string& task,
              const json::object& args, std::vector<const Span*>&, const Index&, json::object&);
+// Design documents that name what was found, in at most `limit` bytes, or an empty object.
+json::object records(const Inventory&, const string& task, const std::vector<const Span*>&, size_t limit);
 json::object change_report(Database&, const Inventory&, const Project&, const Index&);
 json::array snapshot_changes(Database&, const Inventory&);
 json::object explore_plan(const string& task);

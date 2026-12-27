@@ -3,17 +3,66 @@
 #include <set>
 
 namespace lore {
+namespace {
+// Before the snapshot of an index that lacks files since a command that does not update the index removed them.
+constexpr string_view reduced = "reduced:";
+
+class Excluded {
+    std::set<string_view> paths;
+public:
+    explicit Excluded(const Inventory& inv) {
+        for (const auto& entry : inv.exclusions) paths.insert(entry.path);
+    }
+    // The path itself may be excluded, or a folder above it.
+    bool operator()(string_view path) const {
+        for (auto end = path.size(); end != string_view::npos; end = path.rfind('/', end - 1))
+            if (paths.contains(path.substr(0, end))) return true;
+        return false;
+    }
+};
+
+class Removal {
+    Statement doc, spans, syntax;
+public:
+    explicit Removal(Database& db) : doc(db, "DELETE FROM docs WHERE path=?"), spans(db, "DELETE FROM spans WHERE path=?"),
+                                     syntax(db, "DELETE FROM syntax_outputs WHERE path=?") {}
+    void operator()(const string& path) {
+        for (auto* statement : {&doc, &spans, &syntax}) {
+            statement->bind(1, path);
+            statement->write();
+        }
+    }
+};
+
+// Deleting a row leaves its words in the search index, and receipts copy lines.
+constexpr auto forget_removed = "INSERT INTO docs(docs) VALUES('optimize'); DELETE FROM receipts";
+}
+
+bool drop_excluded(Database& db, const Inventory& inv) {
+    if (inv.exclusions.empty()) return false;
+    const Excluded now_excluded(inv);
+    std::vector<string> gone;
+    {
+        Statement old(db, "SELECT path FROM docs");
+        while (old.row())
+            // A file with a line that is too long is listed too, and stays in the index.
+            if (auto path = old.text(0); !inv.files.contains(path) && now_excluded(path)) gone.push_back(std::move(path));
+    }
+    if (gone.empty()) return false;
+    Removal remove(db);
+    for (const auto& path : gone) remove(path);
+    db.exec(forget_removed);
+    Statement mark(db, "UPDATE meta SET snapshot=?1 || snapshot,staged_digest='' WHERE snapshot NOT LIKE ?1 || '%'");
+    mark.bind(1, reduced);
+    mark.write();
+    db.request_erase();
+    return true;
+}
+
 bool update_files(Database& db, const Inventory& inv, Embeddings& embeddings, bool replace) {
     std::set<string> reused;
     std::vector<string> removed;
-    std::set<string_view> excluded;
-    for (const auto& entry : inv.exclusions) excluded.insert(entry.path);
-    // The path itself may be excluded, or a folder above it.
-    auto now_excluded = [&](string_view path) {
-        for (auto end = path.size(); end != string_view::npos; end = path.rfind('/', end - 1))
-            if (excluded.contains(path.substr(0, end))) return true;
-        return false;
-    };
+    const Excluded now_excluded(inv);
     bool left = replace, erase = false;
     if (replace) {
         {
@@ -30,9 +79,7 @@ bool update_files(Database& db, const Inventory& inv, Embeddings& embeddings, bo
             else removed.push_back(path);
         }
     }
-    Statement remove_doc(db, "DELETE FROM docs WHERE path=?");
-    Statement remove_spans(db, "DELETE FROM spans WHERE path=?");
-    Statement remove_syntax(db, "DELETE FROM syntax_outputs WHERE path=?");
+    Removal remove(db);
     size_t changed = inv.files.size() - reused.size();
     for (const auto& path : removed) {
         if (!inv.files.contains(path)) {
@@ -40,12 +87,7 @@ bool update_files(Database& db, const Inventory& inv, Embeddings& embeddings, bo
             left = true;
             erase = erase || now_excluded(path);
         }
-        remove_doc.bind(1, path);
-        remove_doc.write();
-        remove_spans.bind(1, path);
-        remove_spans.write();
-        remove_syntax.bind(1, path);
-        remove_syntax.write();
+        remove(path);
     }
     // Even reused lines cannot be expanded with a handle from a different snapshot.
     if (!reused.empty()) db.exec("UPDATE spans SET handle=lower(hex(randomblob(16)))");
@@ -86,13 +128,13 @@ bool update_files(Database& db, const Inventory& inv, Embeddings& embeddings, bo
         });
     }
     flush();
-    // Deleting a row leaves its words in the search index, and receipts copy lines.
-    if (left) db.exec("INSERT INTO docs(docs) VALUES('optimize'); DELETE FROM receipts");
+    if (left) db.exec(forget_removed);
     string prior;
     {
         Statement current(db, "SELECT snapshot FROM meta");
         if (!current.row()) throw Error("storage_corrupt");
         prior = current.text(0);
+        if (prior.starts_with(reduced)) prior.erase(0, reduced.size());
     }
     Statement update(db, "UPDATE meta SET prior_snapshot=?,snapshot=?,model=?,generation=lower(hex(randomblob(16))),changed=?");
     update.bind(1, prior);

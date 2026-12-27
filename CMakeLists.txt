@@ -6,7 +6,12 @@ include(cmake/Dependencies.cmake)
 add_executable(repomem
   src/cli/main.cpp
   src/mcp/server.cpp
+  src/core/contract.cpp
   src/core/context.cpp
+  src/core/code_map.cpp
+  src/core/slice.cpp
+  src/core/boundary.cpp
+  src/core/impact.cpp
   src/core/select.cpp
   src/core/refresh.cpp
   src/memory/facts.cpp
@@ -15,9 +20,13 @@ add_executable(repomem
   src/memory/delta.cpp
   src/memory/changes.cpp
   src/memory/report.cpp
+  src/memory/records.cpp
+  src/memory/stats.cpp
   src/adapters/reports.cpp
   src/core/snapshot.cpp
   src/adapters/git.cpp
+  src/adapters/branch.cpp
+  src/adapters/outline.cpp
   src/adapters/sqlite.cpp
   src/adapters/embeddings.cpp)
 include(cmake/Structure.cmake)
@@ -38,6 +47,9 @@ target_compile_features(repomem PRIVATE cxx_std_20)
 target_include_directories(repomem PRIVATE src)
 target_link_libraries(repomem PRIVATE SQLite3::SQLite3 Boost::json OpenSSL::Crypto
   Threads::Threads libgit2::libgit2package)
+if(APPLE)
+  target_link_libraries(repomem PRIVATE iconv)
+endif()
 if(BRANCHLORE_LLAMA)
   target_link_libraries(repomem PRIVATE llama)
   target_compile_definitions(repomem PRIVATE BRANCHLORE_LLAMA=1 BRANCHLORE_GPU_LAYERS=${BRANCHLORE_GPU_LAYERS})
@@ -66,21 +78,28 @@ foreach(_entry IN LISTS _repomem_build_rpath)
   endif()
   list(APPEND _repomem_checked "${_entry}")
 endforeach()
+option(BRANCHLORE_BUNDLE "Link with only the installed runtime path, so the build directory does not matter" OFF)
+if(BRANCHLORE_BUNDLE)
+  set(_repomem_checked "\$ORIGIN" "\$ORIGIN/../lib")
+endif()
 # CMake list expansion can leave a trailing separator; reject that empty entry.
 string(REPLACE ";" ":" _repomem_build_rpath_text "${_repomem_checked}")
 if(_repomem_build_rpath_text MATCHES "(^|:)$" OR _repomem_build_rpath_text MATCHES "::")
   message(FATAL_ERROR "BUILD_RPATH contains an empty entry: '${_repomem_build_rpath_text}'")
 endif()
-if(APPLE)
-  set(_repomem_install_rpath "@loader_path:@loader_path/../lib")
-else()
-  # Keep the dollar escaped so CMake does not treat ORIGIN as a variable.
-  set(_repomem_install_rpath "\$ORIGIN:\$ORIGIN/../lib")
-endif()
+# Keep the dollar escaped so CMake does not treat ORIGIN as a variable.
+set(_repomem_install_rpath "\$ORIGIN:\$ORIGIN/../lib")
 if(_repomem_install_rpath STREQUAL "" OR _repomem_install_rpath MATCHES "(^|:)$" OR _repomem_install_rpath MATCHES "::")
   message(FATAL_ERROR "INSTALL_RPATH contains an empty entry")
 endif()
-if(_repomem_checked)
+if(APPLE)
+  # A Mach-O program has one load command for each directory, which CMake writes and edits correctly itself.
+  set_target_properties(repomem PROPERTIES
+    BUILD_RPATH "${_repomem_checked}"
+    INSTALL_RPATH "@loader_path;@loader_path/../lib"
+    BUILD_WITH_INSTALL_RPATH ${BRANCHLORE_BUNDLE}
+    INSTALL_RPATH_USE_LINK_PATH FALSE)
+elseif(_repomem_checked)
   list(REMOVE_DUPLICATES _repomem_checked)
   string(REPLACE ";" ":" _repomem_build_rpath_text "${_repomem_checked}")
   # CMake appends a trailing colon to BUILD_RPATH, which is an empty entry.
@@ -95,11 +114,13 @@ if(_repomem_checked)
 endif()
 include(GNUInstallDirs)
 install(TARGETS repomem RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
-install(CODE "
+if(NOT APPLE)
+  install(CODE "
   file(RPATH_SET
     FILE \"\$ENV{DESTDIR}\${CMAKE_INSTALL_PREFIX}/${CMAKE_INSTALL_BINDIR}/repomem\"
     NEW_RPATH \"${_repomem_install_rpath}\")
 ")
+endif()
 
 include(CTest)
 if(BUILD_TESTING)
@@ -108,7 +129,10 @@ if(BUILD_TESTING)
   target_compile_features(snapshot_test PRIVATE cxx_std_20)
   target_include_directories(snapshot_test PRIVATE src "${PROJECT_BINARY_DIR}/generated")
   target_link_libraries(snapshot_test PRIVATE SQLite3::SQLite3 Boost::json OpenSSL::Crypto libgit2::libgit2package)
-  if(_repomem_checked)
+  if(APPLE)
+    target_link_libraries(snapshot_test PRIVATE iconv)
+  endif()
+  if(_repomem_checked AND NOT APPLE)
     set_target_properties(snapshot_test PROPERTIES SKIP_BUILD_RPATH TRUE)
     target_link_options(snapshot_test PRIVATE "-Wl,-rpath,${_repomem_build_rpath_text}")
   endif()
@@ -118,7 +142,7 @@ if(BUILD_TESTING)
     target_compile_features(parser_memory_test PRIVATE cxx_std_20)
     target_include_directories(parser_memory_test PRIVATE src)
     target_link_libraries(parser_memory_test PRIVATE ${archives} PkgConfig::TREE_SITTER)
-    if(_repomem_checked)
+    if(_repomem_checked AND NOT APPLE)
       set_target_properties(parser_memory_test PROPERTIES SKIP_BUILD_RPATH TRUE)
       target_link_options(parser_memory_test PRIVATE "-Wl,-rpath,${_repomem_build_rpath_text}")
     endif()
@@ -135,7 +159,29 @@ if(BUILD_TESTING)
     "${CMAKE_CURRENT_SOURCE_DIR}/tests/memory.py" $<TARGET_FILE:repomem> -v)
   add_test(NAME structure COMMAND Python3::Interpreter
     "${CMAKE_CURRENT_SOURCE_DIR}/tests/structure.py" $<TARGET_FILE:repomem>)
+  # Each needs only the program and the helpers in support.py.
+  foreach(_name IN ITEMS contract slice since records impact stats options)
+    add_test(NAME ${_name} COMMAND Python3::Interpreter -B
+      "${CMAKE_CURRENT_SOURCE_DIR}/tests/${_name}.py" $<TARGET_FILE:repomem> -v)
+    set_tests_properties(${_name} PROPERTIES TIMEOUT 120)
+  endforeach()
+  # These have time limits, which other tests at the same time would use up.
+  set_tests_properties(impact secret_filter PROPERTIES RUN_SERIAL TRUE)
+  # The same program with a stand-in for the embedding model. It is only for tests and is not installed.
+  add_executable(repomem_stub tests/stub_embeddings.cpp "$<FILTER:$<TARGET_OBJECTS:repomem>,EXCLUDE,/embeddings[.][^/]*$>")
+  target_compile_features(repomem_stub PRIVATE cxx_std_20)
+  target_include_directories(repomem_stub PRIVATE src)
+  target_link_libraries(repomem_stub PRIVATE $<TARGET_PROPERTY:repomem,LINK_LIBRARIES>)
+  if(_repomem_checked AND NOT APPLE)
+    set_target_properties(repomem_stub PROPERTIES SKIP_BUILD_RPATH TRUE)
+    target_link_options(repomem_stub PRIVATE "-Wl,-rpath,${_repomem_build_rpath_text}")
+  endif()
+  add_test(NAME hybrid COMMAND Python3::Interpreter -B
+    "${CMAKE_CURRENT_SOURCE_DIR}/tests/hybrid.py" $<TARGET_FILE:repomem> $<TARGET_FILE:repomem_stub> -v)
+  set_tests_properties(hybrid PROPERTIES TIMEOUT 60)
   add_test(NAME evaluation COMMAND Python3::Interpreter -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/evaluation.py")
+  add_test(NAME packaging COMMAND Python3::Interpreter -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/packaging.py")
+  set_tests_properties(packaging PROPERTIES TIMEOUT 60)
   add_test(NAME changes COMMAND Python3::Interpreter
     "${CMAKE_CURRENT_SOURCE_DIR}/tests/changes.py" $<TARGET_FILE:repomem> -v)
   add_test(NAME change_aware COMMAND Python3::Interpreter -B
@@ -145,6 +191,12 @@ if(BUILD_TESTING)
     "${CMAKE_CURRENT_SOURCE_DIR}/tests/roadmap.py" $<TARGET_FILE:repomem> -v)
   set_tests_properties(snapshot first_slice content_checks memory structure evaluation changes change_aware roadmap PROPERTIES TIMEOUT 60)
   set_tests_properties(secret_filter PROPERTIES TIMEOUT 180)
+  if("${CMAKE_CXX_FLAGS}" MATCHES "-fsanitize=")
+    # Sanitizers make the program many times slower. Only then do the timed tests get at least three times as long.
+    set_tests_properties(secret_filter PROPERTIES TIMEOUT 540)
+    set_tests_properties(impact options PROPERTIES TIMEOUT 360)
+    set_property(TEST secret_filter impact APPEND PROPERTY ENVIRONMENT BRANCHLORE_TEST_SLOWDOWN=3)
+  endif()
   find_program(NODE_EXECUTABLE node)
   if(NODE_EXECUTABLE)
     add_test(NAME node_client COMMAND "${NODE_EXECUTABLE}"

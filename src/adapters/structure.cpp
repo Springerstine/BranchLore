@@ -1,4 +1,5 @@
 #include "adapters/structure.hpp"
+#include "adapters/outline.hpp"
 #include "adapters/sqlite.hpp"
 #include "core/parallel.hpp"
 
@@ -34,6 +35,8 @@ namespace lore {
 namespace {
 using Lines = std::vector<const Span*>;
 constexpr size_t fact_limit = 65536;
+// What is parsed at most: files, bytes in all, and bytes of one file.
+constexpr size_t most_files = 2048, most_parsed = 32 * 1024 * 1024, most_file = 1024 * 1024;
 
 // Symbols and callers are views of the inventory. The other views are of literals.
 struct Fact {
@@ -419,13 +422,15 @@ TSTree* parse_tree(const string& text, const TSLanguage* language, const char*& 
     return tree;
 }
 
+const TSLanguage* grammar(string_view lang) {
+    return lang == "c" ? tree_sitter_c() : lang == "cpp" ? tree_sitter_cpp() : lang == "ruby" ? tree_sitter_ruby() :
+           lang == "python" ? tree_sitter_python() : tree_sitter_javascript();
+}
+
 Parsed parse(const string& text, string_view lang) {
     Parsed out;
-    auto* language = lang == "c" ? tree_sitter_c() : lang == "cpp" ? tree_sitter_cpp() :
-                     lang == "ruby" ? tree_sitter_ruby() :
-                     lang == "python" ? tree_sitter_python() : tree_sitter_javascript();
     const char* gap = nullptr;
-    std::unique_ptr<TSTree, decltype(&ts_tree_delete)> tree(parse_tree(text, language, gap), ts_tree_delete);
+    std::unique_ptr<TSTree, decltype(&ts_tree_delete)> tree(parse_tree(text, grammar(lang), gap), ts_tree_delete);
     if (!tree) {
         out.gap(gap);
         return out;
@@ -456,6 +461,75 @@ Parsed parse(const string& text, string_view lang) {
     out.gap("extraction_limit");
     return out;
 }
+
+// Collects the definitions of a parsed file with the lines that they cover.
+struct Extents {
+    Outline& out;
+    string_view text;
+    std::vector<TSNode> around;
+
+    void add(TSNode node, TSNode name, string_view kind, bool body = true) {
+        if (ts_node_is_null(name)) return;
+        const size_t at = ts_node_start_byte(name), stop = ts_node_end_byte(name);
+        const auto spelling = text.substr(at, stop - at);
+        if (spelling.empty() || spelling.size() > 192 || !std::ranges::all_of(spelling, identifier)) return;
+        // What belongs to the definition can stand around it, such as decorators, `export` or `template<...>`.
+        size_t up = 0;
+        for (; up < around.size(); ++up) {
+            const auto outer = around[around.size() - 1 - up];
+            const auto t = type(outer);
+            const bool list = t == "lexical_declaration" || t == "variable_declaration";
+            if (t != "decorated_definition" && t != "template_declaration" && t != "export_statement" &&
+                !(list && ts_node_named_child_count(outer) == 1)) break;
+            node = outer;
+        }
+        string_view owner;
+        if (at > 2 && text.substr(at - 2, 2) == "::") {
+            auto start = at - 2;
+            while (start && identifier(text[start - 1])) --start;
+            owner = text.substr(start, at - 2 - start);
+        }
+        out.definitions.push_back({spelling, kind, owner, ts_node_start_byte(node), ts_node_end_byte(node), at, body});
+    }
+
+    void visit(TSNode node) {
+        const auto t = type(node);
+        const bool in_class = !around.empty() && type(around.back()) == "class_body";
+        auto name = [&] { return field(node, "name"); };
+        auto is_function = [](TSNode value) {
+            auto kind = type(value);
+            return kind == "arrow_function" || kind == "function_expression" || kind == "generator_function";
+        };
+        if (t == "function_definition") {
+            auto plain = name(), inner = field(node, "declarator");
+            // `const T& name()` has its declarator inside of one without a name for it.
+            while (type(inner) == "reference_declarator" || type(inner) == "pointer_declarator")
+                inner = type(inner)[0] == 'r' ? ts_node_named_child(inner, 0) : field(inner, "declarator");
+            // `= delete` and `= default` have no body.
+            add(node, ts_node_is_null(plain) ? declarator(inner) : plain, "function", !ts_node_is_null(field(node, "body")));
+        } else if (t == "function_declaration" || t == "generator_function_declaration" || t == "method_definition" ||
+                   t == "method" || t == "singleton_method" || t == "preproc_function_def") add(node, name(), "function");
+        else if (t == "class_declaration" || t == "class_definition" || t == "class") add(node, name(), "class");
+        else if (t == "module" && !around.empty()) add(node, name(), "module");
+        else if (t == "namespace_definition") add(node, name(), "module");
+        else if (t == "type_definition") add(node, declarator(node), "type");
+        else if (t == "class_specifier" || t == "struct_specifier" || t == "union_specifier" || t == "enum_specifier") {
+            if (!ts_node_is_null(field(node, "body")))
+                add(node, name(), t == "class_specifier" ? "class" : t == "enum_specifier" ? "enum" : "struct");
+        } else if (t == "variable_declarator") {
+            const auto outer = around.size() > 1 ? type(around[around.size() - 2]) : string_view{};
+            if (is_function(field(node, "value"))) add(node, name(), "function");
+            else if (outer == "program" || outer == "export_statement") add(node, name(), "variable");
+        } else if (t == "field_definition" && in_class) {
+            if (is_function(field(node, "value"))) add(node, field(node, "property"), "function");
+        } else if (t == "pair") {
+            if (is_function(field(node, "value"))) add(node, field(node, "key"), "function");
+        } else if (t == "assignment" && around.size() == 2) {
+            auto left = field(node, "left");
+            if (type(left) == "identifier") add(node, left, "variable");
+        }
+    }
+};
 
 // Where a Python import leads, by the file layout alone: no sys.path, installed package or import hook.
 const Span* python_module(const Graph& graph, string_view from, string_view module, string_view name) {
@@ -607,7 +681,8 @@ std::vector<Parsed> parse_all(Database* db, const Inventory& inv, const std::vec
         out[missing[n].first] = parse(inv.files.at(string(path)), format(path));
     });
     if (!db) return out;
-    Statement save(*db, "INSERT OR REPLACE INTO syntax_outputs VALUES(?,?,?)");
+    // Only for a file that is in the index, because its entry goes when the index drops the file.
+    Statement save(*db, "INSERT OR REPLACE INTO syntax_outputs SELECT ?1,?2,?3 WHERE EXISTS(SELECT 1 FROM spans WHERE path=?1)");
     for (const auto& [i, key] : missing) {
         // These say something about this machine and not only about the text.
         if (std::ranges::any_of(out[i].gaps, [](const auto& gap) {
@@ -747,7 +822,7 @@ json::object collect(Graph& graph, const Inventory& inv, const Index& index, Dat
         if (lines) lines->push_back(&s);
         else current = {};
     }
-    size_t parsed = 0, partial = 0, remaining = 32 * 1024 * 1024, attempts = 0;
+    size_t parsed = 0, partial = 0, remaining = most_parsed, attempts = 0;
     struct Counts { size_t eligible = 0, parsed = 0; };
     std::map<string_view, Counts> counts;
     struct Entry { string_view path, lang; const string* text; size_t parsed; };
@@ -757,7 +832,7 @@ json::object collect(Graph& graph, const Inventory& inv, const Index& index, Dat
         auto lang = format(path);
         ++counts[lang].eligible;
         if (lang == "text" || !graph.files.contains(path)) continue;
-        if (text.size() > 1024 * 1024 || text.size() > remaining || ++attempts > 2048) {
+        if (text.size() > most_file || text.size() > remaining || ++attempts > most_files) {
             graph.gaps.insert("extraction_limit");
             continue;
         }
@@ -799,6 +874,81 @@ json::object collect(Graph& graph, const Inventory& inv, const Index& index, Dat
             {"text_only", inv.files.size() - parsed - partial}, {"formats", formats}};
 }
 
+}
+
+Outline parsed_outline(string_view path, const string& text) {
+    auto out = outline(path, text);
+#ifdef BRANCHLORE_TREE_SITTER
+    const auto lang = format(path);
+    if (lang != "c" && lang != "cpp" && lang != "javascript" && lang != "python" && lang != "ruby") return out;
+    if (text.size() > most_file) {
+        out.gap = "extraction_limit";
+        return out;
+    }
+    std::unique_ptr<TSTree, decltype(&ts_tree_delete)> tree(parse_tree(text, grammar(lang), out.gap), ts_tree_delete);
+    if (!tree) return out;
+    auto root = ts_tree_root_node(tree.get());
+    if (ts_node_has_error(root)) {
+        out.gap = "parse_error";
+        return out;
+    }
+    out.definitions.clear();
+    auto cursor = ts_tree_cursor_new(root);
+    std::unique_ptr<TSTreeCursor, decltype(&ts_tree_cursor_delete)> held(&cursor, ts_tree_cursor_delete);
+    Extents extents{out, text, {}};
+    bool more = true;
+    while (more && out.definitions.size() < fact_limit) {
+        auto node = ts_tree_cursor_current_node(&cursor);
+        if (ts_node_is_named(node)) extents.visit(node);
+        if (ts_tree_cursor_goto_first_child(&cursor)) {
+            extents.around.push_back(node);
+            continue;
+        }
+        while (more && !ts_tree_cursor_goto_next_sibling(&cursor)) {
+            more = ts_tree_cursor_goto_parent(&cursor);
+            if (more) extents.around.pop_back();
+        }
+    }
+    if (more) out.complete = false;
+    for (auto& call : out.calls) call.owner = -1;
+    out.basis = "syntactic";
+    settle(text, out);
+#endif
+    return out;
+}
+
+std::vector<std::optional<std::vector<Call>>> syntax_calls(Database& db, const Inventory& inv,
+                                                           const std::vector<string_view>& paths) {
+    std::vector<std::optional<std::vector<Call>>> calls(paths.size());
+#ifdef BRANCHLORE_TREE_SITTER
+    std::vector<string_view> sources;
+    std::vector<size_t> places;
+    size_t left = most_parsed;
+    for (size_t i = 0; i < paths.size() && sources.size() < most_files; ++i) {
+        const auto lang = format(paths[i]);
+        const auto size = inv.files.at(string(paths[i])).size();
+        if (lang == "text" || lang == "cmake" || lang == "package" || size > most_file || size > left) continue;
+        left -= size;
+        sources.push_back(paths[i]);
+        places.push_back(i);
+    }
+    const auto parses = parse_all(&db, inv, sources);
+    for (size_t n = 0; n < sources.size(); ++n) {
+        if (!parses[n].complete) continue;
+        const string_view text = inv.files.at(string(sources[n]));
+        auto& found = calls[places[n]].emplace();
+        for (const auto& r : parses[n].records)
+            if (kinds[static_cast<size_t>(r.kind)] == "possible_call")
+                found.push_back({text.substr(r.begin, r.size), r.begin, 0, 0, -1, r.flag, true});
+    }
+#else
+    (void)db;
+    (void)inv;
+#endif
+    return calls;
+}
+
+namespace {
 void link_calls(Graph& graph, const Bindings& bindings, const Index& index, const Inventory& inv) {
     // A call can only mean a definition in its own language family, so others do not make it ambiguous.
     struct Definitions { const Span* first; size_t count = 0; };
