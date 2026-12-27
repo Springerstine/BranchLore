@@ -43,7 +43,7 @@ class Boundaries {
     void read(int file);
     void add(Site);
     std::map<size_t, std::vector<Link>> routed;                 // The routes that each handler answers and each client asks for.
-    bool listed(const Site& command) const;
+    string_view unlisted(const Site& command) const;
     Link judge(const Site& use, const Site& handler, size_t candidates) const;
     // Adds the links of a site. False when there are more than an answer can use.
     bool links(size_t site, std::vector<Link>& out) const;

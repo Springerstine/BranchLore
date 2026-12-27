@@ -285,7 +285,8 @@ For a link by key, `reason` says what was found:
 |---|---|
 | `exact_key` | Both sides write the same complete key and use the library of the protocol, and one handler was found |
 | `ambiguous` | Several targets match. `candidates` says how many, and the link is not followed |
-| `not_registered` | No `generate_handler!` or `collect_commands!` lists the command. An entry such as `files::save` counts only for a `save` in a file, folder or module `files` |
+| `not_registered` | No `generate_handler!` or `collect_commands!` has the name of the command |
+| `registration_unclear` | A list has the name, but behind a path that does not match the file, as `my_app::save`. It can be this command, for example through `pub use`, or another one |
 | `same_key` | The key is the same, but one side may not be what it looks like |
 | `unknown_handler` | What answers is not a function that was found, and is not followed |
 | `handler_by_name` | The function that answers was found by its name |
@@ -299,13 +300,16 @@ Handlers are found in the common ways to write them, also with line breaks and c
 between the parts, and with another name as in `const bus = win.webContents.ipc`. These
 are not found, so a link can be `exact_key` while another handler exists:
 
-- an object that is passed to a function, or read by a text, as in `electron['ipcMain']`;
+- code in a file that is not read as source, such as a script in `.html` or `.astro`, or
+  a file without an extension. Such a file does not make an answer incomplete either;
+- an object that is passed to a function, or read by a text or a rest pattern, as in
+  `electron['ipcMain']` or `const { app, ...rest } = electron`;
 - a command that a macro makes, a renamed attribute (`use tauri::command as cmd`), and
   attributes with unusual spaces or inside of `cfg_attr` without `tauri::command`;
 - a call with type arguments that hold a function type or have over 256 characters;
 - code that is taken for a text or a comment, for example after a division or a regular
-  expression that is hard to tell apart. The other way around, text between
-  the tags of a component can look like a call.
+  expression that is hard to tell apart. The other way around, text between the tags of
+  a component can look like a call.
 
 `complete` says only that no limit was reached and no source file was skipped. It does not
 say that every caller or handler was found, so neither a full nor an empty list proves
@@ -322,10 +326,11 @@ that nothing else depends on the symbol. The `note` in each answer says so too.
 - `bindings_rejected`: an imported call did not match the source. `slice` reports the
   ones about calls in `relation_gaps`.
 
-Files that Git ignores, hidden files, files with very long lines, and folders for
-dependencies and build output such as `node_modules`, `vendor`, `build` and `target` are
-not part of the source here, and do not make an answer incomplete. `slice --symbol` gives `lookup_gaps` when another
-definition of the name can be in a file that was too large to read.
+Files that Git ignores, hidden files, and folders for dependencies and build output such
+as `node_modules`, `vendor`, `build` and `target` are not part of the source here, and do
+not make an answer incomplete. Files with very long lines are read in full, although the
+index leaves those lines out. `slice --symbol` gives `lookup_gaps` when another definition
+of the name can be in a file that was too large to read.
 
 ### Prefer what a branch changed
 

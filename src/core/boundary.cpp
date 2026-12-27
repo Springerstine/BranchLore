@@ -698,24 +698,27 @@ Boundaries::Boundaries(const CodeMap& map) : map(map) {
     if (work > most_compared) complete = false;
 }
 
-// Whether a list of handlers names this command, with a module that the command can be in, or without one.
-bool Boundaries::listed(const Site& command) const {
+// Why it is not clear that a list of handlers has this command, or "". A name behind a module that does not fit the file
+// can still be this one, through `pub use`, the name of the crate or `#[path]`.
+string_view Boundaries::unlisted(const Site& command) const {
+    const auto first = registered.lower_bound(std::pair(command.key, string{}));
+    if (first == registered.end() || first->first != command.key) return "not_registered";
     auto named = [&](string_view module) {
         string name(module);
         std::ranges::replace(name, '-', '_');
         return registered.contains(std::pair(command.key, std::move(name)));
     };
-    if (named("")) return true;
+    if (named("")) return {};
     const auto& file = map.file(command.place);
     for (string_view path = file.path; !path.empty();) {
         const auto end = std::min(path.find('/'), path.size());
-        if (named(path.substr(0, end == path.size() ? path.find('.') : end))) return true;
+        if (named(path.substr(0, end == path.size() ? path.find('.') : end))) return {};
         path.remove_prefix(std::min(end + 1, path.size()));
     }
     int most = 32;
     for (int up = map.definition(command.place)->parent; up >= 0 && most--; up = file.outline.definitions[static_cast<size_t>(up)].parent)
-        if (named(file.outline.definitions[static_cast<size_t>(up)].name)) return true;
-    return false;
+        if (named(file.outline.definitions[static_cast<size_t>(up)].name)) return {};
+    return "registration_unclear";
 }
 
 // A link by key is never certain, whatever its reason is. Neither side has to be what it looks like, and another handler
@@ -728,7 +731,7 @@ Link Boundaries::judge(const Site& use, const Site& handler, size_t candidates) 
     if (use.protocol == event) link.reason = "same_event_name";
     else if (link.candidates != 1) link.reason = "ambiguous";
     else if (handler.answer == Answer::unknown) link.reason = "unknown_handler";
-    else if (use.protocol == tauri && !listed(handler)) link.reason = "not_registered";
+    else if (const auto why = use.protocol == tauri ? unlisted(handler) : string_view{}; !why.empty()) link.reason = why;
     else if (!use.library || !handler.library || use.key != handler.key) link.reason = "same_key";
     else if (handler.answer == Answer::named) link.reason = "handler_by_name";
     else link.reason = "exact_key";

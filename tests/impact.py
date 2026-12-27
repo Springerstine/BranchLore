@@ -253,7 +253,8 @@ class Impact(ProjectTest):
                         self.write(f"{i}.{kind}", ("" if i else heads[kind]) + block * (size // len(block)))
                     begin = time.monotonic()
                     self.impact("target")
-                    self.assertLess(time.monotonic() - begin, limit * SLOWDOWN)
+                    # Twice the room of the other tests with sanitizers, where a busy machine went over it.
+                    self.assertLess(time.monotonic() - begin, limit * (2 * SLOWDOWN if SLOWDOWN > 1 else 1))
 
     def links(self, head, call, rust=None, name="ui.tsx"):
         self.write("src/main.rs", rust or "#[tauri::command]\nfn get_user() {}\nfn main() { tauri::generate_handler![get_user]; }\n")
@@ -312,14 +313,21 @@ class Impact(ProjectTest):
         command = "#[tauri::command]\npub fn save() {}\n"
         self.write("page.ts", 'import { invoke } from "@tauri-apps/api/core";\nfunction page() { invoke("save"); }\n')
         for name, path, text, entry, want in (
-                ("another module", "src/main.rs", command, "files::save", "not_registered"),
-                ("another crate", "src/api.rs", command, "files::save", "not_registered"),
-                ("a longer path", "src/main.rs", command, "crate::files::save", "not_registered"),
+                ("another module", "src/main.rs", command, "files::save", "registration_unclear"),
+                ("another crate", "src/api.rs", command, "files::save", "registration_unclear"),
+                ("a longer path", "src/main.rs", command, "crate::files::save", "registration_unclear"),
                 ("the same file", "src/main.rs", command, "save", "exact_key"), ("this crate", "src/lib.rs", command, "crate::save", "exact_key"),
                 ("imported", "src/files.rs", command, "save", "exact_key"), ("a file", "src/files.rs", command, "crate::files::save", "exact_key"),
                 ("a folder", "src/files/mod.rs", command, "files::save", "exact_key"), ("exported again", "src/files/write.rs", command, "files::save", "exact_key"),
                 ("a crate with a dash", "my-files/src/lib.rs", command, "my_files::save", "exact_key"),
                 ("a module in the file", "src/main.rs", f"mod files {{\n{command}}}\n", "files::save", "exact_key"),
+                ("the name of the crate", "src/lib.rs", command, "my_app::save", "registration_unclear"),
+                ("a module in the library", "src/lib.rs", f"pub mod files {{\n    pub mod disk {{\n{command}    }}\n}}\n", "my_app::files::disk::save", "exact_key"),
+                ("exported from it", "src/lib.rs", f"pub mod files {{\n{command}}}\npub use files::save;\n", "my_app::save", "registration_unclear"),
+                ("exported from a file", "src/disk.rs", command, "files::save", "registration_unclear"),
+                ("a file with another name", "src/disk_unix.rs", command, "disk::save", "registration_unclear"),
+                ("not in the list", "src/files.rs", command, "files::load, files::save_all", "not_registered"),
+                ("only as a module", "src/files.rs", command, "save::load", "not_registered"),
                 ("one of several", "src/files.rs", command, "other::load, files::save::<Wry>, more", "exact_key")):
             with self.subTest(name):
                 self.write(path, text)
@@ -432,6 +440,7 @@ class Impact(ProjectTest):
             ("taken out with another name", electron, {"two.js": "const { ipcMain: bus } = require('electron');\nbus.handle('save', () => 2);\n"}, "ambiguous"),
             ("imported with another name", electron, {"two.js": "import { app, ipcMain as bus } from 'electron';\nbus.handle('save', () => 2);\n"}, "ambiguous"),
             ("of the module in a variable", electron, {"two.js": "const bus = require('electron').ipcMain;\nbus.handle('save', () => 2);\n"}, "ambiguous"),
+            ("in a file with a long line", electron, {"two.js": "x = '" + "a" * 9000 + "';\n" + main}, "ambiguous"),
             # Not another handler.
             ("in a comment", electron, {"two.js": "// ipcMain.handle('save', () => 2);\n"}, "exact_key"),
             ("an object with the name ipc", electron, {"two.js": "import { ipc } from './mine';\nipc.handle('save', () => 2);\n"}, "exact_key"),
@@ -441,6 +450,8 @@ class Impact(ProjectTest):
             ("a client with another name", electron, {"page.js": page.replace("{ ipcRenderer }", "{ ipcRenderer: ask }").replace("return ipcRenderer", "return ask")}, "exact_key"),
             ("invoke with another name", tauri, {"page.ts": ask.replace("{ invoke }", "{ invoke as call }").replace("return invoke", "return call")}, "exact_key"),
             # Known limits: these handlers are not found.
+            ("in a page", electron, {"index.html": "<script>\n" + main + "</script>\n"}, "exact_key"),
+            ("in a page of Astro", electron, {"index.astro": "<script>\n" + main + "</script>\n"}, "exact_key"),
             ("passed on", electron, {"two.js": bus + "register(ipcMain);\nfunction register(any) { any.handle('save', () => 2); }\n"}, "exact_key"),
             ("read by its name", electron, {"two.js": "require('electron')['ipcMain'].handle('save', f);\n"}, "exact_key"),
             ("a renamed attribute", tauri, {"two.rs": "use tauri::command as cmd;\n#[cmd]\nfn save() {}\n"}, "exact_key"),

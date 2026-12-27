@@ -192,7 +192,7 @@ if(BUILD_TESTING)
   set_tests_properties(snapshot first_slice content_checks memory structure evaluation changes change_aware roadmap PROPERTIES TIMEOUT 60)
   set_tests_properties(secret_filter PROPERTIES TIMEOUT 180)
   if("${CMAKE_CXX_FLAGS}" MATCHES "-fsanitize=")
-    # Sanitizers make the program many times slower. Only then do the timed tests get three times as long.
+    # Sanitizers make the program many times slower. Only then do the timed tests get at least three times as long.
     set_tests_properties(secret_filter PROPERTIES TIMEOUT 540)
     set_tests_properties(impact options PROPERTIES TIMEOUT 360)
     set_property(TEST secret_filter impact APPEND PROPERTY ENVIRONMENT BRANCHLORE_TEST_SLOWDOWN=3)
