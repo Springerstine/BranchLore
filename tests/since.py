@@ -184,6 +184,10 @@ class Since(ProjectTest):
         self.git("clone", "-q", "--depth", "1", "--no-single-branch", self.root.as_uri(), str(shallow), cwd=self.base)
         self.root = shallow
         self.assertEqual(self.refused("--since", "origin/main")["error"], "shallow_history")
+        # The list of commits without parents grows with the number of branches.
+        listed = self.root / ".git" / "shallow"
+        listed.write_text(listed.read_text() + "".join(f"{i:040x}\n" for i in range(200)))
+        self.assertEqual(self.refused("--since", "origin/main")["error"], "shallow_history")
 
     def test_mcp_compact_and_mode_without_a_ref(self):
         self.branch()

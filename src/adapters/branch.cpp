@@ -84,6 +84,15 @@ class History {
         }
     }
 
+    // Whether Git lists commits whose parents were not fetched. The list can be long, and only matters for not being empty.
+    static bool is_shallow(const fs::path& root) {
+        try {
+            return !read_local(root, ".git/shallow", 4096).value_or("").empty();
+        } catch (const Error& error) {
+            return string_view(error.what()) == "file_limit";
+        }
+    }
+
     string packed_refs() const {
         try {
             return read_local(root, ".git/packed-refs", 16 << 20).value_or("");
@@ -121,7 +130,7 @@ class History {
 public:
     const bool shallow;
 
-    explicit History(const fs::path& root) : root(root), store(root), shallow(!read("shallow").value_or("").empty()) {}
+    explicit History(const fs::path& root) : root(root), store(root), shallow(is_shallow(root)) {}
 
     Commit commit(const git_oid& id) const {
         git_commit* raw = nullptr;
