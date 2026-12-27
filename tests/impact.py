@@ -276,13 +276,13 @@ class Impact(ProjectTest):
             "a long chain": ("js", electron + "ipcMain" + "\n  .on('a', f)" * 70_000 + ".handle('save', f);\n"),
             "chains in chains": ("js", electron + "ipcMain.on('a', " * 50_000 + ").on('b')" * 50_000 + ";\n"),
             "many arguments": ("js", electron + "ipcMain.handle('save', " + "a, " * 300_000 + "f);\n"),
-            "a blank before the bang": ("rs", f"{command}fn m() {{ generate_handler{' ' * 500_000}! [save]; }}\n"),
-            "a comment before the bang": ("rs", f"{command}fn m() {{ generate_handler /* {'x' * 400_000} */ ![save]; }}\n"),
-            "methods read by a text": ("js", electron + "ipcMain['on']('save', f);\n" * 20_000),
-            "a blank before type arguments": ("ts", 'import { invoke } from "@tauri-apps/api/core";\n' + 'invoke <T>("save");\n' * 40_000),
-            "plugin builders": ("rs", 'fn m() { tauri::plugin::Builder::new("menu"); }\n' * 20_000),
-            "plugin builders that are not closed": ("rs", "Builder<" * 120_000),
-            "text before a line that starts with a bracket": ("tsx", "invoke\n(\"save\")\n" * 40_000),
+            "a blank before the bang": ("rs", f"{command}fn m() {{ generate_handler{' ' * 1_000_000}! [save]; }}\n"),
+            "a comment before the bang": ("rs", f"{command}fn m() {{ generate_handler /* {'x' * 1_000_000} */ ![save]; }}\n"),
+            "methods read by a text": ("js", electron + "ipcMain['on']('save', f);\n" * 40_000),
+            "a blank before type arguments": ("ts", 'import { invoke } from "@tauri-apps/api/core";\n' + 'invoke <T>("save");\n' * 50_000),
+            "plugin builders": ("rs", 'fn m() { tauri::plugin::Builder::new("menu"); }\n' * 21_000),
+            "plugin builders that are not closed": ("rs", "Builder<" * 125_000),
+            "text before a line that starts with a bracket": ("tsx", "invoke\n(\"save\")\n" * 62_500),
         }
         for name, (kind, text) in shapes.items():
             with self.subTest(name):
