@@ -304,23 +304,31 @@ are not found, so a link can be `exact_key` while another handler exists:
   a file without an extension. Such a file does not make an answer incomplete either;
 - an object that is passed to a function, or read by a text or a rest pattern, as in
   `electron['ipcMain']` or `const { app, ...rest } = electron`;
-- a function that is read by a text, as in `ipcMain['on'](...)`, or that has a blank
-  before its type arguments, as in `invoke <T>(...)`;
 - a command that a macro makes, a renamed attribute (`use tauri::command as cmd`), and
   attributes with unusual spaces or inside of `cfg_attr` without `tauri::command`;
 - a call with type arguments that hold a function type or have over 256 characters;
 - code that is taken for a text or a comment, for example after a division or a regular
   expression that is hard to tell apart.
 
+A Tauri key of a plugin is `plugin:name|command`. The plugin name is compared with
+`Builder` and `new("name")` in the same folder tree as the handler, also when the
+builder is written `Builder::<T>::new("name")`. If the list of handlers is in another
+file of the same folder, it takes that plugin name when the folder names only one.
+A key whose plugin has no matching handler is not linked; the call is still listed
+as unlinked. `#[command(root = "crate")]` is a handler. `generate_handler` and
+`collect_commands` are read also when a blank or a comment stands before the `!`.
+A method written as a text, as in `ipcMain['on'](...)` or `ipcMain?.['on'](...)`,
+and a call with a blank before its type arguments, as in `invoke <T>(...)`, are
+found. In every JavaScript-family file, a line that starts with `(` is not taken as
+the call of the name on the line before it, so text of a component is less often a
+false call. An indented `(` on the next line is still a call.
+
 Some links and reasons can also be wrong:
 
-- The name of a plugin in a Tauri key is not compared, so `plugin:menu|popup` can link to
-  the `popup` of another plugin.
-- `not_registered` can be wrong if there is a blank or comment before the `!` of
-  `generate_handler`, or if the list is written with a renamed macro or one of the project.
-- Text between the tags of a component can look like a call. In files without a parser,
-  such as `.tsx` and `.vue`, that includes text before a line that starts with `(`. Such a
-  call is always `inferred`.
+- `not_registered` can be wrong if the list is written with a renamed macro or one of
+  the project.
+- Text between the tags of a component can still look like a call when the `(` is
+  indented. Such a call is always `inferred`.
 
 `complete` says only that no limit was reached and no source file was skipped. It does not
 say that every caller or handler was found, so neither a full nor an empty list proves
