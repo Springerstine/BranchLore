@@ -265,13 +265,16 @@ links code that shares only a key:
 | `protocol` | Linked |
 |---|---|
 | `tauri_command` | A `#[tauri::command]` function and `invoke("name")` in JavaScript, TypeScript or Rust, with the argument names compared after `camelCase` conversion |
-| `electron_ipc`, `electron_message` | `ipcRenderer` calls and `ipcMain` handlers, and `webContents.send` and its listeners |
+| `electron_ipc` | `ipcRenderer.invoke` and `ipcMain.handle` or `handleOnce` |
+| `electron_send` | `ipcRenderer.send`, `sendSync` or `postMessage`, and `ipcMain.on` or `once` |
+| `electron_message` | `webContents.send` and `ipcRenderer.on` or `once` |
 | `event` | `emit` and `listen` with the same event name |
 | `http_route` | Handlers in common Python, JavaScript, Rust, Go and Java frameworks, and `fetch`, `axios`, `requests` and similar clients |
 | `shared_type` | Types with the same name in two languages, if one is written to be serialized |
 
 Every link has a `certainty` and a `reason`. It is `certain` only for a call that an
-operator imported, or for an exact key with one registered handler. For the second,
+operator imported, or for an exact key with one registered handler. For the first,
+it must be the only call with that name in its line. For the second,
 the key must be the whole argument, and the file must import `invoke` from
 `@tauri-apps/`, or `ipcRenderer` or `ipcMain` from `electron`, and use that name for
 nothing else. Everything else is `inferred`, including calls in Rust clients, text
@@ -284,7 +287,11 @@ nothing depends on the symbol.
 
 `gaps` says when work stopped at a limit: `impact_limit` for too many keys, links or
 steps, and `relation_limit` when too many calls share a name with too many
-definitions. `slice` reports the second one in `relation_gaps`.
+definitions. `extraction_limit` means that there was too much source to read all of
+it. Links by key are then `inferred`, with the reason `incomplete_extraction`, and a
+name that is not found gives the error `extraction_limit`; with `--path`, that file is
+read first. `bindings_rejected` means that an imported call did not match the source.
+`slice` reports the ones about calls in `relation_gaps`.
 
 ### Prefer what a branch changed
 
@@ -295,7 +302,8 @@ build/repomem context --root "$repo" --task 'retry limit' --since HEAD~3 --since
 
 `--since REF` ranks files higher if they differ from where the branch started,
 which is the common ancestor of `REF` and `HEAD`. Files with uncommitted edits come
-first, then the most recent commits. `only` leaves all other files out. `REF` can be
+first, then the most recent commits. `only` leaves all other files out,
+also the one that `--anchor` names. `REF` can be
 a branch, tag, remote branch or commit, with `~N` and `^N`. BranchLore reads refs
 and objects itself: it starts no program, uses no network, and takes no setting for
 this from the Git configuration. On macOS, a file whose name is stored with
@@ -562,8 +570,8 @@ file can be a link, for example into a dotfiles folder. As in Git, its rules com
 last, and it does not apply if it is missing or not permitted to be read. If it is
 over 1 MiB, contains a NUL byte or cannot be read for another reason, commands
 fail with `invalid_user_ignore`. A rule with more than five `**/` is refused in
-every ignore file, because the time to match it grows very fast with the depth of
-a path.
+every ignore file, because the time that libgit2 takes to match it grows very fast
+with the depth of a path. With five in a row, folders 80 deep can take over a minute.
 
 Hidden, ignored, vendor, generated, binary, linked and common secret-bearing
 files are filtered conservatively. A UTF-8 BOM is stripped before the check.
