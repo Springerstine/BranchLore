@@ -662,8 +662,8 @@ TypeScript files also keep these unquoted values, outside comments and strings:
   `"db_secret"` and `auth_password` for `password`
 - a template interpolation of a name, such as `` token: ${event.payload.token} ``
 - a quoted identifier that names the same field in a documentation example,
-  such as `token: 'authToken'` inside a fenced block in a block comment.
-  Password keys in those examples stay excluded
+  inside a fenced block in a block comment. Password keys in those examples
+  stay excluded
 
 If it is not certain where the strings and comments in a file end, for example
 with JSX or a raw Swift string, the whole file follows the stricter rule for

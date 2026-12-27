@@ -21,6 +21,10 @@ PREVIOUS = os.environ.get("BRANCHLORE_PREVIOUS_EXE")
 PASS, TOKEN, SECRET, KEY = "pass" + "word", "tok" + "en", "sec" + "ret", "api" + "_key"
 MIXED = "fAkEvAl" + "xQzWpRtKjHg"        # Mixed case without a two-digit run, so it could be a name.
 WORDS = "fake" + "phrase" + "only"
+CAMEL = "correct" + "Horse"
+LABEL = "auth" + TOKEN.title()
+SNAKE = "auth_" + TOKEN
+SHAPED = "my" + PASS.title()
 DIGITS = "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
 
 
@@ -183,10 +187,10 @@ class SecretFilter(unittest.TestCase):
             "plain call of a name": ("a.rs", f"let {TOKEN} = wrap({TOKEN});"),
             "quoted field label in a documentation example": ("a.ts",
                 "/**\n * ```typescript\n * emit('loaded', { loggedIn: true, "
-                f"{TOKEN}: 'auth{TOKEN.title()}' }});\n * ```\n */\nexport const n = 1;"),
+                f"{TOKEN}: '{LABEL}' }});\n * ```\n */\nexport const n = 1;"),
             "quoted snake label in a documentation example": ("a.js",
                 "/**\n * ```js\n * payload."
-                f"{TOKEN} = 'auth_{TOKEN}';\n * ```\n */\nexport const n = 1;"),
+                f"{TOKEN} = '{SNAKE}';\n * ```\n */\nexport const n = 1;"),
             "template interpolation of a field": ("a.ts",
                 f"console.log(`loaded, {TOKEN}: ${{event.payload.{TOKEN}}}`);"),
         })
@@ -226,17 +230,17 @@ class SecretFilter(unittest.TestCase):
             "typed annotation with a literal": ("a.py", f'{TOKEN}: contextvars.Token[AppContext] | None = "{WORDS}"'),
             "constructor of a literal": ("a.rs", f'webdav_{PASS}: Kind::Some("{WORDS}"),'),
             "plain call of a long word": ("a.rs", f"let {TOKEN} = wrap({WORDS});"),
-            "quoted camel password": ("a.py", f'{PASS} = "correctHorse"'),
-            "quoted field-shaped password": ("a.py", f'{PASS} = "my{PASS.title()}"'),
-            "quoted field label in code": ("a.ts", f"emit('loaded', {{ loggedIn: true, {TOKEN}: 'auth{TOKEN.title()}' }});"),
-            "quoted field label in a line comment": ("a.py", f"# {TOKEN}: 'auth{TOKEN.title()}'"),
-            "quoted field label in a block comment": ("a.ts", f"/* {TOKEN}: 'auth{TOKEN.title()}' */\nexport const n = 1;"),
-            "quoted password in a documentation example": ("a.ts",
+            "quoted camel credential": ("a.py", f'{PASS} = "{CAMEL}"'),
+            "quoted field-shaped credential": ("a.py", f'{PASS} = "{SHAPED}"'),
+            "quoted field label in code": ("a.ts", f"emit('loaded', {{ loggedIn: true, {TOKEN}: '{LABEL}' }});"),
+            "quoted field label in a line comment": ("a.py", f"# {TOKEN}: '{LABEL}'"),
+            "quoted field label in a block comment": ("a.ts", f"/* {TOKEN}: '{LABEL}' */\nexport const n = 1;"),
+            "quoted credential in a documentation example": ("a.ts",
                 "/**\n * ```typescript\n * const x = { "
-                f"{PASS}: 'my{PASS.title()}' }};\n * ```\n */\nexport const n = 1;"),
+                f"{PASS}: '{SHAPED}' }};\n * ```\n */\nexport const n = 1;"),
             "template interpolation of a literal": ("a.ts",
                 f"console.log(`loaded, {TOKEN}: ${{{WORDS}}}`);"),
-            "quoted label in config": ("a.json", f'{{"{TOKEN}": "auth{TOKEN.title()}"}}'),
+            "quoted label in config": ("a.json", f'{{"{TOKEN}": "{LABEL}"}}'),
         })
 
     def test_braces_do_not_hide_a_literal(self):
