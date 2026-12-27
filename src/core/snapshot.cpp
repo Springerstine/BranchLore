@@ -1249,8 +1249,35 @@ struct Walk {
     const Inventory* expected;
     // Null when every check must run.
     const std::map<string, string>* passed;
+    const std::map<string, ExcludedCheck>* excluded;
     size_t hashed = 0, skipped = 0, checked = 0;
 };
+
+string_view intern_reason(string_view reason) {
+    if (reason == "secret") return "secret";
+    if (reason == "binary") return "binary";
+    if (reason == "not_utf8") return "not_utf8";
+    return {};
+}
+
+string_view intern_rule(string_view rule) {
+    for (auto known : {"private_key", "aws_key", "github_token", "api_key", "jwt",
+                       "url_password", "assigned_secret", "provider_token"})
+        if (rule == known) return known;
+    return {};
+}
+
+bool hex_sha256(string_view hash) {
+    if (hash.size() != 64) return false;
+    for (char c : hash)
+        if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'))) return false;
+    return true;
+}
+
+void remember_exclusion(Inventory& inv, const string& path, const string& sha256,
+                        string_view reason, string_view rule, size_t line) {
+    inv.excluded_checks[path] = {sha256, string(reason), string(rule), line, content_rules()};
+}
 
 #ifdef _WIN32
 bool test_folder(const string& base) {
@@ -1395,24 +1422,48 @@ void walk(Descriptor& owner, const string& base, Walk& w, Inventory& inv) {
             auto prior = w.expected->files.find(path);
             if (prior != w.expected->files.end() && *text != prior->second) throw Error("snapshot_changed");
         }
-        // Only the checks of these same bytes may be skipped, and only for content that passed them.
-        // The path is part of the match because some checks depend on the file name.
+        // Only the checks of these same bytes may be skipped, and only for content that passed them
+        // or that previously failed them under the same rules. The path is part of the match because
+        // some checks depend on the file name. Every walk still reads and hashes the file.
         bool passed = false;
         if (w.passed) {
             auto known = w.passed->find(path);
             passed = known != w.passed->end() && known->second == sha256;
         }
-        ++(passed ? w.skipped : w.checked);
+        const ExcludedCheck* cached = nullptr;
+        string_view cached_reason, cached_rule;
+        if (!passed && w.excluded) {
+            auto known = w.excluded->find(path);
+            if (known != w.excluded->end() && known->second.sha256 == sha256 &&
+                hex_sha256(known->second.sha256) && known->second.rules == content_rules()) {
+                cached_reason = intern_reason(known->second.reason);
+                cached_rule = known->second.rule.empty() ? string_view{} : intern_rule(known->second.rule);
+                if (!cached_reason.empty() &&
+                    ((cached_reason == "secret" && !cached_rule.empty()) ||
+                     (cached_reason != "secret" && known->second.rule.empty())))
+                    cached = &known->second;
+            }
+        }
+        ++(passed || cached ? w.skipped : w.checked);
+        if (cached) {
+            exclude(cached_reason, cached_rule, cached->line);
+            if (!w.expected) remember_exclusion(inv, path, sha256, cached_reason, cached_rule, cached->line);
+            continue;
+        }
         if (!passed) {
             const bool binary = text->find('\0') != string::npos;
             if (binary || !utf8(*text)) {
-                exclude(binary ? "binary" : "not_utf8");
+                const auto reason = binary ? "binary" : "not_utf8";
+                exclude(reason);
+                if (!w.expected) remember_exclusion(inv, path, sha256, reason, {}, 0);
                 continue;
             }
             const auto body = without_bom(*text);
             if (const auto match = find_secret(body, path); match.at != none) {
                 const auto lines = std::count(body.begin(), body.begin() + static_cast<std::ptrdiff_t>(match.at), '\n');
-                exclude("secret", match.rule, static_cast<size_t>(lines) + 1);
+                const auto line = static_cast<size_t>(lines) + 1;
+                exclude("secret", match.rule, line);
+                if (!w.expected) remember_exclusion(inv, path, sha256, "secret", match.rule, line);
                 continue;
             }
         }
@@ -1437,12 +1488,17 @@ Inventory inventory(const fs::path& root, const Inventory* expected, const Passe
     inv.lineage = inv.git ? git.lineage : "files";
     Descriptor directory(lore_open(utf8_path(root).c_str(), O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC | O_RDONLY));
     if (directory.fd < 0) throw Error("blocked_path");
-    Walk w{git, expected, nullptr};
+    Walk w{git, expected, nullptr, nullptr};
     // Setting this only adds work, so it needs no protection.
     const char* full = std::getenv("BRANCHLORE_FULL_CHECKS");
     if (!full || string_view(full) != "1") {
-        if (expected) w.passed = &expected->hashes;
-        else if (passed && passed->current && passed->project == digest(utf8_path(root))) w.passed = &passed->hashes;
+        if (expected) {
+            w.passed = &expected->hashes;
+            w.excluded = &expected->excluded_checks;
+        } else if (passed && passed->current && passed->project == digest(utf8_path(root))) {
+            w.passed = &passed->hashes;
+            w.excluded = &passed->excluded;
+        }
     }
     walk(directory, "", w, inv);
     git.check_unchanged();

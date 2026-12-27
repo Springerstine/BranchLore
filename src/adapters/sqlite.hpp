@@ -30,7 +30,8 @@ public:
     }
     void migrate();
     const PassedChecks& passed_checks() const { return passed; }
-    // Keeps the hashes of files this scan found eligible, and forgets all others.
+    // Keeps the hashes of files this scan found eligible, the metadata of content-filter
+    // exclusions, and forgets all others.
     void store_passed(const Inventory&);
     void forget_passed();
     // Whether the last write was by a build that erases, and it finished. Any index write by another build ends this.

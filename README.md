@@ -735,11 +735,14 @@ one-hop links. Before committing, BranchLore walks the project again and
 compares eligible files byte for byte with the first scan. File size and
 timestamps alone never establish freshness.
 
-Both walks read and hash every eligible file. The secret and content checks are
-skipped only for bytes that already passed them: the SHA-256 of what was just
-read must equal the hash stored for that path by a build with the same
-eligibility rules. Names, ignore rules, links, file types and sizes are checked
-on every walk, and excluded files are checked again each time.
+Both walks read and hash every eligible file. File size, timestamps and inode
+never skip a read or a hash. The secret and content checks are skipped only
+when the SHA-256 of what was just read equals a hash stored for that path by a
+build with the same eligibility rules. That includes bytes that already passed
+those checks, and unchanged excluded bytes whose stored `content_rules()` hash
+also matches. `excluded_cache` keeps only excluded-file metadata: path,
+SHA-256, reason, rule, line and rules hash. File contents are never stored.
+Names, ignore rules, links, file types and sizes are checked on every walk.
 `BRANCHLORE_FULL_CHECKS=1` repeats every check. The hashes are kept in the
 database, so they are as trustworthy as the index beside them; `rebuild` keeps
 them and `purge` erases them.
