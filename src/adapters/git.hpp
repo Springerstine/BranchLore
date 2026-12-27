@@ -22,7 +22,11 @@ class GitScope {
     };
     // A path is ignored if one of them says so.
     std::vector<View> views;
+    fs::path root;
     string own;             // The rules of the user's own file.
+    string stamp;           // The configuration and ignore file that chose those rules.
+    bool hide_all = false;  // Set when configuration cannot be read safely or includes another file.
+    bool have_git = false;
 #ifdef _WIN32
     // Empty directory used as the work tree of per-file matchers. libgit2 otherwise
     // rejects a relative path longer than MAX_PATH when the matcher has no work tree.
@@ -36,7 +40,7 @@ public:
     void enter(const string& folder, const string& rules);
     // Whether Git ignores a path in the last folder that was entered, or below it.
     bool ignored(const string& path, bool directory) const;
-    // Throws snapshot_changed if the user's own file is not the same as before. An editor can empty it for a moment.
+    // Throws snapshot_changed if the user's ignore file or the settings that chose it are not the same as before.
     void check_unchanged() const;
 };
 // The objects of a repository, without its config, its hooks, or the objects of any other repository.

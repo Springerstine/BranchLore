@@ -716,12 +716,19 @@ void find_calls(const string& text, const Language& lang, Outline& out) {
         const auto begin = i;
         while (i < code.size() && name_character(code[i])) ++i;
         const auto name = string_view(text).substr(begin, i - begin);
-        const bool member = before == '.' || (before == '>' && earlier == '-');
+        bool member = before == '.' || (before == '>' && earlier == '-');
         earlier = before = code[i - 1];
         auto next = i;
+        // The bracket can be on another line where a line end does not end a statement.
+        auto pass = [&](size_t at) {
+            while (at < code.size() && (blank(code[at]) || ((lang.js || lang.rust) && code[at] == '\n'))) ++at;
+            return at;
+        };
         if (lang.js || lang.rust) {
-            // The types in invoke<Reply>(...) and parse::<Reply>(...).
-            const auto angle = lang.rust && code.compare(next, 3, "::<") == 0 ? next + 2 : next;
+            // The types in invoke<Reply>(...), invoke <Reply>(...) and parse::<Reply>(...).
+            auto angle = pass(next);
+            if (lang.rust && code.compare(angle, 3, "::<") == 0) angle += 2;
+            else if (lang.rust) angle = next;
             if (angle < code.size() && code[angle] == '<' && (lang.js || angle != next)) {
                 const auto most = std::min(code.size(), angle + 256);
                 int depth = 0;
@@ -732,22 +739,45 @@ void find_calls(const string& text, const Language& lang, Outline& out) {
                 }
             }
         }
-        // The bracket can be on another line where a line end does not end a statement.
-        auto pass = [&](size_t at) {
-            while (at < code.size() && (blank(code[at]) || ((lang.js || lang.rust) && code[at] == '\n'))) ++at;
-            return at;
-        };
         next = pass(next);
         // Called only if it is there.
         if (lang.js && code.compare(next, 2, "?.") == 0)
-            if (const auto open = pass(next + 2); open < code.size() && code[open] == '(') next = open;
-        if (next >= code.size() || code[next] != '(' || name.size() > 192 || digit(name[0]) || control(name) || attribute(name) ||
-            keywords.contains(name) || defined.contains(begin)) continue;
+            if (const auto open = pass(next + 2); open < code.size() && (code[open] == '(' || code[open] == '[')) next = open;
+        string_view called = name;
+        size_t at = begin;
+        // A method read by a text, as in ipcMain['on'](...). The quotes stay in the masked code.
+        if (lang.js && next < code.size() && code[next] == '[') {
+            auto inner = pass(next + 1);
+            if (inner < text.size() && (text[inner] == '\'' || text[inner] == '"')) {
+                const char quote = text[inner];
+                auto end = inner + 1;
+                while (end < text.size() && text[end] != quote && text[end] != '\n' && end - inner <= 193) ++end;
+                const auto method = string_view(text).substr(inner + 1, end > inner + 1 ? end - inner - 1 : 0);
+                auto close = end < text.size() && text[end] == quote ? pass(end + 1) : code.size();
+                bool named = !method.empty() && method.size() <= 192 && !digit(method[0]);
+                for (char c : method) named = named && name_character(c);
+                if (close < code.size() && code[close] == ']' && named) {
+                    auto after = pass(close + 1);
+                    if (code.compare(after, 2, "?.") == 0)
+                        if (const auto open = pass(after + 2); open < code.size() && code[open] == '(') after = open;
+                    if (after < code.size() && code[after] == '(') {
+                        called = method;
+                        at = next;
+                        member = true;
+                        next = after;
+                    }
+                }
+            }
+        }
+        // A line that starts with '(' is not the rest of the name before it, as in text of a component.
+        const bool starts_line = next < code.size() && code[next] == '(' && (!next || code[next - 1] == '\n' || code[next - 1] == '\r');
+        if (next >= code.size() || code[next] != '(' || starts_line || called.size() > 192 || digit(called[0]) || control(called) ||
+            attribute(called) || keywords.contains(called) || (called == name && defined.contains(begin))) continue;
         if (out.calls.size() == most_items) {
             out.complete = false;
             return;
         }
-        out.calls.push_back({name, begin, next, 0, -1, member});
+        out.calls.push_back({called, at, next, 0, -1, member});
     }
 }
 

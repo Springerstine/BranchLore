@@ -309,23 +309,31 @@ are not found, so a link can be `exact_key` while another handler exists:
   a file without an extension. Such a file does not make an answer incomplete either;
 - an object that is passed to a function, or read by a text or a rest pattern, as in
   `electron['ipcMain']` or `const { app, ...rest } = electron`;
-- a function that is read by a text, as in `ipcMain['on'](...)`, or that has a blank
-  before its type arguments, as in `invoke <T>(...)`;
 - a command that a macro makes, a renamed attribute (`use tauri::command as cmd`), and
   attributes with unusual spaces or inside of `cfg_attr` without `tauri::command`;
 - a call with type arguments that hold a function type or have over 256 characters;
 - code that is taken for a text or a comment, for example after a division or a regular
   expression that is hard to tell apart.
 
+A Tauri key of a plugin is `plugin:name|command`. The plugin name is compared with
+`Builder` and `new("name")` in the same folder tree as the handler, also when the
+builder is written `Builder::<T>::new("name")`. If the list of handlers is in another
+file of the same folder, it takes that plugin name when the folder names only one.
+A key whose plugin has no matching handler is not linked; the call is still listed
+as unlinked. `#[command(root = "crate")]` is a handler. `generate_handler` and
+`collect_commands` are read also when a blank or a comment stands before the `!`.
+A method written as a text, as in `ipcMain['on'](...)` or `ipcMain?.['on'](...)`,
+and a call with a blank before its type arguments, as in `invoke <T>(...)`, are
+found. In every JavaScript-family file, a line that starts with `(` is not taken as
+the call of the name on the line before it, so text of a component is less often a
+false call. An indented `(` on the next line is still a call.
+
 Some links and reasons can also be wrong:
 
-- The name of a plugin in a Tauri key is not compared, so `plugin:menu|popup` can link to
-  the `popup` of another plugin.
-- `not_registered` can be wrong if there is a blank or comment before the `!` of
-  `generate_handler`, or if the list is written with a renamed macro or one of the project.
-- Text between the tags of a component can look like a call. In files without a parser,
-  such as `.tsx` and `.vue`, that includes text before a line that starts with `(`. Such a
-  call is always `inferred`.
+- `not_registered` can be wrong if the list is written with a renamed macro or one of
+  the project.
+- Text between the tags of a component can still look like a call when the `(` is
+  indented. Such a call is always `inferred`.
 
 `complete` says only that no limit was reached and no source file was skipped. It does not
 say that every caller or handler was found, so neither a full nor an empty list proves
@@ -606,30 +614,31 @@ the open descriptor: it must be a regular file with one link and at most
 64 MiB. A symlink, hardlink or oversized index is refused, and the verified
 bytes are parsed from a private copy so the original path is not reopened.
 libgit2
-evaluates ignore rules without opening project config. BranchLore reads one setting
-from `.git/config` itself: with `core.ignorecase`, a rule also covers names that
-differ from it only in letter case, as in Git. The same applies if that file cannot
-be read safely or includes another one, and on a macOS volume that is not
-case-sensitive. On macOS a
-rule also covers names that encode accents differently. The rules of `.gitignore`
-come before those of `.git/info/exclude`, as in Git. Linked worktrees are
-rejected, not followed.
+evaluates ignore rules without opening project config. BranchLore reads Git
+configuration as text: `core.ignorecase` and `core.excludesFile` from
+`.git/config`, `.git/config.worktree`, global files (`~/.gitconfig` and
+`$XDG_CONFIG_HOME/git/config` or `~/.config/git/config`), system
+configuration, `GIT_CONFIG_COUNT` with `GIT_CONFIG_KEY_n` and
+`GIT_CONFIG_VALUE_n`, and `GIT_CONFIG_PARAMETERS`, in Git's order. With
+`core.ignorecase`, a rule also covers names that differ from it only in
+letter case, as in Git. The same applies on a macOS volume that is not
+case-sensitive. On macOS a rule also covers names that encode accents
+differently. The rules of `.gitignore` come before those of
+`.git/info/exclude`, as in Git. Linked worktrees are rejected, not followed.
 
-Of the settings of a user, BranchLore honors only the default ignore file,
-`~/.config/git/ignore` or `$XDG_CONFIG_HOME/git/ignore`. It does **not** honor:
-
-- a file that `core.excludesFile` names, in `.git/config` or in global configuration.
-  Files that only this file ignores are indexed, and the default file still applies.
-- `core.ignorecase` in global configuration, such as `~/.gitconfig`, or in
-  `GIT_CONFIG_*` variables. Files that are ignored only because of it are indexed.
-
-Add such rules to `.gitignore` or `.git/info/exclude` instead. The default ignore
-file can be a link, for example into a dotfiles folder. As in Git, its rules come
-last, and it does not apply if it is missing or not permitted to be read. If it is
-over 1 MiB, contains a NUL byte or cannot be read for another reason, commands
-fail with `invalid_user_ignore`. A rule with more than five `**/` is refused in
-every ignore file, because the time that libgit2 takes to match it grows very fast
-with the depth of a path. With five in a row, folders 80 deep can take over a minute.
+If a configuration file cannot be read safely or includes another one,
+BranchLore does not open the included file. The same applies if
+`GIT_CONFIG_PARAMETERS` is malformed. Letter case is then ignored, and
+every path is left out, because the unread file may name more ignore rules
+or turn a setting off. `core.excludesFile` replaces the default ignore file
+`~/.config/git/ignore` or `$XDG_CONFIG_HOME/git/ignore`. An empty value
+means no user ignore file. The chosen file can be a link, for example into a
+dotfiles folder. As in Git, its rules come last, and it does not apply if it
+is missing or not permitted to be read. If it is over 1 MiB, contains a NUL
+byte or cannot be read for another reason, commands fail with
+`invalid_user_ignore`. A rule with more than five `**/` is refused in every
+ignore file, because many of them can exhaust libgit2's stack. Consecutive
+`**/` are matched as one, so five in a row stay fast in a deep folder.
 
 Hidden, ignored, vendor, generated, binary, linked and common secret-bearing
 files are filtered conservatively. A UTF-8 BOM is stripped before the check.
@@ -646,7 +655,8 @@ JSON keys, compound names such as `DB_PASSWORD` or `dbPassword`, and unquoted
 a type (`password: str = "..."`), and string literals with a prefix such as
 `b"..."`, in triple quotes or in backticks. Quoted assigned values are treated
 as secrets unless they are known placeholders or a strict uppercase `${VAR}` /
-`$VAR` template.
+`$VAR` template. A quoted field name in a documentation example is not a
+credential.
 In config files, unquoted identifier-shaped values are treated as literals. In
 shell scripts, Makefiles and Dockerfiles, so are unquoted values that take
 nothing from a variable or command. In source files, camelCase names, dotted
@@ -658,12 +668,18 @@ Rust, Go, Python, Java, Kotlin, Swift, Scala, C#, C, C++, JavaScript and
 TypeScript files also keep these unquoted values, outside comments and strings:
 
 - types and paths, such as `SecretName` before a closing bracket,
-  `Option<String>` and `Kind::Token`
+  `Option<String>`, `Kind::Token`, and a typed annotation such as
+  `token: pkg.Type[Arg] | None = None`
 - calls on a path or value, such as `Pass::load(path)?` and
   `map.get("token").unwrap_or("")`, also when the path itself starts with one of
   the words, such as `Token`
+- a plain call whose arguments are names, such as `Some(password)`
 - a variable with the same name or the same last word, such as `db_secret` for
   `"db_secret"` and `auth_password` for `password`
+- a template interpolation of a name, such as `` token: ${event.payload.token} ``
+- a quoted identifier that names the same field in a documentation example,
+  inside a fenced block in a block comment. Password keys in those examples
+  stay excluded
 
 If it is not certain where the strings and comments in a file end, for example
 with JSX or a raw Swift string, the whole file follows the stricter rule for
@@ -675,9 +691,8 @@ filled in later when the function formats, as in `format!("door {}", id)`, and
 the text around and inside them must be shorter than 8 characters in total. A
 Rust match arm that turns an enum variant such as `Error::Secret` into a
 sentence is kept too. Some ordinary code is still excluded because it looks the
-same as a value in text: plain calls with arguments such as
-`parse(line, start)`, types such as `Optional[str]`, and other lower-case names,
-such as `secret_value` for `secret`.
+same as a value in text: a plain call with a long lower-case argument, and other
+lower-case names such as `secret_value` for `secret`.
 
 A user file that quotes a full private-key
 marker is excluded, including when the marker sits in JSON, a comment, a diff

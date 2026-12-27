@@ -27,6 +27,24 @@ class ProjectTest(unittest.TestCase):
         self.addCleanup(shutil.rmtree, self.base, ignore_errors=True)
         self.root, self.state = self.base / "root", self.base / "state"
         self.root.mkdir()
+        # Host Git configuration can name ignore rules or ignore case. Tests that need those files replace this.
+        home = self.base / "git-home"
+        home.mkdir()
+        self._git_env = {key: os.environ.get(key) for key in
+                         ("HOME", "XDG_CONFIG_HOME", "GIT_CONFIG_NOSYSTEM", "GIT_CONFIG_GLOBAL", "GIT_CONFIG_COUNT",
+                          "GIT_CONFIG_PARAMETERS")}
+        os.environ.update(HOME=str(home), XDG_CONFIG_HOME=str(home / ".config"), GIT_CONFIG_NOSYSTEM="1",
+                          GIT_CONFIG_GLOBAL=os.devnull)
+        os.environ.pop("GIT_CONFIG_COUNT", None)
+        os.environ.pop("GIT_CONFIG_PARAMETERS", None)
+        self.addCleanup(self._restore_git_env)
+
+    def _restore_git_env(self):
+        for key, value in self._git_env.items():
+            if value is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = value
 
     def write(self, path, text):
         path = self.root / path

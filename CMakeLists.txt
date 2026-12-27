@@ -198,6 +198,7 @@ if(BUILD_TESTING)
     # Windows build that took about 207 seconds, past the 120 second limit used elsewhere.
     set_tests_properties(options PROPERTIES TIMEOUT 360)
   endif()
+  set_tests_properties(slice PROPERTIES TIMEOUT 600)
   # These have time limits, which other tests at the same time would use up.
   set_tests_properties(impact secret_filter PROPERTIES RUN_SERIAL TRUE)
   # The same program with a stand-in for the embedding model. It is only for tests and is not installed.
@@ -235,6 +236,7 @@ if(BUILD_TESTING)
     # Sanitizers make the program many times slower. Only then do the timed tests get at least three times as long.
     set_tests_properties(secret_filter PROPERTIES TIMEOUT 540)
     set_tests_properties(impact options PROPERTIES TIMEOUT 360)
+    set_tests_properties(slice PROPERTIES TIMEOUT 1800)
     set_property(TEST secret_filter impact APPEND PROPERTY ENVIRONMENT BRANCHLORE_TEST_SLOWDOWN=3)
   endif()
   find_program(NODE_EXECUTABLE node)

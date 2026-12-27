@@ -364,6 +364,7 @@ class SliceTest(ProjectTest):
             folder.mkdir(parents=True)
         file, exclude = home / ".config/git/ignore", ".git/info/exclude"
         with unittest.mock.patch.dict(os.environ, HOME=str(home).replace("\\", "/"), XDG_CONFIG_HOME=""):
+            os.environ.pop("GIT_CONFIG_GLOBAL", None)
             # libgit2 never finishes with the first two, and reads the third in another way than Git.
             for text in ("\va\na.py\n", "\f\na.py\n", "bin\\\na.py\n", "!//\na.py\n", "a.py"):
                 with self.subTest(text):
@@ -410,6 +411,130 @@ class SliceTest(ProjectTest):
             for text in ("a.py\n" + "#\n" * (1 << 19), "a.py\n\0", "**/" * 6 + "a.py"):
                 (self.base / "rules").write_text(text)
                 self.assertIn("~/.config/git/ignore", self.slice("--path", "a.py", error="invalid_user_ignore")["message"])
+
+    def test_global_ignore_settings_are_read_as_git_does(self):
+        """core.excludesFile and a global core.ignorecase follow Git. Includes and unreadable files fail closed."""
+        home = self.base / "home"
+        home.mkdir()
+        named, other = self.base / "named-ignore", self.base / "other-ignore"
+        named.write_text("a.py\n")
+        other.write_text("B.py\n")
+        env = dict(HOME=str(home), XDG_CONFIG_HOME="", GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL="")
+        with unittest.mock.patch.dict(os.environ, env, clear=False):
+            os.environ.pop("GIT_CONFIG_COUNT", None)
+            os.environ.pop("GIT_CONFIG_GLOBAL", None)
+            os.environ.pop("GIT_CONFIG_PARAMETERS", None)
+            (home / ".config").mkdir()
+            (home / ".config/git").mkdir()
+            (home / ".config/git/ignore").write_text("note.md\n")
+            (home / ".gitconfig").write_text(f"[core]\n\texcludesFile = {named}\n")
+            ignored, left_out = self.compare_with_git({})
+            self.assertIn("a.py", ignored)
+            self.assertNotIn("note.md", left_out)
+            self.assertIn("a.py", left_out)
+            (home / ".gitconfig").write_text("[core]\n\tignorecase = true\n")
+            self.write(".gitignore", "*.LOCAL.py\n")
+            # compare_with_git rebuilds the repository, so write the rule through it.
+            ignored, left_out = self.compare_with_git({".gitignore": "*.LOCAL.py\n"})
+            self.assertIn("x.local.py", ignored)
+            self.assertIn("x.local.py", left_out)
+            (home / ".gitconfig").write_text("[core]\n\tignorecase = true\n")
+            with open(self.root / ".git/config", "a", encoding="utf-8") as file:
+                file.write("[core]\n\tignorecase = false\n")
+            ignored, left_out = self.compare_with_git({".gitignore": "*.LOCAL.py\n"}, "[core]\n\tignorecase = false\n")
+            self.assertNotIn("x.local.py", ignored)
+            os.environ["GIT_CONFIG_COUNT"] = "1"
+            os.environ["GIT_CONFIG_KEY_0"] = "core.excludesFile"
+            os.environ["GIT_CONFIG_VALUE_0"] = str(other)
+            ignored, left_out = self.compare_with_git({})
+            self.assertIn("B.py", ignored)
+            self.assertIn("B.py", left_out)
+            os.environ.pop("GIT_CONFIG_COUNT")
+            (home / ".gitconfig").write_text("[include]\n\tpath = more\n")
+            (home / "more").write_text(f"[core]\n\texcludesFile = {named}\n")
+            ignored, left_out = self.compare_with_git({})
+            self.assertEqual(left_out, set(self.TREE))
+            (home / ".gitconfig").write_text("[core]\n\tignorecase = false\n")
+            (home / ".gitconfig").chmod(0)
+            try:
+                ignored, left_out = self.compare_with_git({".gitignore": "*.LOCAL.py\n"})
+                self.assertEqual(left_out, set(self.TREE))
+            finally:
+                (home / ".gitconfig").chmod(0o644)
+
+    def test_git_config_parameters_are_read_as_git_does(self):
+        """GIT_CONFIG_PARAMETERS follows Git, including quotes, several settings, override order, and a malformed value."""
+        home = self.base / "home"
+        home.mkdir()
+        named, other = self.base / "named-ignore", self.base / "other ignore"
+        named.write_text("a.py\n")
+        other.write_text("B.py\n")
+        env = dict(HOME=str(home), XDG_CONFIG_HOME="", GIT_CONFIG_NOSYSTEM="1")
+        with unittest.mock.patch.dict(os.environ, env, clear=False):
+            os.environ.pop("GIT_CONFIG_COUNT", None)
+            os.environ.pop("GIT_CONFIG_GLOBAL", None)
+            os.environ.pop("GIT_CONFIG_PARAMETERS", None)
+            (home / ".gitconfig").write_text(f"[core]\n\texcludesFile = {named}\n")
+            os.environ["GIT_CONFIG_PARAMETERS"] = f"'core.excludesFile'='{other}'"
+            ignored, left_out = self.compare_with_git({})
+            self.assertIn("B.py", ignored)
+            self.assertIn("B.py", left_out)
+            self.assertNotIn("a.py", left_out)
+            os.environ["GIT_CONFIG_PARAMETERS"] = f"'core.excludesFile={other}'"
+            ignored, left_out = self.compare_with_git({})
+            self.assertIn("B.py", ignored)
+            self.assertIn("B.py", left_out)
+            os.environ["GIT_CONFIG_PARAMETERS"] = f"'core.excludesFile'='{other}' 'core.ignorecase'='true'"
+            ignored, left_out = self.compare_with_git({".gitignore": "*.LOCAL.py\n"})
+            self.assertIn("B.py", ignored)
+            self.assertIn("x.local.py", ignored)
+            self.assertIn("B.py", left_out)
+            self.assertIn("x.local.py", left_out)
+            (home / ".gitconfig").write_text("[core]\n\tignorecase = false\n")
+            os.environ["GIT_CONFIG_PARAMETERS"] = "'core.ignorecase=true'"
+            ignored, left_out = self.compare_with_git({".gitignore": "*.LOCAL.py\n"})
+            self.assertIn("x.local.py", ignored)
+            self.assertIn("x.local.py", left_out)
+            (home / ".gitconfig").write_text(f"[core]\n\texcludesFile = {named}\n")
+            os.environ["GIT_CONFIG_COUNT"] = "1"
+            os.environ["GIT_CONFIG_KEY_0"] = "core.excludesFile"
+            os.environ["GIT_CONFIG_VALUE_0"] = str(named)
+            os.environ["GIT_CONFIG_PARAMETERS"] = f"'core.excludesFile'='{other}'"
+            ignored, left_out = self.compare_with_git({})
+            self.assertIn("B.py", ignored)
+            self.assertNotIn("a.py", ignored)
+            self.assertIn("B.py", left_out)
+            os.environ.pop("GIT_CONFIG_COUNT")
+            os.environ.pop("GIT_CONFIG_KEY_0")
+            os.environ.pop("GIT_CONFIG_VALUE_0")
+            os.environ.pop("GIT_CONFIG_PARAMETERS")
+            shutil.rmtree(self.root)
+            self.root.mkdir()
+            subprocess.run(["git", "init", "-q", self.root], check=True)
+            for name in self.TREE:
+                self.write(name, "x = 1\n")
+            os.environ["GIT_CONFIG_PARAMETERS"] = "core.excludesFile=" + str(named)
+            git = subprocess.run(["git", "-C", self.root, "check-ignore", "-z", "--stdin"],
+                                 input="\0".join(self.TREE).encode(), capture_output=True)
+            self.assertEqual(git.returncode, 128)
+            out = {entry["path"] for entry in self.cli("status", "--excluded")["excluded_entries"]}
+            left_out = {name for name in self.TREE if any(name == path or name.startswith(path + "/") for path in out)}
+            self.assertEqual(left_out, set(self.TREE))
+            self.slice("--path", "a.py", error="blocked_path")
+
+    def test_repeated_globstar_rules_stay_fast(self):
+        deep = "/".join(f"d{i}" for i in range(80))
+        self.write(deep + "/a.py", "x = 1\n")
+        self.write("keep.py", "y = 2\n")
+        subprocess.run(["git", "init", "-q", self.root], check=True)
+        self.write(".gitignore", "**/" * 5 + "nomatch\n")
+        begin = time.monotonic()
+        self.assertEqual(self.slice("--path", "keep.py")["path"], "keep.py")
+        self.assertEqual(self.slice("--path", deep + "/a.py")["path"], deep + "/a.py")
+        self.assertLess(time.monotonic() - begin, 10)
+        self.write(".gitignore", "**/" * 5 + "a.py\n")
+        self.slice("--path", deep + "/a.py", error="blocked_path")
+        self.assertEqual(self.slice("--path", "keep.py")["path"], "keep.py")
 
     def test_a_rule_that_takes_too_long_is_refused(self):
         self.write("a/" * 30 + "a.py", "x = 1\n")
@@ -477,6 +602,27 @@ class SliceTest(ProjectTest):
                      for name in (".gitignore", "src/.gitignore", "src/deep/.gitignore", "Lib/.gitignore", ".git/info/exclude") if chance.random() < .6}
             found += len(self.compare_with_git(rules, chance.choice(("", "[core]\n\tignorecase = true\n", "[include]\n\tpath = case\n")))[0])
         self.assertGreater(found, 500)
+
+        home = self.base / "rand-home"
+        home.mkdir()
+        named = self.base / "rand-ignore"
+        env = dict(HOME=str(home), XDG_CONFIG_HOME="", GIT_CONFIG_NOSYSTEM="1")
+        with unittest.mock.patch.dict(os.environ, env, clear=False):
+            os.environ.pop("GIT_CONFIG_COUNT", None)
+            os.environ.pop("GIT_CONFIG_GLOBAL", None)
+            os.environ.pop("GIT_CONFIG_PARAMETERS", None)
+            extra = 0
+            for number in range(1000):
+                named.write_text("".join(rule() for _ in range(chance.randint(1, 4))))
+                (home / ".gitconfig").write_text(chance.choice((
+                    "",
+                    "[core]\n\tignorecase = true\n",
+                    f"[core]\n\texcludesFile = {named}\n",
+                    f"[core]\n\tignorecase = true\n\texcludesFile = {named}\n")))
+                rules = {name: "".join(rule() for _ in range(chance.randint(1, 4)))
+                         for name in (".gitignore", "src/.gitignore", ".git/info/exclude") if chance.random() < .6}
+                extra += len(self.compare_with_git(rules, chance.choice(("", "[core]\n\tignorecase = false\n")))[0])
+            self.assertGreater(extra, 500)
 
     def test_other_spellings_of_a_path_are_refused(self):
         """Some file systems open a file by names that it does not have."""
