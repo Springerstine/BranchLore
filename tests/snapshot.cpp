@@ -55,7 +55,10 @@ int main() {
 
     const auto rules = base / "config/git/ignore";
     fs::create_directories(rules.parent_path());
+    setenv("HOME", base.c_str(), 1);
     setenv("XDG_CONFIG_HOME", (base / "config").c_str(), 1);
+    setenv("GIT_CONFIG_NOSYSTEM", "1", 1);
+    setenv("GIT_CONFIG_GLOBAL", "/dev/null", 1);
     auto write = [&](const char* text) { std::ofstream(rules, std::ios::trunc) << text; };
     auto changed_after = [&](const char* before, const char* after) {
         write(before);
@@ -71,6 +74,33 @@ int main() {
     expect(changed_after("", "plain.txt\n"), "an ignore file that was empty for a moment is noticed");
     expect(changed_after("a\n", "a\nplain.txt\n"), "and one of which a part was missing");
     expect(!changed_after("a\n", "a\n"), "the same rules are no change");
+
+    const auto global = base / "global";
+    setenv("GIT_CONFIG_GLOBAL", global.c_str(), 1);
+    std::ofstream(global) << "[user]\n\tname = a\n";
+    if (std::system(("git init -q '" + mine.string() + "'").c_str())) {
+        std::cerr << "git init failed\n";
+        return 1;
+    }
+    {
+        GitScope scope(mine);
+        std::ofstream(global, std::ios::trunc) << "[user]\n\tname = b\n";
+        try {
+            scope.check_unchanged();
+            expect(true, "an unrelated rewrite of Git configuration is no change");
+        } catch (const Error&) {
+            expect(false, "an unrelated rewrite of Git configuration is no change");
+        }
+        std::ofstream(global, std::ios::trunc) << "[core]\n\tignorecase = true\n";
+        bool seen_case = false;
+        try {
+            scope.check_unchanged();
+        } catch (const Error& error) {
+            seen_case = string_view(error.what()) == "snapshot_changed";
+        }
+        expect(seen_case, "a change of core.ignorecase is noticed");
+    }
+    setenv("GIT_CONFIG_GLOBAL", "/dev/null", 1);
 
     write("");
     std::atomic<bool> done = false;

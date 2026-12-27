@@ -599,30 +599,29 @@ the open descriptor: it must be a regular file with one link and at most
 64 MiB. A symlink, hardlink or oversized index is refused, and the verified
 bytes are parsed from a private copy so the original path is not reopened.
 libgit2
-evaluates ignore rules without opening project config. BranchLore reads one setting
-from `.git/config` itself: with `core.ignorecase`, a rule also covers names that
-differ from it only in letter case, as in Git. The same applies if that file cannot
-be read safely or includes another one, and on a macOS volume that is not
-case-sensitive. On macOS a
-rule also covers names that encode accents differently. The rules of `.gitignore`
-come before those of `.git/info/exclude`, as in Git. Linked worktrees are
-rejected, not followed.
+evaluates ignore rules without opening project config. BranchLore reads Git
+configuration as text: `core.ignorecase` and `core.excludesFile` from
+`.git/config`, `.git/config.worktree`, global files (`~/.gitconfig` and
+`$XDG_CONFIG_HOME/git/config` or `~/.config/git/config`), system
+configuration, and `GIT_CONFIG_*` variables, in Git's order. With
+`core.ignorecase`, a rule also covers names that differ from it only in
+letter case, as in Git. The same applies on a macOS volume that is not
+case-sensitive. On macOS a rule also covers names that encode accents
+differently. The rules of `.gitignore` come before those of
+`.git/info/exclude`, as in Git. Linked worktrees are rejected, not followed.
 
-Of the settings of a user, BranchLore honors only the default ignore file,
-`~/.config/git/ignore` or `$XDG_CONFIG_HOME/git/ignore`. It does **not** honor:
-
-- a file that `core.excludesFile` names, in `.git/config` or in global configuration.
-  Files that only this file ignores are indexed, and the default file still applies.
-- `core.ignorecase` in global configuration, such as `~/.gitconfig`, or in
-  `GIT_CONFIG_*` variables. Files that are ignored only because of it are indexed.
-
-Add such rules to `.gitignore` or `.git/info/exclude` instead. The default ignore
-file can be a link, for example into a dotfiles folder. As in Git, its rules come
-last, and it does not apply if it is missing or not permitted to be read. If it is
-over 1 MiB, contains a NUL byte or cannot be read for another reason, commands
-fail with `invalid_user_ignore`. A rule with more than five `**/` is refused in
-every ignore file, because the time that libgit2 takes to match it grows very fast
-with the depth of a path. With five in a row, folders 80 deep can take over a minute.
+If a configuration file cannot be read safely or includes another one,
+BranchLore does not open the included file. Letter case is then ignored, and
+every path is left out, because the unread file may name more ignore rules
+or turn a setting off. `core.excludesFile` replaces the default ignore file
+`~/.config/git/ignore` or `$XDG_CONFIG_HOME/git/ignore`. An empty value
+means no user ignore file. The chosen file can be a link, for example into a
+dotfiles folder. As in Git, its rules come last, and it does not apply if it
+is missing or not permitted to be read. If it is over 1 MiB, contains a NUL
+byte or cannot be read for another reason, commands fail with
+`invalid_user_ignore`. A rule with more than five `**/` is refused in every
+ignore file, because many of them can exhaust libgit2's stack. Consecutive
+`**/` are matched as one, so five in a row stay fast in a deep folder.
 
 Hidden, ignored, vendor, generated, binary, linked and common secret-bearing
 files are filtered conservatively. A UTF-8 BOM is stripped before the check.

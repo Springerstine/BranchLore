@@ -4,6 +4,7 @@
 #include <git2/index.h>
 #include <git2/sys/repository.h>
 #include <fcntl.h>
+#include <pwd.h>
 #include <sys/stat.h>
 #include <unistd.h>
 #ifdef __APPLE__
@@ -14,6 +15,7 @@
 #include <cstdlib>
 #include <map>
 #include <memory>
+#include <optional>
 #include <ranges>
 #include <set>
 #include <sstream>
@@ -24,7 +26,7 @@ namespace lore {
 namespace {
 struct Library {
     Library() {
-        // GitScope reads the default ignore file of the user itself.
+        // GitScope reads ignore files and the two ignore settings itself.
         if (git_libgit2_init() < 0 || git_libgit2_opts(GIT_OPT_SET_SEARCH_PATH, GIT_CONFIG_LEVEL_XDG, "") < 0) throw Error("git_unavailable");
     }
     ~Library() { git_libgit2_shutdown(); }
@@ -165,8 +167,8 @@ string git_identity(const fs::path& root, string& lineage, string& revision) {
     return digest(lineage + ":" + digest(staged));
 }
 
-// Reads a Git config file into {"section.key": last value}, in lower case. Git includes are not followed. False if the
-// text is not a config file.
+// Reads a Git config file into {"section.key": last value}. Keys are lower case. Git includes are not followed. False if
+// the text is not a config file.
 bool read_settings(string_view text, std::map<string, string>& out) {
     if (text.starts_with("\xef\xbb\xbf")) text.remove_prefix(3);
     string section;
@@ -216,30 +218,136 @@ bool read_settings(string_view text, std::map<string, string>& out) {
         }
         if (quoted) return false;
         const auto first = value.find_first_not_of(" \t\r");
-        out[key] = first == string::npos ? "" : lower(value.substr(first, value.find_last_not_of(" \t\r") - first + 1));
+        out[key] = first == string::npos ? "" : string(value.substr(first, value.find_last_not_of(" \t\r") - first + 1));
     }
     return true;
 }
 
-// Whether the repository's own config makes Git ignore case. If the config cannot be read, or includes a file that may
-// say so, assume that it does, because that only excludes more.
-bool config_ignores_case(const fs::path& root) try {
-    std::map<string, string> settings;
-    auto on = [&](const char* key) {
-        const auto found = settings.find(key);
-        if (found == settings.end()) return false;
-        const auto& value = found->second;
-        return !(value.empty() || value == "false" || value == "no" || value == "off" || value == "0");
-    };
-    auto add = [&](const char* path) {
-        const auto text = read_local(root, path, 1 << 20);
-        return !text || read_settings(*text, settings);
-    };
-    if (!add(".git/config") || (on("extensions.worktreeconfig") && !add(".git/config.worktree"))) return true;
+bool setting_on(const std::map<string, string>& settings, const char* key) {
+    const auto found = settings.find(key);
+    if (found == settings.end()) return false;
+    const auto value = lower(found->second);
+    return !(value.empty() || value == "false" || value == "no" || value == "off" || value == "0");
+}
+
+bool has_include(const std::map<string, string>& settings) {
     const auto include = settings.lower_bound("include");
-    return on("core.ignorecase") || (include != settings.end() && include->first.starts_with("include"));
-} catch (const Error&) {
-    return true;
+    return include != settings.end() && include->first.starts_with("include");
+}
+
+// A file outside the project. Missing is distinct from one that cannot be read safely.
+enum class Outside { missing, bad, ok };
+Outside read_outside(const string& path, string& out, size_t limit) {
+    Fd file(open(path.c_str(), O_RDONLY | O_NONBLOCK | O_CLOEXEC));
+    if (file.fd < 0 && (errno == ENOENT || errno == ENOTDIR)) return Outside::missing;
+    struct stat st{};
+    if (file.fd < 0 || fstat(file.fd, &st) != 0) return Outside::bad;
+    if (!S_ISREG(st.st_mode)) {
+        // Git reads an empty stand-in such as /dev/null as an empty file.
+        char extra;
+        return read(file.fd, &extra, 1) == 0 ? (out.clear(), Outside::ok) : Outside::bad;
+    }
+    if (st.st_size < 0 || static_cast<unsigned long long>(st.st_size) > limit) return Outside::bad;
+    try {
+        out = read_verified(file.fd, static_cast<size_t>(st.st_size), "snapshot_changed");
+    } catch (const Error&) {
+        return Outside::bad;
+    }
+    return out.find('\0') != string::npos ? Outside::bad : Outside::ok;
+}
+
+string xdg_folder() {
+    const char* folder = std::getenv("XDG_CONFIG_HOME");
+    const char* home = std::getenv("HOME");
+    if (folder && *folder) return folder;
+    return home ? string(home) + "/.config" : string();
+}
+
+string default_ignore_path() {
+    const auto folder = xdg_folder();
+    return folder.empty() ? string() : folder + "/git/ignore";
+}
+
+// Git's configuration cascade, as text. Includes and unreadable files leave `unknown` set, so the caller can fail closed.
+struct GitSettings {
+    std::map<string, string> values;
+    bool unknown = false;
+};
+
+void take_config(GitSettings& into, const string& path, bool local, const fs::path& root) {
+    string text;
+    if (local) {
+        try {
+            const auto got = read_local(root, path, 1 << 20);
+            if (!got) return;
+            text = *got;
+        } catch (const Error&) {
+            into.unknown = true;
+            return;
+        }
+    } else {
+        const auto got = read_outside(path, text, 1 << 20);
+        if (got == Outside::missing) return;
+        if (got == Outside::bad) {
+            into.unknown = true;
+            return;
+        }
+    }
+    if (!read_settings(text, into.values) || has_include(into.values)) into.unknown = true;
+}
+
+void take_pair(GitSettings& into, const char* key, const char* value) {
+    if (!key || !value) {
+        into.unknown = true;
+        return;
+    }
+    into.values[lower(string(key))] = value;
+}
+
+GitSettings read_git_settings(const fs::path& root, bool have_git) {
+    GitSettings settings;
+    const char* nosystem = std::getenv("GIT_CONFIG_NOSYSTEM");
+    const bool skip_system = nosystem && *nosystem && string_view(nosystem) != "0" && lower(string(nosystem)) != "false";
+    if (const char* system = std::getenv("GIT_CONFIG_SYSTEM"); system && *system) take_config(settings, system, false, root);
+    else if (!skip_system) take_config(settings, "/etc/gitconfig", false, root);
+    if (const char* global = std::getenv("GIT_CONFIG_GLOBAL"); global && *global) take_config(settings, global, false, root);
+    else {
+        if (const auto folder = xdg_folder(); !folder.empty()) take_config(settings, folder + "/git/config", false, root);
+        if (const char* home = std::getenv("HOME"); home && *home) take_config(settings, string(home) + "/.gitconfig", false, root);
+    }
+    if (have_git) {
+        take_config(settings, ".git/config", true, root);
+        if (setting_on(settings.values, "extensions.worktreeconfig")) take_config(settings, ".git/config.worktree", true, root);
+    }
+    if (const char* count = std::getenv("GIT_CONFIG_COUNT"); count && *count) {
+        char* end = nullptr;
+        const auto n = std::strtol(count, &end, 10);
+        if (!end || *end || n < 0 || n > 1024) settings.unknown = true;
+        else {
+            for (long i = 0; i < n; ++i) {
+                const auto key = "GIT_CONFIG_KEY_" + std::to_string(i);
+                const auto value = "GIT_CONFIG_VALUE_" + std::to_string(i);
+                take_pair(settings, std::getenv(key.c_str()), std::getenv(value.c_str()));
+            }
+        }
+    }
+    return settings;
+}
+
+string expand_excludes(string path, const fs::path& root) {
+    if (path.empty()) return path;
+    if (path[0] == '~') {
+        string home;
+        size_t slash = path.find('/');
+        const string user = path.substr(1, slash == string::npos ? string::npos : slash - 1);
+        if (user.empty()) {
+            if (const char* found = std::getenv("HOME"); found && *found) home = found;
+        } else if (const passwd* entry = getpwnam(user.c_str()); entry && entry->pw_dir) home = entry->pw_dir;
+        if (home.empty()) return path;
+        path = home + (slash == string::npos ? "" : path.substr(slash));
+    }
+    if (!path.empty() && path[0] != '/') path = (root / path).string();
+    return path;
 }
 
 #ifdef __APPLE__
@@ -300,7 +408,65 @@ bool safe_rules(string_view rules) {
         if (!rules.substr(i + 1).starts_with('\n')) return false;
     for (size_t i = 0; i < rules.size(); i = std::min(rules.find('\n', i), rules.size()) + 1)
         if (rules[i] == '!' && rules.find_first_not_of("!/\\ \t\r", i) == rules.find('\n', i)) return false;
+    // Repeated **/ match the same paths as one, but libgit2 takes time that grows with the depth of the path.
+    bool escaped = false, slash = true, last_glob = false, start = true;
+    int stars = 0;
+    for (char c : rules) {
+        if (c == '\n') { escaped = false; slash = true; last_glob = false; start = true; stars = 0; continue; }
+        if (start && c == '!') { start = false; continue; }
+        start = false;
+        if (!escaped && c == '*') { ++stars; continue; }
+        if (!escaped && stars >= 2 && c == '/') {
+            if (slash && last_glob) return false;
+            last_glob = slash;
+            slash = true;
+        } else {
+            if (!escaped && c == '/') slash = true;
+            else if (c != '\r') slash = false;
+            last_glob = false;
+        }
+        stars = 0;
+        escaped = c == '\\' && !escaped;
+    }
     return true;
+}
+
+// Consecutive **/ match the same names as one of them. Written once, libgit2 stays fast in a deep folder.
+string collapse_stars(string_view line) {
+    string out;
+    if (line.starts_with('!')) {
+        out = '!';
+        line.remove_prefix(1);
+    }
+    bool escaped = false, slash = true, last_glob = false;
+    for (size_t i = 0; i < line.size();) {
+        if (!escaped && slash && line[i] == '*') {
+            size_t j = i;
+            while (j < line.size() && line[j] == '*') ++j;
+            if (j - i >= 2 && j < line.size() && line[j] == '/') {
+                if (!last_glob) out += "**/";
+                last_glob = true;
+                slash = true;
+                escaped = false;
+                i = j + 1;
+                continue;
+            }
+        }
+        if (!escaped && slash && line[i] == '*') {
+            size_t j = i;
+            while (j < line.size() && line[j] == '*') ++j;
+            if (j - i >= 2 && j == line.size() && last_glob) {
+                if (out.ends_with('/')) out.pop_back();
+                return out;
+            }
+        }
+        out += line[i];
+        slash = !escaped && line[i] == '/';
+        last_glob = false;
+        escaped = line[i] == '\\' && !escaped;
+        ++i;
+    }
+    return out;
 }
 
 // Every **/ in a rule multiplies the time that libgit2 takes to match a deep path, and many of them exhaust its stack. Git
@@ -382,7 +548,8 @@ string readable_rules(string_view text) {
         }
         line = line.substr(0, used);
         if (line.empty() || line[0] == '#' || escaped || slash || line.starts_with("//") || line.starts_with("!//")) continue;
-        for (const auto& rule : split_rule(line)) {
+        const string collapsed = collapse_stars(line);
+        for (const auto& rule : split_rule(collapsed)) {
             escaped = false;
             for (char c : rule) {
                 if ((c == '\t' || c == '\v' || c == '\f' || c == '\r') && !escaped) out += '\\';
@@ -396,13 +563,10 @@ string readable_rules(string_view text) {
     return out;
 }
 
-// The default ignore file of the user. It can be a link. Like Git, goes on without one that is missing or not permitted.
+// An ignore file of the user. It can be a link. Like Git, goes on without one that is missing or not permitted.
 // Any other failure can be temporary, and going on would then return what the file excludes.
-string user_rules() {
-    const char* folder = std::getenv("XDG_CONFIG_HOME");
-    const char* home = std::getenv("HOME");
-    if (!(folder && *folder) && !home) return "";
-    const string path = folder && *folder ? string(folder) + "/git/ignore" : string(home) + "/.config/git/ignore";
+string ignore_rules(const string& path) {
+    if (path.empty()) return "";
     Fd file(open(path.c_str(), O_RDONLY | O_NONBLOCK | O_CLOEXEC));
     if (file.fd < 0 && (errno == ENOENT || errno == ENOTDIR || errno == EACCES || errno == EPERM || errno == ELOOP)) return "";
     struct stat st{};
@@ -413,11 +577,34 @@ string user_rules() {
     if (problem_in(rules).what) throw Error("invalid_user_ignore");
     return rules;
 }
+
+struct UserIgnore {
+    string path, rules, stamp;
+    bool ignore_case = false, hide_all = false;
+};
+
+UserIgnore load_user_ignore(const fs::path& root, bool have_git) {
+    UserIgnore user;
+    const auto settings = read_git_settings(root, have_git);
+    user.ignore_case = have_git && (settings.unknown || setting_on(settings.values, "core.ignorecase"));
+    // An include or an unreadable file may name more ignore rules. Leaving every path out cannot index what Git ignores.
+    user.hide_all = settings.unknown;
+    if (settings.unknown) user.path = default_ignore_path();
+    else if (const auto found = settings.values.find("core.excludesfile"); found == settings.values.end())
+        user.path = default_ignore_path();
+    else user.path = expand_excludes(found->second, root);
+    user.rules = ignore_rules(user.path);
+    // Only the ignore settings, so that an unrelated rewrite of a config file is not a snapshot change.
+    user.stamp = string(user.hide_all ? "unknown;" : "known;") + (user.ignore_case ? "case;" : "exact;") + user.path + ":" +
+                 digest(user.rules) + ";";
+    return user;
+}
 }
 
-GitScope::GitScope(const fs::path& root) {
+GitScope::GitScope(const fs::path& root) : root(root) {
     start_library();
     identity = git_identity(root, lineage, head);
+    have_git = !identity.empty();
     // Borrow Git's ignore matcher, not its discovery, target config or worktree redirects.
     std::optional<string> excludes;
     if (!identity.empty()) excludes = read_local(root, ".git/info/exclude", 1 << 20);
@@ -431,13 +618,16 @@ GitScope::GitScope(const fs::path& root) {
     };
     // The exact comparison always stays, because a rule such as !Keep can also include more when case is ignored.
     add(false);
-    bool ignore_case = !identity.empty() && config_ignores_case(root);
+    const auto user = load_user_ignore(root, have_git);
+    hide_all = user.hide_all;
+    bool ignore_case = user.ignore_case;
 #ifdef __APPLE__
     // Here `git init` turns this on.
     ignore_case = ignore_case || pathconf(root.c_str(), _PC_CASE_SENSITIVE) != 1;
 #endif
     if (ignore_case) add(true);
-    own = user_rules();
+    own = user.rules;
+    stamp = user.stamp;
     enter("", own);
     for (auto& view : views)
         for (auto& file : view.files) file.safe = true;     // View::all does not read this one.
@@ -445,7 +635,7 @@ GitScope::GitScope(const fs::path& root) {
 }
 
 void GitScope::check_unchanged() const {
-    if (user_rules() != own) throw Error("snapshot_changed");
+    if (load_user_ignore(root, have_git).stamp != stamp) throw Error("snapshot_changed");
 }
 
 void GitScope::enter(const string& folder, const string& rules) {
@@ -464,6 +654,7 @@ void GitScope::enter(const string& folder, const string& rules) {
 }
 
 bool GitScope::ignored(const string& path, bool directory) const {
+    if (hide_all) return true;
     auto by_name = [&](auto form) {
         return std::ranges::any_of(views, [&](const View& view) {
             auto above = view.files | std::views::filter([&](const File& file) { return path.starts_with(file.folder); });
