@@ -410,6 +410,9 @@ string camel(string_view name) {
 // What answers `invoke` in Electron does not hear `send`, and the other way around.
 constexpr std::array<string_view, 4> renderer_calls{"invoke", "send", "sendSync", "postMessage"};
 constexpr std::array<string_view, 5> main_handlers{"handle", "handleOnce", "on", "once", "addListener"};
+// They return the object again, as in ipcMain.on("a", f).on("b", g).
+constexpr std::array<string_view, 9> chained{"on", "once", "addListener", "off", "removeListener", "removeAllListeners", "prependListener", "prependOnceListener",
+                                             "setMaxListeners"};
 constexpr std::array<string_view, 7> emitters{"emit", "emit_to", "emit_all", "emit_filter", "emit_str", "emitTo", "emit_and_trigger"};
 constexpr std::array<string_view, 5> listeners{"listen", "listen_any", "listen_global", "once", "once_any"};
 constexpr std::array<string_view, 14> servers{"app", "router", "server", "blueprint", "bp", "routes", "mux", "fastify", "r", "e",
@@ -541,6 +544,7 @@ void Boundaries::read(int id) {
         const auto first = std::ranges::lower_bound(*known, from, {}, &Known::at);
         return std::ranges::subrange(first, std::ranges::lower_bound(first, known->end(), to, {}, &Known::at));
     };
+    std::unordered_map<size_t, string_view> returned;       // The object that a call returns again, by where its bracket closes.
     size_t next = 0;    // The first definition that starts after the call.
     for (const auto& call : file.with_arguments()) {
         if (!call.open) continue;       // A key read from another place would be one of something else.
@@ -552,6 +556,11 @@ void Boundaries::read(int id) {
         const Place around{id, call.owner};
         auto on = receiver(code, call.at);
         if (const auto other = names.find(on); other != names.end()) on = other->second;
+        if (on.empty() && !returned.empty())
+            if (const auto end = before_dot(code, call.at); end != none && end)
+                if (const auto object = returned.find(end - 1); object != returned.end()) on = object->second;
+        if (js && (on == "ipcMain" || on == "ipcRenderer" || on == "ipc") && one_of(call.name, chained))
+            if (const auto close = shape().end(call.open); close != none) returned.emplace(close, on);
         // The function that is given at this place to answer.
         auto answered = [&](Site& found, size_t at) {
             if (at == none) return;

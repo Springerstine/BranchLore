@@ -273,6 +273,8 @@ class Impact(ProjectTest):
             "comments before a bracket": ("js", electron + f"ipcMain /* {'x' * 300} */ . handle // y\n ('save', f);\n" * 3000),
             "many other names": ("js", electron + "".join(f"const b{i} = win.webContents.ipc;\nb{i}.handle('k{i}', f);\n" for i in range(15_000))),
             "a long way to a name": ("js", electron + "x = " + "a.ipc?" * 160_000 + ".b;\n"),
+            "a long chain": ("js", electron + "ipcMain" + "\n  .on('a', f)" * 70_000 + ".handle('save', f);\n"),
+            "chains in chains": ("js", electron + "ipcMain.on('a', " * 50_000 + ").on('b')" * 50_000 + ";\n"),
             "many arguments": ("js", electron + "ipcMain.handle('save', " + "a, " * 300_000 + "f);\n"),
         }
         for name, (kind, text) in shapes.items():
@@ -447,11 +449,20 @@ class Impact(ProjectTest):
             ("one name", electron, {"main.js": main.replace("async (event) => 1", "event => 1")}, "exact_key"),
             ("a send", electron, {"main.js": main.replace("handle", "on"), "page.js": page.replace("invoke", "send")}, "exact_key"),
             ("optional calls", electron, {"page.js": page.replace(".invoke(", "?.invoke?.(")}, "exact_key"),
+            ("a call on two lines", electron, {"page.js": page.replace(".invoke(", "\n    .invoke("), "main.js": main.replace(".handle(", ".\n    handle(")}, "exact_key"),
+            ("an answer that is used", electron, {"page.js": page.replace("'save')", "'save').then(show)")}, "exact_key"),
+            ("a chain", electron, {"main.js": bus + "ipcMain.on('a', f).on('save', () => 1);\n", "page.js": page.replace("invoke", "send")}, "exact_key"),
+            ("a chain of the client", electron, {"main.js": bus + "ipcMain.on('save', () => 1);\n", "page.js": page.replace("ipcRenderer.invoke", "ipcRenderer.once('a', f).send")}, "exact_key"),
             ("other files", electron, {"notes.md": "ipcMain\n", "big.txt": long, ".gitignore": "old.js\n", "old.js": main, "a.env": secret, "key.py": "x = 1\n"}, "exact_key"),
             # Another handler, in each of the common ways to write one.
             ("two handlers", electron, {"two.js": main}, "ambiguous"),
             ("two commands", tauri, {"two.rs": "#[tauri::command]\nfn save() {}\n"}, "ambiguous"),
             ("a line break before the dot", electron, {"two.js": bus + "ipcMain\n  .handle('save', () => 2);\n"}, "ambiguous"),
+            ("the second one on two lines", electron, {"two.js": main.replace(".handle(", "\n    .handle(")}, "ambiguous"),
+            ("after a comment", electron, {"two.js": main.replace(".handle(", " /* save */ .handle(")}, "ambiguous"),
+            ("added to what another call returns", electron, {"two.js": bus + "ipcMain.removeAllListeners('other')\n    .handle('save', f);\n"}, "ambiguous"),
+            ("in a longer chain", electron, {"two.js": bus + "ipcMain\n  .on('a', (e) => { e.reply(g(1)); }) // first\n  .once('b', g)\n  ?.handle('save', () => 2);\n"}, "ambiguous"),
+            ("in a chain of a window", electron, {"two.js": "const bus = win.webContents.ipc;\nbus.on('a', f).handle('save', () => 2);\n"}, "ambiguous"),
             ("a line break after the dot", electron, {"two.js": bus + "ipcMain.\n  handle('save', () => 2);\n"}, "ambiguous"),
             ("a line break before the bracket", electron, {"two.js": bus + "ipcMain.handle\n  ('save', () => 2);\n"}, "ambiguous"),
             ("comments", electron, {"two.js": bus + "ipcMain /* the bus */ . /* " + "x" * 300 + " */ handle // here\n  ('save', () => 2);\n"}, "ambiguous"),
@@ -473,6 +484,8 @@ class Impact(ProjectTest):
             ("in a comment", electron, {"two.js": "// ipcMain.handle('save', () => 2);\n"}, "exact_key"),
             ("an object with the name ipc", electron, {"two.js": "import { ipc } from './mine';\nipc.handle('save', () => 2);\n"}, "exact_key"),
             ("a result of the bus", electron, {"two.js": bus + "const bus = ipcMain.eventNames();\nbus.handle('save', () => 2);\n"}, "exact_key"),
+            ("in the chain of an argument", electron, {"two.js": bus + "ipcMain.on('a', make(1)).once('b', other(2).handle('save', () => 2));\n"}, "exact_key"),
+            ("on what a call returns that is not the bus", electron, {"two.js": bus + "ipcMain.eventNames().handle('save', () => 2);\n"}, "exact_key"),
             ("compared with the bus", electron, {"two.js": bus + "if (bus == ipcMain) bus.handle('save', () => 2);\n"}, "exact_key"),
             # The client has another name for it.
             ("a client with another name", electron, {"page.js": page.replace("{ ipcRenderer }", "{ ipcRenderer: ask }").replace("return ipcRenderer", "return ask")}, "exact_key"),
@@ -629,6 +642,14 @@ class Impact(ProjectTest):
                 rows = self.impact("page")["bindings"]
                 self.assertEqual({b["symbol"] for b in rows}, reached)
                 self.assertEqual({b["reason"] for b in rows}, {"same_route"} if len(reached) == 1 else {"ambiguous"})
+
+    def test_the_object_of_a_call_is_what_the_dot_belongs_to(self):
+        self.write("server.js", "function list() {}\nfunction setup() {\n  app\n    .get('/users', list);\n}\n")
+        for call, linked in (("axios.get('/users')", True), ("axios\n    .get('/users')", True), ("axios.\n    get('/users')", True), ("axios\n    ?.get('/users')", True),
+                             ("x ? axios : get('/users')", False), ("({ axios: get('/users') })", False), ("[axios, ...get('/users')]", False)):
+            with self.subTest(call):
+                self.write("page.js", f"function page() {{\n  return {call};\n}}\n")
+                self.assertEqual([b["key"] for b in self.impact("page")["bindings"]], ["/users"] if linked else [])
 
     def test_the_root_route_is_one_like_the_others(self):
         self.write("server.py", "@app.get('/')\ndef read_root():\n    return 1\n\n@app.post('/')\ndef write_root():\n    return 1\n")
