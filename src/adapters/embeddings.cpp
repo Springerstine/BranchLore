@@ -3,7 +3,7 @@
 #include <cmath>
 #include <fstream>
 #include <mutex>
-#include <sys/stat.h>
+#include "adapters/posix.hpp"
 #ifdef BRANCHLORE_LLAMA
 #include <gguf.h>
 #include <llama.h>
@@ -70,13 +70,16 @@ ModelIdentity identity_of(const fs::path& path) {
     auto resolved = fs::canonical(path, ec);
     if (ec) return id;
     struct stat st{};
-    if (stat(resolved.c_str(), &st) || !S_ISREG(st.st_mode)) return id;
+    if (lore_stat(utf8_path(resolved).c_str(), &st) || !S_ISREG(st.st_mode)) return id;
     id.device = st.st_dev;
     id.inode = st.st_ino;
     id.size = st.st_size;
 #ifdef __APPLE__
     id.mtime = st.st_mtimespec;
     id.ctime = st.st_ctimespec;
+#elif defined(_WIN32)
+    id.mtime.tv_sec = st.st_mtime;
+    id.ctime.tv_sec = st.st_ctime;
 #else
     id.mtime = st.st_mtim;
     id.ctime = st.st_ctim;
@@ -145,7 +148,7 @@ Embeddings::Embeddings(const fs::path& path) {
 #else
     ggml_log_set([](ggml_log_level, const char*, void*) {}, nullptr);
     std::unique_ptr<gguf_context, decltype(&gguf_free)> info(
-        gguf_init_from_file(path.c_str(), {true, nullptr}), gguf_free);
+        gguf_init_from_file(utf8_path(path).c_str(), {true, nullptr}), gguf_free);
     if (!info) {
         reason = "invalid_gguf";
         return;
@@ -167,7 +170,7 @@ Embeddings::Embeddings(const fs::path& path) {
     auto params = llama_model_default_params();
     params.n_gpu_layers = BRANCHLORE_GPU_LAYERS;
     params.check_tensors = true;
-    candidate->weights.reset(llama_model_load_from_file(path.c_str(), params));
+    candidate->weights.reset(llama_model_load_from_file(utf8_path(path).c_str(), params));
     auto* weights = candidate->weights.get();
     if (!weights) {
         reason = "model_load_failed";

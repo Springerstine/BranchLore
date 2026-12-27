@@ -23,9 +23,15 @@ class GitScope {
     // A path is ignored if one of them says so.
     std::vector<View> views;
     string own;             // The rules of the user's own file.
+#ifdef _WIN32
+    // Empty directory used as the work tree of per-file matchers. libgit2 otherwise
+    // rejects a relative path longer than MAX_PATH when the matcher has no work tree.
+    string rule_workdir;
+#endif
 public:
     string identity, lineage, head;
     explicit GitScope(const fs::path& root);
+    ~GitScope();
     // Adds the .gitignore of a folder, written as "a/b/". The folders above it come first.
     void enter(const string& folder, const string& rules);
     // Whether Git ignores a path in the last folder that was entered, or below it.

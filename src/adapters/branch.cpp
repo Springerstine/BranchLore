@@ -118,7 +118,7 @@ class History {
                 auto entry = packed->find(ref);
                 return entry == packed->end() ? std::nullopt : std::optional(entry->second);
             }
-            while (text->ends_with('\n')) text->pop_back();
+            while (text->ends_with('\n') || text->ends_with('\r')) text->pop_back();
             if (!text->starts_with("ref: ")) return text;
             ref = text->substr(5);
             auto checked = ref;

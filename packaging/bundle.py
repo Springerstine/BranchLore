@@ -33,13 +33,14 @@ ALGORITHMS = {"ed25519": "ED25519", "mldsa65": "ML-DSA-65"}
 BLOCK, MOST_BYTES, MOST_FILES = 512, 512 << 20, 1000
 
 # Reasons are checked facts about the source. Remove one only together with a tested build for that system.
-UNSUPPORTED = {
-    "windows": "repomem reads files through POSIX calls that Windows does not have (openat, O_NOFOLLOW, fdopendir, "
-               "fstatat, geteuid), and its protection against symlinks and shared state directories depends on them",
-}
+UNSUPPORTED = {}
 # Taken from the system that runs the bundle. Any other library must be in it, with its license.
 SYSTEM_LIBRARIES = {"libsqlite3.so.0", "libcrypto.so.3", "libz.so.1", "libgomp.so.1", "libstdc++.so.6",
-                    "libgcc_s.so.1", "libm.so.6", "libc.so.6"}
+                    "libgcc_s.so.1", "libm.so.6", "libc.so.6",
+                    "KERNEL32.dll", "USER32.dll", "ADVAPI32.dll", "WS2_32.dll", "CRYPT32.dll", "bcrypt.dll",
+                    "SHELL32.dll", "ole32.dll", "OLEAUT32.dll", "COMDLG32.dll", "WINMM.dll", "IMM32.dll",
+                    "SETUPAPI.dll", "VERSION.dll", "dbghelp.dll", "ntdll.dll", "RPCRT4.dll", "SHLWAPI.dll",
+                    "Secur32.dll", "IPHLPAPI.DLL", "Normaliz.dll", "bcryptprimitives.dll"}
 # Library name before ".so" -> the license files that must come with it.
 BUNDLED = {
     "libgit2": ["libgit2.COPYING"],
@@ -111,7 +112,10 @@ def pack(directory, out, timestamp):
             data = path.read_bytes()
             entry = tarfile.TarInfo(f"{directory.name}/{name}")
             entry.size, entry.mtime = len(data), timestamp
-            entry.mode = 0o755 if path.stat().st_mode & stat.S_IXUSR else 0o644
+            executable = path.stat().st_mode & stat.S_IXUSR
+            if os.name == "nt":
+                executable = name.split("/", 1)[0] == "bin"
+            entry.mode = 0o755 if executable else 0o644
             tar.addfile(entry, io.BytesIO(data))
             lines.append(f"{hashlib.sha256(data).hexdigest()}  {entry.name}\n")
     packed = io.BytesIO()
@@ -235,7 +239,8 @@ def require_algorithms(program):
 
 def require_type(program, public, name):
     shown = openssl(program, "pkey", "-pubin", "-in", public, "-text_pub", "-noout")
-    if shown.returncode or shown.stdout.split(b"\n", 1)[0] != f"{ALGORITHMS[name]} Public-Key:".encode():
+    first = shown.stdout.splitlines()[0] if shown.stdout else b""
+    if shown.returncode or first != f"{ALGORITHMS[name]} Public-Key:".encode():
         raise Failure(f"the {name} key is not an {ALGORITHMS[name]} key, or cannot be read")
 
 
@@ -266,6 +271,26 @@ def check_signatures(program, manifest, signatures, publics):
                 raise Failure(f"the {ALGORITHMS[name]} signature is not valid. Both signatures are required")
 
 
+def windows_private_file(path):
+    """True when icacls shows no access for anyone other than this user, SYSTEM and Administrators."""
+    listed = subprocess.run(["icacls", str(path)], capture_output=True, text=True)
+    if listed.returncode:
+        return False
+    allowed = ("nt authority\\system", "builtin\\administrators", os.environ.get("USERNAME", "").lower(),
+               os.environ.get("USERDOMAIN", "").lower() + "\\" + os.environ.get("USERNAME", "").lower())
+    prefix = str(path).lower()
+    for raw in listed.stdout.splitlines():
+        text = raw.strip().lower()
+        if not text or text.startswith("successfully"):
+            continue
+        if text.startswith(prefix):
+            text = text[len(prefix):].strip()
+        name = text.split(":", 1)[0].strip()
+        if name and not any(name == item or name.endswith("\\" + item) for item in allowed if item):
+            return False
+    return True
+
+
 def private_key(path):
     """The key's path, or a refusal. The contents are only ever read by OpenSSL."""
     given = Path(os.path.abspath(path))
@@ -277,7 +302,12 @@ def private_key(path):
     # Not by name: /var is a link on macOS, and its file names ignore case.
     if any(os.path.samefile(folder, ROOT) for folder in [*given.parents, *resolved.parents]):
         raise Failure(f"the key {path} is inside the repository. Keep private keys outside it")
-    if not stat.S_ISREG(mode) or mode & 0o077:
+    if not stat.S_ISREG(mode):
+        raise Failure(f"the key {path} must be a file that only its owner can access (chmod 600)")
+    if os.name == "nt":
+        if not windows_private_file(resolved):
+            raise Failure(f"the key {path} must be a file that only its owner can access (chmod 600)")
+    elif mode & 0o077:
         raise Failure(f"the key {path} must be a file that only its owner can access (chmod 600)")
     return resolved
 
@@ -330,6 +360,12 @@ def require_target(target):
         raise Failure(f"no bundle for {target}: {UNSUPPORTED[target]}")
     if target != host():
         raise Failure(f"a {target} bundle can only be built on {target}, not on {host()}")
+    if target == "windows":
+        raise Failure(
+            "no Windows bundle yet: cmake/build-local-libs.sh and cmake/build-local-grammars.sh "
+            "need a POSIX shell with make, uname, cut and Unix library layouts; tree-sitter is "
+            "built with make; llama.cpp is installed with a Unix RPATH. dumpbin, Git bash and a "
+            "vcpkg prefix would also be required")
 
 
 def run(*command, cwd=None, env=None, quiet=True):
@@ -421,10 +457,27 @@ def macos_libraries(binary, env, folders):
     return found
 
 
+def windows_libraries(binary, env, folders):
+    """{name: path} of DLLs named by a PE file, searched next to it and in `folders`."""
+    dumpbin = shutil.which("dumpbin") or shutil.which("llvm-objdump")
+    if not dumpbin:
+        raise Failure("dumpbin is needed to list the DLLs of a Windows bundle")
+    text = run(dumpbin, "/DEPENDENTS", binary, env=env)
+    names = re.findall(r"^\s+(\S+\.dll)\s*$", text, re.I | re.M)
+    search = [Path(binary).parent, *map(Path, folders), *[Path(part) for part in env.get("PATH", "").split(os.pathsep) if part]]
+    found = {}
+    for name in names:
+        path = next((folder / name for folder in search if (folder / name).is_file()), "missing")
+        found[name] = str(path)
+    return found
+
+
 def linked_libraries(binary, env, folders=()):
     """{name: path} for each library the loader finds, except the loader itself."""
     if host() == "macos":
         return macos_libraries(Path(binary).resolve(), env, folders)
+    if host() == "windows":
+        return windows_libraries(binary, env, folders)
     if folders:
         env = dict(env, LD_LIBRARY_PATH=":".join(map(str, folders)))
     found = {}
@@ -436,6 +489,8 @@ def linked_libraries(binary, env, folders=()):
 
 
 def is_system(name):
+    if host() == "windows":
+        return name.lower() in {item.lower() for item in SYSTEM_LIBRARIES} or name.lower().startswith("api-ms-")
     return name in SYSTEM_LIBRARIES or host() == "macos" and name.startswith(MACOS_SYSTEM)
 
 
@@ -455,18 +510,40 @@ def make_relative(bundle, env):
 def collect(source, build, bundle, env):
     """Installs the binary, its libraries and every license into the bundle."""
     deps = source / "build-deps"
-    run("cmake", "--install", build, "--prefix", bundle, env=env)
-    libraries = linked_libraries(bundle / "bin/repomem", env,
-                                 [deps / part / "lib" for part in ("git", "llama", "tree-sitter-prefix")])
+    install = ["cmake", "--install", build, "--prefix", bundle]
+    if host() == "windows":
+        install += ["--config", "Release"]
+    run(*install, env=env)
+    binary = bundle / ("bin/repomem.exe" if host() == "windows" else "bin/repomem")
+    search = [deps / part / folder for part in ("git", "llama", "tree-sitter-prefix") for folder in ("lib", "bin")]
+    libraries = linked_libraries(binary, env, search)
     bundled = BUNDLED | MACOS_BUNDLED if host() == "macos" else BUNDLED
-    (bundle / "lib").mkdir()
+    if host() == "windows":
+        bundled = {
+            "sqlite3": ["boost.LICENSE"],
+            "git2": ["libgit2.COPYING"],
+            "libgit2": ["libgit2.COPYING"],
+            "llama": ["llama.cpp.LICENSE"],
+            "ggml": ["llama.cpp.LICENSE", "ggml-notices.txt"],
+            "ggml-base": ["llama.cpp.LICENSE", "ggml-notices.txt"],
+            "ggml-cpu": ["llama.cpp.LICENSE", "ggml-notices.txt"],
+            "tree-sitter": ["tree-sitter.LICENSE", "tree-sitter-unicode.LICENSE"],
+            "libcrypto-3-x64": ["boost.LICENSE"],
+            "libssl-3-x64": ["boost.LICENSE"],
+        }
+    destination = bundle / ("bin" if host() == "windows" else "lib")
+    destination.mkdir(exist_ok=True)
     needed = set()
-    kinds = {name: name.split("." if host() == "macos" else ".so")[0] for name in libraries if not is_system(name)}
+    def kind_of(name):
+        if host() == "windows":
+            return Path(name).stem.lower()
+        return name.split("." if host() == "macos" else ".so")[0]
+    kinds = {name: kind_of(name) for name in libraries if not is_system(name)}
     for name, kind in kinds.items():
         path = libraries[name]
         if kind not in bundled or path == "missing":
             raise Failure(f"the binary needs {name}, which is neither a known system library nor one with a license here")
-        shutil.copyfile(path, bundle / "lib" / name)
+        shutil.copyfile(path, destination / name)
         needed |= set(bundled[kind])
     absent = bundled.keys() - kinds.values()
     if absent:
@@ -520,6 +597,9 @@ def describe(bundle, source, build, env, system, grammars):
         linker = f"{first('ld', '-v')}\n  macOS SDK {first('xcrun', '--show-sdk-version')}"
         system = [f"macOS {oldest} or later on {platform.machine()}, with {system[0]}", *system[1:]]
         variable, checker = "DYLD_LIBRARY_PATH", "shasum -a 256"
+    elif host() == "windows":
+        boost = "from the build system"
+        linker, variable, checker = first("link"), "PATH", "certutil -hashfile"
     else:
         boost = next((bundle / "lib").glob("libboost_json.so.*")).name.split(".so.")[1]
         linker, variable, checker = first("ld", "--version"), "LD_LIBRARY_PATH", "sha256sum"
@@ -531,8 +611,8 @@ Build       : Release, llama.cpp on, Tree-sitter on, GPU layers 0, {host()} {pla
 Rebuild     : python3 packaging/bundle.py build, at that commit
 
 TOOLCHAIN
-  {first(env.get("CC", "cc"), "--version")}
-  {first(env.get("CXX", "c++"), "--version")}
+  {first(env.get("CC", "cl" if host() == "windows" else "cc"), "--version") if host() != "windows" else first("cl")}
+  {first(env.get("CXX", "cl" if host() == "windows" else "c++"), "--version") if host() != "windows" else first("cl")}
   {linker}
   {first("cmake", "--version")}
   Python {platform.python_version()}, zlib {zlib.ZLIB_RUNTIME_VERSION} (packing)
@@ -569,10 +649,11 @@ def unpack(archive, folder):
 def try_out(archive, folder):
     """Runs the packed binary, with the build's own libraries out of reach."""
     unpack(archive, folder)
-    binary = folder / archive.name[:-len(SUFFIX)] / "bin/repomem"
+    binary = folder / archive.name[:-len(SUFFIX)] / ("bin/repomem.exe" if host() == "windows" else "bin/repomem")
     libraries = linked_libraries(binary, {"PATH": os.environ["PATH"]})
+    libdir = binary.parent if host() == "windows" else binary.parent.parent / "lib"
     stray = [name for name, path in libraries.items()
-             if not is_system(name) and Path(path).parent.resolve() != (binary.parent.parent / "lib").resolve()]
+             if not is_system(name) and Path(path).parent.resolve() != libdir.resolve()]
     if stray or "missing" in libraries.values():
         raise Failure(f"the unpacked binary does not find its own libraries: {', '.join(stray)}")
     code = folder / "code"
@@ -592,26 +673,34 @@ def build_bundle(target, out, jobs):
     name = f"repomem-{git('rev-parse', 'HEAD')[:12]}-{target}-{platform.machine()}"
     if (out / f"{name}{SUFFIX}").exists():
         raise Failure(f"{out / name}{SUFFIX} already exists")
-    os.umask(0o022)
+    if hasattr(os, "umask"):
+        os.umask(0o022)
     with tempfile.TemporaryDirectory(prefix="branchlore-bundle-") as folder:
         folder = Path(folder).resolve()
-        if not re.fullmatch(r"[\w/.+-]+", str(folder)):
+        allowed = r"[\w/.+-:\\]+" if host() == "windows" else r"[\w/.+-]+"
+        if not re.fullmatch(allowed, str(folder)):
             raise Failure(f"the temporary directory {folder} has a space or special character. Set TMPDIR to another")
         source, bundle, build = folder / "source", folder / name, folder / "source/build"
         env = build_environment(source)
         print("preparing sources", file=sys.stderr)
         prepare(source)
         print("building libraries", file=sys.stderr)
-        run("sh", "cmake/build-local-libs.sh", cwd=source, env=env)
+        run(shutil.which("sh") or r"C:\Program Files\Git\bin\bash.exe", "cmake/build-local-libs.sh", cwd=source, env=env)
         cache = (source / "build-deps/llama-build/CMakeCache.txt").read_text()
         if platform.machine() == "x86_64" and "GGML_AVX2:BOOL=ON" not in cache:
             raise Failure("llama.cpp was built without AVX2, which makes embeddings much slower")
         build_tree_sitter(source, env, jobs)
-        run("sh", "cmake/build-local-grammars.sh", cwd=source, env=env)
+        run(shutil.which("sh") or r"C:\Program Files\Git\bin\bash.exe", "cmake/build-local-grammars.sh", cwd=source, env=env)
         print("building repomem", file=sys.stderr)
-        run("cmake", "-S", source, "-B", build, "-DCMAKE_BUILD_TYPE=Release", "-DBUILD_TESTING=OFF",
-            "-DBRANCHLORE_LLAMA=ON", "-DBRANCHLORE_TREE_SITTER=ON", "-DBRANCHLORE_BUNDLE=ON", env=env)
-        run("cmake", "--build", build, "--parallel", str(jobs), env=env)
+        cmake = ["cmake", "-S", source, "-B", build, "-DCMAKE_BUILD_TYPE=Release", "-DBUILD_TESTING=OFF",
+                 "-DBRANCHLORE_LLAMA=ON", "-DBRANCHLORE_TREE_SITTER=ON", "-DBRANCHLORE_BUNDLE=ON"]
+        if host() == "windows" and os.environ.get("CMAKE_TOOLCHAIN_FILE"):
+            cmake += [f"-DCMAKE_TOOLCHAIN_FILE={os.environ['CMAKE_TOOLCHAIN_FILE']}"]
+        run(*cmake, env=env)
+        build_cmd = ["cmake", "--build", build, "--parallel", str(jobs)]
+        if host() == "windows":
+            build_cmd += ["--config", "Release"]
+        run(*build_cmd, env=env)
         system, grammars = collect(source, build, bundle, env)
         describe(bundle, source, build, env, system, grammars)
         if any(str(folder).encode() in path.read_bytes() for path in files_in(bundle).values()):

@@ -34,7 +34,10 @@ Embeddings::Embeddings(const fs::path& path) {
         reason = "model_unavailable";
         return;
     }
-    if (!std::getline(input, line) || line != "STUB EMBEDDER") {
+    // Keep the marker as one string. MSVC otherwise splits the comparison into immediates,
+    // and the hybrid test looks for these bytes in the stub binary.
+    static char const stub_marker[] = "STUB EMBEDDER";
+    if (!std::getline(input, line) || line != stub_marker) {
         reason = "invalid_gguf";
         return;
     }

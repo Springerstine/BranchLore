@@ -1,7 +1,10 @@
 import json
 import os
 from pathlib import Path
-import pty
+try:
+    import pty
+except ImportError:
+    pty = None
 import select
 import subprocess
 import sys
@@ -63,6 +66,8 @@ class Changes(unittest.TestCase):
         return self.call("context", "--task", task, "--budget-bytes", "16384", *args)
 
     def human(self, op, *args):
+        if pty is None:
+            self.skipTest("interactive confirmation needs a POSIX pseudo-terminal")
         master, slave = pty.openpty()
         try:
             with subprocess.Popen(self.cmd(op, *args), stdin=slave, stderr=slave,

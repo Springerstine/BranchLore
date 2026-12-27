@@ -6,6 +6,7 @@
 #include <ctime>
 #include <cstdlib>
 #include <set>
+#include "adapters/posix.hpp"
 
 namespace lore {
 using json::array;
@@ -35,7 +36,8 @@ public:
         const auto status = fs::symlink_status(path, ec);
         if (fs::exists(status) && !fs::is_regular_file(status)) throw Failed{};
         sqlite3* raw = nullptr;
-        const int rc = sqlite3_open_v2(path.c_str(), &raw, flags | SQLITE_OPEN_NOFOLLOW, nullptr);
+        const auto db_path = utf8_path(path);
+        const int rc = sqlite3_open_v2(db_path.c_str(), &raw, flags | SQLITE_OPEN_NOFOLLOW, nullptr);
         db.reset(raw);
         if (rc != SQLITE_OK || sqlite3_busy_timeout(raw, wait) != SQLITE_OK) throw Failed{};
         exec("PRAGMA trusted_schema=OFF");

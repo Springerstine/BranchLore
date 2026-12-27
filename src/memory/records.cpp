@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <cstring>
 #include <set>
+#include "adapters/posix.hpp"
 
 // Links the design documents of a repository to the code that a question found, so that an answer can say why the code
 // is as it is. A document is only ever quoted. It is not a decision that was approved here, and not an instruction.

@@ -11,7 +11,10 @@ import json
 import mmap
 import os
 from pathlib import Path
-import pty
+try:
+    import pty
+except ImportError:
+    pty = None
 import re
 import select
 import shutil
@@ -108,6 +111,8 @@ class ContentChecks(unittest.TestCase):
 
     def confirm(self, op, *args, before=lambda: None):
         """Answer an interactive prompt, optionally changing files while it waits."""
+        if pty is None:
+            self.skipTest("interactive confirmation needs a POSIX pseudo-terminal")
         master, slave = pty.openpty()
         try:
             with subprocess.Popen(self.command(op, *args), stdin=slave, stderr=slave,
@@ -143,7 +148,7 @@ class ContentChecks(unittest.TestCase):
         _, first = self.search()
         self.assertEqual(first["scan"], (self.count, 0, self.count))
         self.warm()
-        self.assertEqual(self.stored(), {str(p.relative_to(self.root)): sha(p.read_bytes())
+        self.assertEqual(self.stored(), {p.relative_to(self.root).as_posix(): sha(p.read_bytes())
                                          for p in self.root.rglob("*") if p.is_file()})
 
     def test_new_timestamps_and_inode_do_not_matter(self):
@@ -228,6 +233,8 @@ class ContentChecks(unittest.TestCase):
             self.assertNotIn("check.txt", self.stored())
 
     def test_mapped_write_on_ext4(self):
+        if os.name == "nt":
+            self.skipTest("memory-mapped timestamp checks need a POSIX filesystem type")
         self.mapped(tempfile.gettempdir(), ("ext2/ext3", "ext4"))
 
     def test_mapped_write_on_tmpfs(self):
@@ -408,10 +415,13 @@ class ContentChecks(unittest.TestCase):
                 self.assertEqual(self.warm(), plain)
 
     def test_unreadable_file_is_refused(self):
-        if os.geteuid() == 0:
+        if hasattr(os, "geteuid") and os.geteuid() == 0:
             self.skipTest("root ignores file modes")
         self.warm()
-        self.target.chmod(0)
+        if os.name == "nt":
+            subprocess.run(["icacls", str(self.target), "/deny", "Everyone:(R)"], check=True, capture_output=True)
+        else:
+            self.target.chmod(0)
         self.search(error="blocked_path")
 
     # Snapshot

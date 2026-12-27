@@ -130,6 +130,7 @@ void serve(const Project& project) {
     while (std::getline(std::cin, line)) {
         // Counts are stored without it, because another process can make that wait and the worker needs it to answer.
         std::unique_lock lock(mutex);
+        if (line.ends_with('\r')) line.pop_back();
         if (line.size() > 65536) {
             send(nullptr, failure(-32600, "request_too_large"));
             continue;

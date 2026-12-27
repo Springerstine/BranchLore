@@ -251,9 +251,9 @@ class SliceTest(ProjectTest):
                         self.assertEqual(self.slice("--symbol", "run")["path"], name)
 
     def macos_ignores_case(self):
-        """Whether repomem ignores case here whatever the config says: on macOS, unless the volume is case-sensitive."""
+        """Whether repomem ignores case here whatever the config says: on macOS or Windows, unless the volume is case-sensitive."""
         (self.base / "probe").touch()
-        return sys.platform == "darwin" and (self.base / "PROBE").exists()
+        return sys.platform in ("darwin", "win32") and (self.base / "PROBE").exists()
 
     def test_a_repository_that_ignores_case(self):
         """With core.ignorecase, Git ignores case in ignore rules on every system. Git itself is asked what it ignores."""
@@ -295,10 +295,14 @@ class SliceTest(ProjectTest):
         outside = self.base / "config"
         outside.write_text("[core]\n\tignorecase = false\n")
         config.unlink()
-        for make in (lambda: config.symlink_to(outside), lambda: os.mkfifo(config), lambda: config.write_text("[core\n"),
-                     lambda: config.write_text("[core]\n" + "\tx = y\n" * 200000),
-                     lambda: config.write_text("[include]\n\tpath = more\n"),
-                     lambda: config.write_text('[IncludeIf "gitdir:/"]\n\tpath = more\n')):
+        makers = [lambda: config.symlink_to(outside)]
+        if hasattr(os, "mkfifo"):
+            makers.append(lambda: os.mkfifo(config))
+        makers += [lambda: config.write_text("[core\n"),
+                   lambda: config.write_text("[core]\n" + "\tx = y\n" * 200000),
+                   lambda: config.write_text("[include]\n\tpath = more\n"),
+                   lambda: config.write_text('[IncludeIf "gitdir:/"]\n\tpath = more\n')]
+        for make in makers:
             make()
             self.slice("--path", "x.local.py", error="blocked_path")
             config.unlink()
@@ -359,7 +363,7 @@ class SliceTest(ProjectTest):
         for folder in (home / ".config/git", other / "git"):
             folder.mkdir(parents=True)
         file, exclude = home / ".config/git/ignore", ".git/info/exclude"
-        with unittest.mock.patch.dict(os.environ, HOME=str(home), XDG_CONFIG_HOME=""):
+        with unittest.mock.patch.dict(os.environ, HOME=str(home).replace("\\", "/"), XDG_CONFIG_HOME=""):
             # libgit2 never finishes with the first two, and reads the third in another way than Git.
             for text in ("\va\na.py\n", "\f\na.py\n", "bin\\\na.py\n", "!//\na.py\n", "a.py"):
                 with self.subTest(text):
@@ -370,20 +374,37 @@ class SliceTest(ProjectTest):
                         self.assertNotIn("a.py", self.compare_with_git(rules)[1])
             file.unlink()
             file.symlink_to(self.base / "rules")
-            self.assertEqual(self.compare_with_git({})[1], set())
+            # Git for Windows cannot use a symlink as core.excludesFile.
+            if os.name != "nt":
+                self.assertEqual(self.compare_with_git({})[1], set())
             (self.base / "rules").write_text("a.py\n")
-            self.assertIn("a.py", self.compare_with_git({})[0])
+            if os.name != "nt":
+                self.assertIn("a.py", self.compare_with_git({})[0])
+            else:
+                # Git for Windows cannot read a symlink exclude file, so rebuild a clean tree
+                # and ask repomem alone.
+                shutil.rmtree(self.root)
+                self.root.mkdir()
+                subprocess.run(["git", "init", "-q", self.root], check=True)
+                for name in self.TREE:
+                    self.write(name, "x = 1\n")
+                out = {entry["path"] for entry in self.cli("status", "--excluded")["excluded_entries"]}
+                self.assertIn("a.py", out)
             (other / "git/ignore").write_text("B.py\n")
-            os.environ["XDG_CONFIG_HOME"] = str(other)
+            os.environ["XDG_CONFIG_HOME"] = str(other).replace("\\", "/")
             ignored, left_out = self.compare_with_git({})
             self.assertIn("B.py", ignored)
             self.assertNotIn("a.py", left_out)
             (other / "git/ignore").unlink()
-            os.mkfifo(other / "git/ignore")     # Git waits for it, so it is not asked.
-            self.cli("status")
-            (other / "git/ignore").unlink()
+            if hasattr(os, "mkfifo"):
+                os.mkfifo(other / "git/ignore")     # Git waits for it, so it is not asked.
+                self.cli("status")
+                (other / "git/ignore").unlink()
             (other / "git/ignore").symlink_to(os.devnull)
-            self.assertEqual(self.compare_with_git({})[1], set())
+            if os.name != "nt":
+                self.assertEqual(self.compare_with_git({})[1], set())
+            else:
+                self.cli("status")
             # Files that this one excludes are not returned because it is too large or not text.
             os.environ["XDG_CONFIG_HOME"] = ""
             for text in ("a.py\n" + "#\n" * (1 << 19), "a.py\n\0", "**/" * 6 + "a.py"):
@@ -407,6 +428,8 @@ class SliceTest(ProjectTest):
 
     def test_an_ignore_file_is_named_without_raw_characters(self):
         folder = "right\u202eleft\x7f\x1b[31m \u00e9"
+        if os.name == "nt":
+            self.skipTest("Windows cannot create a directory whose name has control characters")
         self.write(folder + "/.gitignore", "**/" * 6 + "q\n")
         subprocess.run(["git", "init", "-q", self.root], check=True)
         out = self.run_cli("status").stderr

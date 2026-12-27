@@ -15,9 +15,10 @@ Protocol (MCP). Keyword search works without a model or API key.
 
 > [!NOTE]
 > **Development preview.** On macOS, tested only on 26.6.2 (arm64), not on older
-> versions or Intel. The filesystem and terminal adapters use POSIX APIs.
-> **Windows is not supported yet.** Real embedding quality and savings per
-> verified repair have not been demonstrated.
+> versions or Intel. On Windows the filesystem adapter uses HANDLE-backed
+> `openat`/`O_NOFOLLOW` equivalents and refuses junctions and shared state
+> directories. Windows cannot match every POSIX guarantee: see Troubleshooting.
+> Real embedding quality and savings per verified repair have not been demonstrated.
 
 ## What it does
 
@@ -158,9 +159,13 @@ missing. `verify` fails if a file is missing, extra or changed. It unpacks nothi
 if the archive is not the one in the manifest, and refuses one with anything but
 plain files, more than 1,000 files or more than 512 MiB.
 
-A bundle is made on the system it is for, **Linux or macOS**.
-BranchLore does not support Windows yet, and there the command stops and says
-what is missing.
+A bundle is made on the system it is for. Linux and macOS builds are supported.
+`bundle.py build --target windows` stops with a message that names what is
+missing: `cmake/build-local-libs.sh` and `cmake/build-local-grammars.sh` need a
+POSIX shell with `make`, `uname`, `cut` and Unix library layouts; tree-sitter is
+built with `make`; llama.cpp is installed with a Unix RPATH. A later Windows
+bundle would also need Visual Studio `dumpbin`, Git bash and a vcpkg prefix.
+`verify` and `sign` run on Windows.
 
 A macOS bundle also holds Boost and OpenSSL from the build machine, so updates
 to those need a new bundle. It runs on that machine's processor type, and on the
@@ -1005,7 +1010,8 @@ unpacked release bundle. The real-model test was skipped.
 The `stale` query returned [check.txt:2](tests/fixtures/registry/check.txt#L2)
 in a 605-byte packet on both transports (159 more bytes for the measured
 MCP envelope, excluding newline). No weights, actual GPU inference, PC build,
-or retrieval gains were verified. The current filesystem adapter uses POSIX APIs.
+or retrieval gains were verified. The filesystem adapter uses POSIX APIs on Linux
+and macOS, and HANDLE-backed equivalents on Windows.
 
 ## Troubleshooting
 
@@ -1014,7 +1020,8 @@ or retrieval gains were verified. The current filesystem adapter uses POSIX APIs
 | CMake cannot find `libgit2` or `llama` | Check the package prefix or use [native setup](#optional-native-dependencies). Only llama.cpp can be disabled for this pair. |
 | CMake reports missing FTS5 | Select a SQLite build compiled with FTS5, then configure in a fresh build directory. |
 | `lexical_only` | Inspect `reason` and `remediation`. Without weights this is expected. Keyword search still works. |
-| `state_inside_root` or `state_not_private` | Choose a separate directory owned by you with mode `0700`, or omit `--state-dir`. |
+| `state_inside_root` or `state_not_private` | Choose a separate directory owned by you with mode `0700`, or omit `--state-dir`. On Windows the directory must be owned by you and its ACL must not grant access to other users. |
+| Windows path safety | Junctions and reparse points are refused the same way as POSIX symlinks. Windows has no `geteuid` or Unix mode bits: ownership and privacy are read from the security descriptor. A hard link is still refused. Creating a symlink needs Developer Mode or an equivalent privilege. Git for Windows cannot use a symlink as `core.excludesFile`. Interactive confirmation needs a POSIX pseudo-terminal. MSVC `st_ino` is 16 bits, so file identity is coarser than on Linux. A deny-read ACL can hide a file from `CreateFile` while `GetFileAttributesEx` still sees it; the walk then refuses the file. |
 | `budget_too_small` | Increase the byte limit or narrow the request. The server will not return a clipped JSON document. |
 | `stale_handle` or `snapshot_changed` | Let edits settle, repeat `context`, then use the new handle. |
 | `invalid_ignore` or `invalid_user_ignore` | Correct the ignore file that the message names. |

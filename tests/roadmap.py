@@ -1,7 +1,10 @@
 import json
 import os
 from pathlib import Path
-import pty
+try:
+    import pty
+except ImportError:
+    pty = None
 import select
 import subprocess
 import sys
@@ -64,6 +67,8 @@ class Roadmap(unittest.TestCase):
         return self.call("context", "--task", task, "--budget-bytes", "16384", *args)
 
     def human(self, op, *args):
+        if pty is None:
+            self.skipTest("interactive confirmation needs a POSIX pseudo-terminal")
         master, slave = pty.openpty()
         try:
             with subprocess.Popen(self.cmd(op, *args), stdin=slave, stderr=slave,
@@ -229,7 +234,8 @@ class ExploreBudget(unittest.TestCase):
         for i in range(40):
             folder = cls.root / ("deep_folder_name_" * 8 + str(i % 7)) / ("nested_" * 12)
             folder.mkdir(parents=True, exist_ok=True)
-            (folder / f'caller "{i}" caf\u00e9.cpp').write_text(
+            label = f"caller '{i}' café.cpp" if os.name == "nt" else f'caller "{i}" café.cpp'
+            (folder / label).write_text(
                 f'void caller_{i}() {{\n  shared_hub(); // "quoted" \\ \t caf\u00e9 {i}\n}}\n', encoding="utf-8")
         for args in (["init", "-q"], ["add", "."], ["-c", "user.name=t", "-c", "user.email=t@example.invalid",
                                                     "commit", "-qm", "first"]):

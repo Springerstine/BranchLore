@@ -19,6 +19,7 @@ if len(sys.argv) > 2 and sys.argv[1] == "--model":
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent / "eval"))
 from exact_edit import replace_exact
+from support import state_is_private
 
 CASES = json.loads((HERE.parent / "eval/development.json").read_text())
 VERSION = "2025-06-18"
@@ -185,7 +186,7 @@ class Slice(unittest.TestCase):
         self.assertEqual(self.query("markerOne")["evidence"], [])
         self.assertEqual(self.query("markerTwo")["evidence"][0]["text"], "markerTwo")
         self.stale(packet["evidence"][0]["handle"], "missing")
-        self.assertFalse(self.state.stat().st_mode & 0o077)
+        self.assertTrue(state_is_private(self.state))
         self.state = other / "state"
         self.cli("index", error="state_inside_root")
         self.assertFalse(self.state.exists())
@@ -817,19 +818,31 @@ class Slice(unittest.TestCase):
 
     def test_anchor_integrity(self):
         handle = self.check_span(self.query("stale"), CASES["registry"]["exact"])
-        with sqlite3.connect(next(self.state.glob("*/index.sqlite"))) as db:
+        db = sqlite3.connect(next(self.state.glob("*/index.sqlite")))
+        try:
             db.execute("UPDATE spans SET body='wrong' WHERE handle=?", (handle,))
+            db.commit()
+        finally:
+            db.close()
         self.cli("expand", "--handle", handle, "--budget-bytes", "4096", error="storage_corrupt")
-        with sqlite3.connect(next(self.state.glob("*/index.sqlite"))) as db:
+        db = sqlite3.connect(next(self.state.glob("*/index.sqlite")))
+        try:
             db.execute("UPDATE spans SET body='stale fabricated text' WHERE handle=?", (handle,))
+            db.commit()
+        finally:
+            db.close()
         self.query("stale", "--compact", "--around", "2", error="storage_corrupt")
         for damage in ("UPDATE spans SET body='stale fabricated text' WHERE handle=?",
                        "UPDATE spans SET handle='short' WHERE handle=?", "DELETE FROM spans WHERE handle=?"):
             with self.subTest(damage=damage):
                 shutil.rmtree(self.state)
                 handle = self.check_span(self.query("stale"), CASES["registry"]["exact"])
-                with sqlite3.connect(next(self.state.glob("*/index.sqlite"))) as db:
+                db = sqlite3.connect(next(self.state.glob("*/index.sqlite")))
+                try:
                     db.execute(damage, (handle,))
+                    db.commit()
+                finally:
+                    db.close()
                 self.query("stale", error="storage_corrupt")
 
     def test_grouped_rows_name_the_right_file(self):
@@ -952,10 +965,14 @@ class Slice(unittest.TestCase):
 
     def test_newer_schema(self):
         self.cli("index")
-        with sqlite3.connect(next(self.state.glob("*/index.sqlite"))) as db:
+        db = sqlite3.connect(next(self.state.glob("*/index.sqlite")))
+        try:
             db.execute("pragma user_version=999")
+            db.commit()
             self.query("stale", error="unsupported_schema")
             self.assertEqual(db.execute("pragma user_version").fetchone()[0], 999)
+        finally:
+            db.close()
 
     def send(self, method, params, request=True):
         rpc = {"jsonrpc": "2.0", "method": method, "params": params}
@@ -966,7 +983,8 @@ class Slice(unittest.TestCase):
         self.server.stdin.flush()
         if not request:
             return
-        self.assertTrue(select.select([self.server.stdout], [], [], 5)[0], method)
+        if os.name != "nt":
+            self.assertTrue(select.select([self.server.stdout], [], [], 5)[0], method)
         reply = json.loads(self.server.stdout.readline())
         self.assertEqual(reply["jsonrpc"], "2.0")
         self.assertEqual(reply["id"], self.sequence)
@@ -1033,13 +1051,16 @@ class Slice(unittest.TestCase):
             self.assertEqual(pending["status"], "pending")
             self.assertEqual(self.cli("inspect", "--id", pending["id"])["status"], "pending")
             self.assertNotIn("pending-marker", str(self.tool("context", task="stale")))
-            with sqlite3.connect(next(self.state.glob("*/index.sqlite"))) as lock:
+            lock = sqlite3.connect(next(self.state.glob("*/index.sqlite")))
+            try:
                 lock.execute("BEGIN IMMEDIATE")
                 call = {"method": "tools/call", "jsonrpc": "2.0", "id": "cancel-me",
                         "params": {"name": "context", "arguments": {"task": "stale", "budget": CASES["budget"]}}}
                 self.server.stdin.write(json.dumps(call).encode() + b"\n")
                 self.send("notifications/cancelled", {"requestId": "cancel-me"}, False)
                 self.assertEqual(self.send("ping", {})["result"], {})
+            finally:
+                lock.close()
             for key in ("root", "state_dir", "model", "prior_receipt"):
                 args = {"task": "stale", "budget": CASES["budget"], key: "forbidden"}
                 self.assertEqual(self.send("tools/call", {"name": "context", "arguments": args})

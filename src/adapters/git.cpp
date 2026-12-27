@@ -3,9 +3,7 @@
 
 #include <git2/index.h>
 #include <git2/sys/repository.h>
-#include <fcntl.h>
-#include <sys/stat.h>
-#include <unistd.h>
+#include "adapters/posix.hpp"
 #ifdef __APPLE__
 #include <iconv.h>
 #endif
@@ -19,6 +17,7 @@
 #include <sstream>
 #include <string>
 #include <type_traits>
+#include <vector>
 
 namespace lore {
 namespace {
@@ -37,25 +36,35 @@ struct Fd {
     explicit Fd(int fd) : fd(fd) {}
     Fd(const Fd&) = delete;
     Fd& operator=(const Fd&) = delete;
-    ~Fd() { if (fd >= 0) close(fd); }
+    ~Fd() { if (fd >= 0) lore_close(fd); }
 };
 
 struct TempFile {
     string dir, path;
     TempFile() {
+#ifdef _WIN32
+        auto pattern = utf8_path(fs::temp_directory_path() / "branchlore-index-XXXXXX");
+        std::vector<char> templ(pattern.begin(), pattern.end());
+        templ.push_back('\0');
+        char* made = lore_mkdtemp(templ.data());
+        if (!made) throw Error("invalid_git_index");
+        dir = made;
+        path = dir + "\\index";
+#else
         char shm[] = "/dev/shm/branchlore-index-XXXXXX";
         char tmp[] = "/tmp/branchlore-index-XXXXXX";
-        char* made = mkdtemp(shm);
-        if (!made) made = mkdtemp(tmp);
+        char* made = lore_mkdtemp(shm);
+        if (!made) made = lore_mkdtemp(tmp);
         if (!made) throw Error("invalid_git_index");
         dir = made;
         path = dir + "/index";
+#endif
     }
     TempFile(const TempFile&) = delete;
     TempFile& operator=(const TempFile&) = delete;
     ~TempFile() {
-        if (!path.empty()) unlink(path.c_str());
-        if (!dir.empty()) rmdir(dir.c_str());
+        if (!path.empty()) lore_unlink(path.c_str());
+        if (!dir.empty()) lore_rmdir(dir.c_str());
     }
 };
 
@@ -64,7 +73,7 @@ string read_verified(int fd, size_t size, const char* error = "invalid_git_index
     size_t offset = 0;
     int retries = 0;
     while (offset < size) {
-        auto n = read(fd, data.data() + offset, size - offset);
+        auto n = lore_read(fd, data.data() + offset, size - offset);
         if (n < 0 && errno == EINTR) {
             if (++retries > 64) throw Error(error);
             continue;
@@ -77,12 +86,12 @@ string read_verified(int fd, size_t size, const char* error = "invalid_git_index
 }
 
 void write_private(const string& path, const string& data) {
-    Fd out(open(path.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600));
+    Fd out(lore_open(path.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600));
     if (out.fd < 0) throw Error("invalid_git_index");
     size_t offset = 0;
     int retries = 0;
     while (offset < data.size()) {
-        auto n = write(out.fd, data.data() + offset, data.size() - offset);
+        auto n = lore_write(out.fd, data.data() + offset, data.size() - offset);
         if (n < 0 && errno == EINTR) {
             if (++retries > 64) throw Error("invalid_git_index");
             continue;
@@ -128,16 +137,16 @@ string git_identity(const fs::path& root, string& lineage, string& revision) {
     // Open .git/index with O_NOFOLLOW and validate the fd. Bytes are then
     // copied from that fd into a private file so libgit2 never reopens the
     // original path and a symlink swap cannot redirect the read.
-    Fd root_fd(open(root.c_str(), O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC | O_RDONLY));
+    Fd root_fd(lore_open(utf8_path(root).c_str(), O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC | O_RDONLY));
     if (root_fd.fd < 0) throw Error("invalid_git_index");
-    Fd git_fd(openat(root_fd.fd, ".git", O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC | O_RDONLY));
+    Fd git_fd(lore_openat(root_fd.fd, ".git", O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC | O_RDONLY));
     if (git_fd.fd < 0) throw Error("invalid_git_index");
-    Fd index_fd(openat(git_fd.fd, "index", O_RDONLY | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC));
+    Fd index_fd(lore_openat(git_fd.fd, "index", O_RDONLY | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC));
     if (index_fd.fd < 0) {
         if (errno != ENOENT) throw Error("invalid_git_index");
     } else {
         struct stat st{};
-        if (fstat(index_fd.fd, &st) || !S_ISREG(st.st_mode) || st.st_nlink != 1 || st.st_size < 0 ||
+        if (lore_fstat(index_fd.fd, &st) || !S_ISREG(st.st_mode) || st.st_nlink != 1 || st.st_size < 0 ||
             static_cast<unsigned long long>(st.st_size) > (64ull << 20))
             throw Error("invalid_git_index");
         auto bytes = read_verified(index_fd.fd, static_cast<size_t>(st.st_size));
@@ -264,10 +273,20 @@ Settings settings(bool ignore_case) {
     git_config* made = nullptr;
     if (git_config_new(&made) < 0) throw Error("git_unavailable");
     Settings config(made, git_config_free);
-    if (ignore_case) {
+#ifdef _WIN32
+    // libgit2 rejects paths longer than MAX_PATH unless core.longpaths is on.
+    // The snapshot walk itself already uses long-path APIs.
+    const bool long_paths = true;
+#else
+    const bool long_paths = false;
+#endif
+    if (ignore_case || long_paths) {
         // libgit2 takes settings only from a file. The snapshot stays when the file is gone.
         TempFile file;
-        write_private(file.path, "[core]\n\tignorecase = true\n");
+        string text = "[core]\n";
+        if (ignore_case) text += "\tignorecase = true\n";
+        if (long_paths) text += "\tlongpaths = true\n";
+        write_private(file.path, text);
         if (git_config_add_file_ondisk(config.get(), file.path.c_str(), GIT_CONFIG_LEVEL_APP, nullptr, 0) < 0 ||
             git_config_snapshot(&made, config.get()) < 0) throw Error("git_unavailable");
         config.reset(made);
@@ -400,13 +419,13 @@ string readable_rules(string_view text) {
 // Any other failure can be temporary, and going on would then return what the file excludes.
 string user_rules() {
     const char* folder = std::getenv("XDG_CONFIG_HOME");
-    const char* home = std::getenv("HOME");
+    const char* home = home_directory();
     if (!(folder && *folder) && !home) return "";
     const string path = folder && *folder ? string(folder) + "/git/ignore" : string(home) + "/.config/git/ignore";
-    Fd file(open(path.c_str(), O_RDONLY | O_NONBLOCK | O_CLOEXEC));
+    Fd file(lore_open(path.c_str(), O_RDONLY | O_NONBLOCK | O_CLOEXEC));
     if (file.fd < 0 && (errno == ENOENT || errno == ENOTDIR || errno == EACCES || errno == EPERM || errno == ELOOP)) return "";
     struct stat st{};
-    if (file.fd < 0 || fstat(file.fd, &st) != 0) throw Error("invalid_user_ignore");
+    if (file.fd < 0 || lore_fstat(file.fd, &st) != 0) throw Error("invalid_user_ignore");
     if (!S_ISREG(st.st_mode)) return "";    // Such as a link to /dev/null. Reading a pipe could wait forever.
     if (st.st_size > (1 << 20)) throw Error("invalid_user_ignore");
     auto rules = read_verified(file.fd, static_cast<size_t>(st.st_size), "snapshot_changed");
@@ -417,6 +436,14 @@ string user_rules() {
 
 GitScope::GitScope(const fs::path& root) {
     start_library();
+#ifdef _WIN32
+    auto pattern = utf8_path(fs::temp_directory_path() / "branchlore-ignore-XXXXXX");
+    std::vector<char> templ(pattern.begin(), pattern.end());
+    templ.push_back('\0');
+    char* made = lore_mkdtemp(templ.data());
+    if (!made) throw Error("git_unavailable");
+    rule_workdir = string(made) + "/";
+#endif
     identity = git_identity(root, lineage, head);
     // Borrow Git's ignore matcher, not its discovery, target config or worktree redirects.
     std::optional<string> excludes;
@@ -425,16 +452,16 @@ GitScope::GitScope(const fs::path& root) {
     auto add = [&](bool ignore_case) {
         auto config = settings(ignore_case);
         auto all = matcher(config);
-        if (git_repository_set_workdir(all.get(), root.c_str(), 0) < 0) throw Error("git_unavailable");
+        if (git_repository_set_workdir(all.get(), utf8_path(root).c_str(), 0) < 0) throw Error("git_unavailable");
         if (excludes && safe_rules(*excludes) && git_ignore_add_rule(all.get(), excludes->c_str()) < 0) throw Error("invalid_ignore");
         views.push_back({std::move(config), std::move(all), {}});
     };
     // The exact comparison always stays, because a rule such as !Keep can also include more when case is ignored.
     add(false);
     bool ignore_case = !identity.empty() && config_ignores_case(root);
-#ifdef __APPLE__
-    // Here `git init` turns this on.
-    ignore_case = ignore_case || pathconf(root.c_str(), _PC_CASE_SENSITIVE) != 1;
+#if defined(__APPLE__) || defined(_WIN32)
+    // Here `git init` turns this on. Windows volumes ignore case unless a directory is marked otherwise.
+    ignore_case = ignore_case || lore_pathconf(utf8_path(root).c_str(), _PC_CASE_SENSITIVE) != 1;
 #endif
     if (ignore_case) add(true);
     own = user_rules();
@@ -442,6 +469,16 @@ GitScope::GitScope(const fs::path& root) {
     for (auto& view : views)
         for (auto& file : view.files) file.safe = true;     // View::all does not read this one.
     if (excludes) enter("", *excludes);
+}
+
+GitScope::~GitScope() {
+#ifdef _WIN32
+    if (!rule_workdir.empty()) {
+        auto dir = rule_workdir;
+        if (dir.ends_with('/')) dir.pop_back();
+        lore_rmdir(dir.c_str());
+    }
+#endif
 }
 
 void GitScope::check_unchanged() const {
@@ -457,6 +494,12 @@ void GitScope::enter(const string& folder, const string& rules) {
         if (text.empty() && safe) continue;
         File file{folder, matcher(view.config), {nullptr, git_repository_free}, safe};
         if (text.find('!') != string::npos) file.includes = matcher(view.config);
+#ifdef _WIN32
+        // A matcher with no work tree validates the relative path with MAX_PATH.
+        if (git_repository_set_workdir(file.excludes.get(), rule_workdir.c_str(), 0) < 0 ||
+            (file.includes && git_repository_set_workdir(file.includes.get(), rule_workdir.c_str(), 0) < 0))
+            throw Error("git_unavailable");
+#endif
         if (git_ignore_add_rule(file.excludes.get(), ("!*\n" + text).c_str()) < 0 ||
             (file.includes && git_ignore_add_rule(file.includes.get(), ("*\n" + text).c_str()) < 0)) throw Error("invalid_ignore");
         view.files.push_back(std::move(file));
@@ -494,7 +537,7 @@ ObjectStore::ObjectStore(const fs::path& root) {
         if (++count > 100000 || entry.is_symlink() || entry.path().filename() == "alternates" ||
             (!entry.is_directory() && !entry.is_regular_file())) throw refused;
     git_odb* raw = nullptr;
-    if (git_odb_open(&raw,directory.c_str()) < 0) throw refused;
+    if (git_odb_open(&raw, utf8_path(directory).c_str()) < 0) throw refused;
     objects.reset(raw);
     git_repository* wrapped = nullptr;
     if (git_repository_wrap_odb(&wrapped,raw) < 0) throw refused;
