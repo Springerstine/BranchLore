@@ -437,7 +437,7 @@ class ContentChecks(unittest.TestCase):
             listed = json.loads(subprocess.check_output(
                 self.command("status", "--excluded"), text=True, timeout=30))
             self.assertIn({"path": "check.txt", "reason": "unreadable"}, listed["excluded_entries"])
-            if pty is not None:
+            if not (os.name == "nt" and pty is None):
                 self.assertEqual(self.confirm("purge")[0], 0)
         finally:
             if os.name == "nt":
