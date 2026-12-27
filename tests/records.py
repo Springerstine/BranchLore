@@ -108,17 +108,36 @@ class Records(ProjectTest):
                   "> ```\n> must append_entry\n> ```", "\\` <!-- must append_entry ` -->", "`` <!-- must append_entry ` -->",
                   "> ```\n> code\n\n<!-- must append_entry",
                   "```\n> ```\nmust append_entry\n```", "> ```\n> code\n> ```\n\n~~~\n> ~~~\nmust append_entry\n~~~",
-                  "<div>\n```\n<!--\n```\nmust append_entry\n-->\n</div>")
+                  "<div>\n```\n<!--\n```\nmust append_entry\n-->\n</div>",
+                  "- ```\n  must append_entry\n  ```", "1. ```\n   must append_entry\n   ```", "- * ~~~\n    must append_entry\n\n    must append_entry\n    ~~~",
+                  "> - ```\n>   must append_entry", "- > ```\n  >must append_entry", "- one\n- ```\n  x\n- ```\n  must append_entry\n  ```",
+                  "> ```\n> > ```\n> must append_entry\n> ```", "> > ```\n> > must append_entry\n> > ```")
         for text in hidden:
             with self.subTest(text):
                 self.write("docs/adr/0007-one-writer.md", (text + "\n") if text.lstrip("\ufeff").startswith("---") else f"# Title\n\n{text}\n")
                 self.assertNotIn("records", self.cli("context", "--task", "append_entry"))
         for text in ("```inline``` and `append_entry` must hold.", "```\ncode\n```\nThen `append_entry` must hold.", "[append_entry](x.md) must hold.",
                      "Write `<!--` to start. Then `append_entry` must hold.", "```html\n<!--\n```\nThen `append_entry` must hold.",
-                     "> ```\n> code\n\nThen `append_entry` must hold.", "[note]: `append_entry` must hold.\n\nThen `append_entry` must hold."):
+                     "> ```\n> code\n\nThen `append_entry` must hold.", "[note]: `append_entry` must hold.\n\nThen `append_entry` must hold.",
+                     "- ```\n  code\n  ```\n\nThen `append_entry` must hold.", "- ```\n  code\n\nThen `append_entry` must hold.", "- `append_entry` must hold.",
+                     "> > ```\n> > code\n> `append_entry` must hold.", "* * *\n\n1. `append_entry` must hold."):
             with self.subTest(text):
                 self.write("docs/adr/0007-one-writer.md", f"# Title\n\n{text}\n")
                 self.assertIn("records", self.cli("context", "--task", "append_entry"))
+
+    def test_a_path_links_a_document_like_a_name(self):
+        def records(text):
+            self.write("docs/adr/0007-one-writer.md", f"# Title\n\n{text}\n")
+            return "records" in self.cli("context", "--task", "append_entry")
+        self.linked()
+        path = "src/ledger.py"
+        for text in (f"```\n{path} must\n```", f"This must be [read](../../{path}) first.", f"See https://example.test/{path} because it must.",
+                     f"It must [hold][x].\n\n[x]: ../../{path}", f"<!-- {path} must -->"):
+            with self.subTest(text):
+                self.assertFalse(records(text))
+        for text in (f"`{path}` must hold.", f"The writer in {path} must hold.", f"[{path}](../../{path}) must hold."):
+            with self.subTest(text):
+                self.assertTrue(records(text))
 
     def test_front_matter_comments_and_direction_characters(self):
         self.linked()

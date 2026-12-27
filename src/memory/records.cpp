@@ -181,7 +181,7 @@ Page page(string_view path, string_view text) {
     std::vector<std::pair<size_t, size_t>> aside;
     char fence = 0;
     size_t length = 0;
-    bool quoted = false;
+    size_t depth = 0, item = 0;     // How many quotes are around the block, and where the text of its list item starts.
     for (size_t i = 0; i < shown.size();) {
         auto end = line_end(i);
         auto run = [&](size_t at, size_t stop) {
@@ -190,15 +190,32 @@ Page page(string_view path, string_view text) {
             return count;
         };
         const auto at = std::min(shown.find_first_not_of(" \t>", i), end);
-        const bool quote = string_view(shown).substr(i, at - i).find('>') != string_view::npos;
-        if (fence && quoted && !quote) fence = 0;       // A block in a quote ends with the quote.
-        const auto marks = at < end && (shown[at] == '`' || shown[at] == '~') ? run(at, end) : 0;
-        const bool mark = marks >= 3 && (fence ? shown[at] == fence && marks >= length && quote == quoted : shown[at] == '~' || shown.find('`', at + marks) >= end);
+        auto quotes_until = [&](size_t stop) { return static_cast<size_t>(std::ranges::count(string_view(shown).substr(i, stop - i), '>')); };
+        // A block ends with the quote or the list item that it is in.
+        if (fence && (quotes_until(at) < depth || (at < end && at - i < item))) fence = 0;
+        // A block can start after the marks of list items. Inside of a block they are text.
+        auto from = at;
+        size_t inner = fence ? item : 0;
+        for (auto next = at; !fence && next < end; from = next) {
+            if (string_view("-*+").find(shown[next]) != string_view::npos) ++next;
+            else {
+                while (next < end && next - from < 9 && shown[next] >= '0' && shown[next] <= '9') ++next;
+                if (next == from || next == end || (shown[next] != '.' && shown[next] != ')')) break;
+                ++next;
+            }
+            if (next == end || (shown[next] != ' ' && shown[next] != '\t')) break;
+            inner = std::min(shown.find_first_not_of(" \t", next), end) - i;
+            next = std::min(shown.find_first_not_of(" \t>", next), end);
+        }
+        const auto quotes = quotes_until(from);
+        const auto marks = from < end && (shown[from] == '`' || shown[from] == '~') ? run(from, end) : 0;
+        const bool mark = marks >= 3 && (fence ? shown[from] == fence && marks >= length && quotes == depth : shown[from] == '~' || shown.find('`', from + marks) >= end);
         if (mark || fence) aside.push_back({i, end});
         if (mark) {
-            fence = fence ? 0 : shown[at];
+            fence = fence ? 0 : shown[from];
             length = marks;
-            quoted = quote;
+            depth = quotes;
+            item = inner;
         } else if (!fence && markdown) {
             if (at < end && shown[at] == '[')
                 if (const auto name = string_view(shown).substr(at, end - at).find("]:"); name != string_view::npos) aside.push_back({at + name + 2, end});
@@ -320,13 +337,10 @@ object records(const Inventory& inv, const string& task, const std::vector<const
     for (auto& item : found)
         if (std::ranges::any_of(wanted, [&](const Target& target) { return mention(*item.text, target) != string::npos; }))
             item.page = page(*item.path, *item.text);
-    auto text_for = [](const Found& item, const Target& target) -> const string& {
-        return target.path ? item.page.shown : item.page.linked;
-    };
     for (const auto& target : wanted) {
         std::vector<Found*> hits;
         for (auto& item : found)
-            if (mention(text_for(item, target), target) != string::npos) hits.push_back(&item);
+            if (mention(item.page.linked, target) != string::npos) hits.push_back(&item);
         // What most documents name does not tell them apart.
         if (hits.size() > std::max<size_t>(3, found.size() / 4)) continue;
         for (auto* item : hits) {
@@ -341,14 +355,14 @@ object records(const Inventory& inv, const string& task, const std::vector<const
         // Quote the paragraph that names most of them, and one that gives a reason before one that does not.
         int best = 0;
         for (const auto* target : item.links) {
-            const auto& text = text_for(item, *target);
+            const auto& text = item.page.linked;
             size_t at = mention(text, *target);
             for (int tries = 0; at != string::npos && tries < 16; ++tries) {
                 const auto place = quote(item.page.shown, at).text;
                 const string part(place), names = item.page.linked.substr(static_cast<size_t>(place.data() - item.page.shown.data()), place.size());
                 const bool why = reasons(part);
                 int score = why ? 3 : 0;
-                for (const auto* other : item.links) if (mention(other->path ? part : names, *other) != string::npos) score += other->weight;
+                for (const auto* other : item.links) if (mention(names, *other) != string::npos) score += other->weight;
                 if ((why || item.sort == Sort::decision) && score > best) {
                     best = score;
                     item.at = at;
