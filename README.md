@@ -649,7 +649,8 @@ JSON keys, compound names such as `DB_PASSWORD` or `dbPassword`, and unquoted
 a type (`password: str = "..."`), and string literals with a prefix such as
 `b"..."`, in triple quotes or in backticks. Quoted assigned values are treated
 as secrets unless they are known placeholders or a strict uppercase `${VAR}` /
-`$VAR` template.
+`$VAR` template. A quoted field name in a documentation example is not a
+credential.
 In config files, unquoted identifier-shaped values are treated as literals. In
 shell scripts, Makefiles and Dockerfiles, so are unquoted values that take
 nothing from a variable or command. In source files, camelCase names, dotted
@@ -661,12 +662,18 @@ Rust, Go, Python, Java, Kotlin, Swift, Scala, C#, C, C++, JavaScript and
 TypeScript files also keep these unquoted values, outside comments and strings:
 
 - types and paths, such as `SecretName` before a closing bracket,
-  `Option<String>` and `Kind::Token`
+  `Option<String>`, `Kind::Token`, and a typed annotation such as
+  `token: pkg.Type[Arg] | None = None`
 - calls on a path or value, such as `Pass::load(path)?` and
   `map.get("token").unwrap_or("")`, also when the path itself starts with one of
   the words, such as `Token`
+- a plain call whose arguments are names, such as `Some(password)`
 - a variable with the same name or the same last word, such as `db_secret` for
   `"db_secret"` and `auth_password` for `password`
+- a template interpolation of a name, such as `` token: ${event.payload.token} ``
+- a quoted identifier that names the same field in a documentation example,
+  inside a fenced block in a block comment. Password keys in those examples
+  stay excluded
 
 If it is not certain where the strings and comments in a file end, for example
 with JSX or a raw Swift string, the whole file follows the stricter rule for
@@ -678,9 +685,8 @@ filled in later when the function formats, as in `format!("door {}", id)`, and
 the text around and inside them must be shorter than 8 characters in total. A
 Rust match arm that turns an enum variant such as `Error::Secret` into a
 sentence is kept too. Some ordinary code is still excluded because it looks the
-same as a value in text: plain calls with arguments such as
-`parse(line, start)`, types such as `Optional[str]`, and other lower-case names,
-such as `secret_value` for `secret`.
+same as a value in text: a plain call with a long lower-case argument, and other
+lower-case names such as `secret_value` for `secret`.
 
 A user file that quotes a full private-key
 marker is excluded, including when the marker sits in JSON, a comment, a diff
