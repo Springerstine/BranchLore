@@ -27,9 +27,15 @@ class GitScope {
     string stamp;           // The configuration and ignore file that chose those rules.
     bool hide_all = false;  // Set when configuration cannot be read safely or includes another file.
     bool have_git = false;
+#ifdef _WIN32
+    // Empty directory used as the work tree of per-file matchers. libgit2 otherwise
+    // rejects a relative path longer than MAX_PATH when the matcher has no work tree.
+    string rule_workdir;
+#endif
 public:
     string identity, lineage, head;
     explicit GitScope(const fs::path& root);
+    ~GitScope();
     // Adds the .gitignore of a folder, written as "a/b/". The folders above it come first.
     void enter(const string& folder, const string& rules);
     // Whether Git ignores a path in the last folder that was entered, or below it.

@@ -5,10 +5,7 @@
 #include <boost/locale/utf.hpp>
 #include <boost/version.hpp>
 #include <openssl/evp.h>
-#include <dirent.h>
-#include <fcntl.h>
-#include <sys/stat.h>
-#include <unistd.h>
+#include "adapters/posix.hpp"
 #include <algorithm>
 #include <array>
 #include <cerrno>
@@ -19,6 +16,10 @@
 #include <set>
 #include <utility>
 #include <vector>
+#ifdef _WIN32
+#include <chrono>
+#include <thread>
+#endif
 
 namespace lore {
 namespace {
@@ -45,10 +46,7 @@ public:
 };
 
 void private_dir(const fs::path& dir) {
-    fs::create_directories(dir);
-    struct stat st{};
-    if (lstat(dir.c_str(), &st) || !S_ISDIR(st.st_mode) || st.st_uid != geteuid() ||
-        (st.st_mode & 077)) throw Error("state_not_private");
+    ensure_private_directory(dir);
 }
 
 string without_bom(string text) {
@@ -1206,12 +1204,12 @@ struct Descriptor {
     explicit Descriptor(int fd) : fd(fd) {}
     Descriptor(const Descriptor&) = delete;
     Descriptor& operator=(const Descriptor&) = delete;
-    ~Descriptor() { if (fd >= 0) close(fd); }
+    ~Descriptor() { if (fd >= 0) lore_close(fd); }
 };
 
 ssize_t read_retry(int fd, void* buffer, size_t size) {
     for (int attempt = 0; attempt < 64; ++attempt) {
-        auto n = read(fd, buffer, size);
+        auto n = lore_read(fd, buffer, size);
         if (n < 0 && errno == EINTR) continue;
         return n;
     }
@@ -1221,7 +1219,7 @@ ssize_t read_retry(int fd, void* buffer, size_t size) {
 
 string read_file(int fd, size_t limit) {
     struct stat st{};
-    if (fstat(fd, &st) || !S_ISREG(st.st_mode) || st.st_nlink != 1)
+    if (lore_fstat(fd, &st) || !S_ISREG(st.st_mode) || st.st_nlink != 1)
         throw Error("blocked_path");
     if (st.st_size < 0 || static_cast<size_t>(st.st_size) > limit) throw Error("file_limit");
     string result(static_cast<size_t>(st.st_size), '\0');
@@ -1238,7 +1236,7 @@ string read_file(int fd, size_t limit) {
 }
 
 std::optional<string> read_entry(int directory, const string& name, size_t limit) {
-    Descriptor file(openat(directory, name.c_str(), O_RDONLY | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC));
+    Descriptor file(lore_openat(directory, name.c_str(), O_RDONLY | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC));
     if (file.fd < 0) {
         if (errno == ENOENT) return std::nullopt;
         throw Error("blocked_path");
@@ -1254,16 +1252,69 @@ struct Walk {
     size_t hashed = 0, skipped = 0, checked = 0;
 };
 
+#ifdef _WIN32
+bool test_folder(const string& base) {
+    const char* want = std::getenv("BRANCHLORE_TEST_OPENED_DIR");
+    if (!want || !*want) return false;
+    string folder = base;
+    if (!folder.empty() && folder.back() == '/') folder.pop_back();
+    return folder == want;
+}
+
+void wait_for_test_file(const char* variable) {
+    const char* path = std::getenv(variable);
+    if (!path || !*path) throw Error("snapshot_changed");
+    for (int i = 0; i < 300; ++i) {
+        std::error_code ec;
+        if (fs::exists(path, ec)) return;
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    }
+    throw Error("snapshot_changed");
+}
+
+// A test can hold the walk after a directory is open, then replace that path.
+// The first visit pauses. Later visits, including the verify walk, do not.
+bool pause_opened_directory(const string& base) {
+    static bool paused = false;
+    const char* ready = std::getenv("BRANCHLORE_TEST_READY");
+    const char* go = std::getenv("BRANCHLORE_TEST_GO");
+    if (paused || !test_folder(base) || !ready || !*ready || !go || !*go) return false;
+    paused = true;
+    {
+        std::ofstream signal(ready, std::ios::binary);
+        signal << "ready\n";
+    }
+    wait_for_test_file("BRANCHLORE_TEST_GO");
+    return true;
+}
+
+// Hold the walk after that directory has been read, so the test can put the path back
+// before the verify walk opens the root again.
+void finish_opened_directory() {
+    const char* done = std::getenv("BRANCHLORE_TEST_DONE");
+    const char* restored = std::getenv("BRANCHLORE_TEST_RESTORED");
+    if (!done || !*done || !restored || !*restored) return;
+    {
+        std::ofstream signal(done, std::ios::binary);
+        signal << "done\n";
+    }
+    wait_for_test_file("BRANCHLORE_TEST_RESTORED");
+}
+#endif
+
 void walk(Descriptor& owner, const string& base, Walk& w, Inventory& inv) {
     const int directory = owner.fd;
-    std::unique_ptr<DIR, decltype(&closedir)> entries(fdopendir(directory), closedir);
+#ifdef _WIN32
+    const bool held = pause_opened_directory(base);
+#endif
+    std::unique_ptr<DIR, decltype(&lore_closedir)> entries(lore_fdopendir(directory), lore_closedir);
     if (!entries) throw Error("blocked_path");
     owner.fd = -1; // closedir now owns the descriptor used for both enumeration and reads.
     auto ignore = read_entry(directory, ".gitignore", 1 << 20);
     if (ignore) w.git.enter(base, *ignore);
     while (true) {
         errno = 0;
-        auto* entry = readdir(entries.get());
+        auto* entry = lore_readdir(entries.get());
         if (!entry) {
             if (errno) throw Error("snapshot_changed");
             break;
@@ -1272,7 +1323,8 @@ void walk(Descriptor& owner, const string& base, Walk& w, Inventory& inv) {
         if (name == "." || name == "..") continue;
         string path = base + name;
         struct stat st{};
-        if (fstatat(directory, name.c_str(), &st, AT_SYMLINK_NOFOLLOW)) throw Error("snapshot_changed");
+        if (lore_fstatat(directory, name.c_str(), &st, AT_SYMLINK_NOFOLLOW))
+            throw Error(errno == EACCES || errno == EPERM ? "blocked_path" : "snapshot_changed");
         bool dir = S_ISDIR(st.st_mode);
         auto exclude = [&](string_view reason, string_view rule = {}, size_t line = 0) {
             inv.unavailable.push_back(path);
@@ -1300,7 +1352,7 @@ void walk(Descriptor& owner, const string& base, Walk& w, Inventory& inv) {
             continue;
         }
         if (dir) {
-            Descriptor child(openat(directory, name.c_str(), O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC | O_RDONLY));
+            Descriptor child(lore_openat(directory, name.c_str(), O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC | O_RDONLY));
             if (child.fd < 0) {
                 // A folder that cannot be opened is left out. Its contents are not listed, so nothing unread is indexed.
                 if (errno == EACCES || errno == EPERM) {
@@ -1309,7 +1361,7 @@ void walk(Descriptor& owner, const string& base, Walk& w, Inventory& inv) {
                 }
                 throw Error("blocked_path");
             }
-            if (fstatat(child.fd, ".git", &st, AT_SYMLINK_NOFOLLOW) == 0) {
+            if (lore_fstatat(child.fd, ".git", &st, AT_SYMLINK_NOFOLLOW) == 0) {
                 exclude("nested_repository");
             } else {
                 if (errno != ENOENT) throw Error("blocked_path");
@@ -1326,7 +1378,7 @@ void walk(Descriptor& owner, const string& base, Walk& w, Inventory& inv) {
             skip("too_large");
             continue;
         }
-        Descriptor file(openat(directory, name.c_str(), O_RDONLY | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC));
+        Descriptor file(lore_openat(directory, name.c_str(), O_RDONLY | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC));
         if (file.fd < 0) {
             if (errno == ENOENT) throw Error("snapshot_changed");
             // Permission denied is not a path-escape. The file is excluded unread, so its bytes are never indexed.
@@ -1372,6 +1424,9 @@ void walk(Descriptor& owner, const string& base, Walk& w, Inventory& inv) {
         inv.hashes.emplace(path, std::move(sha256));
         inv.files.emplace(path, std::move(*text));
     }
+#ifdef _WIN32
+    if (held) finish_opened_directory();
+#endif
 }
 
 Inventory inventory(const fs::path& root, const Inventory* expected, const PassedChecks* passed) {
@@ -1380,14 +1435,14 @@ Inventory inventory(const fs::path& root, const Inventory* expected, const Passe
     inv.git_identity = git.identity;
     inv.git = !git.identity.empty();
     inv.lineage = inv.git ? git.lineage : "files";
-    Descriptor directory(open(root.c_str(), O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC | O_RDONLY));
+    Descriptor directory(lore_open(utf8_path(root).c_str(), O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC | O_RDONLY));
     if (directory.fd < 0) throw Error("blocked_path");
     Walk w{git, expected, nullptr};
     // Setting this only adds work, so it needs no protection.
     const char* full = std::getenv("BRANCHLORE_FULL_CHECKS");
     if (!full || string_view(full) != "1") {
         if (expected) w.passed = &expected->hashes;
-        else if (passed && passed->current && passed->project == digest(root.string())) w.passed = &passed->hashes;
+        else if (passed && passed->current && passed->project == digest(utf8_path(root))) w.passed = &passed->hashes;
     }
     walk(directory, "", w, inv);
     git.check_unchanged();
@@ -1440,10 +1495,12 @@ Project bind(fs::path root, fs::path state, fs::path model) {
     root = fs::canonical(root);
     if (!model.empty() && !model.is_absolute()) throw Error("invalid_model_path");
     if (state.empty()) {
-        const char* home = std::getenv("HOME");
+        const char* home = home_directory();
         if (!home || !fs::path(home).is_absolute()) throw Error("state_unavailable");
 #ifdef __APPLE__
         state = fs::path(home) / "Library/Application Support/BranchLore";
+#elif defined(_WIN32)
+        state = fs::path(home) / "AppData/Local/BranchLore";
 #else
         state = fs::path(home) / ".local/share/branchlore";
 #endif
@@ -1452,7 +1509,7 @@ Project bind(fs::path root, fs::path state, fs::path model) {
     auto relative = state.lexically_relative(root);
     if (relative.empty() || *relative.begin() != "..") throw Error("state_inside_root");
     private_dir(state);
-    auto folder = state / digest(root.string());
+    auto folder = state / digest(utf8_path(root));
     if (folder == root) throw Error("state_inside_root");
     private_dir(folder);
     auto db = folder / "index.sqlite";
@@ -1461,16 +1518,16 @@ Project bind(fs::path root, fs::path state, fs::path model) {
 }
 
 std::optional<string> read_local(const fs::path& root, const fs::path& relative, size_t limit) {
-    Descriptor current(open(root.c_str(), O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC));
+    Descriptor current(lore_open(utf8_path(root).c_str(), O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC));
     if (current.fd < 0 || relative.is_absolute()) throw Error("blocked_path");
     for (const auto& part : relative) {
         if (part == ".." || part == "." || part.empty()) throw Error("blocked_path");
-        int next = openat(current.fd, part.c_str(), O_RDONLY | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC);
+        int next = lore_openat(current.fd, utf8_path(part).c_str(), O_RDONLY | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC);
         if (next < 0) {
             if (errno == ENOENT) return std::nullopt;
             throw Error("blocked_path");
         }
-        close(current.fd);
+        lore_close(current.fd);
         current.fd = next;
     }
     return read_file(current.fd, limit);

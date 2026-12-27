@@ -153,7 +153,7 @@ class Archive(Case):
                         tar.addfile(info, io.BytesIO(data))
                 archive.write_bytes(gzip.compress(raw.getvalue()))
                 digest = hashlib.sha256(archive.read_bytes()).hexdigest()
-                Path(f"{archive}.sha256").write_text(f"{digest}  {archive.name}\n" + "".join(lines[1:]))
+                Path(f"{archive}.sha256").write_bytes((f"{digest}  {archive.name}\n" + "".join(lines[1:])).encode())
                 self.refused(message, "verify", archive)
 
     def test_a_hostile_archive_is_refused_at_once(self):
@@ -192,7 +192,7 @@ class Archive(Case):
                     with self.subTest(message, number=number, right_hash=right):
                         archive.write_bytes(data)
                         digest = hashlib.sha256(data).hexdigest() if right else "0" * 64
-                        manifest.write_text(f"{digest}  {archive.name}\n" + "".join(lines[1:]))
+                        manifest.write_bytes((f"{digest}  {archive.name}\n" + "".join(lines[1:])).encode())
                         begin = time.monotonic()
                         self.refused(message if right else f"changed: {archive.name}", "verify", archive)
                         self.assertLess(time.monotonic() - begin, 20 if right else 5)
@@ -224,9 +224,7 @@ class Archive(Case):
 
 class Targets(Case):
     def test_unsupported_targets_say_why(self):
-        error = self.refused("no bundle for windows: ", "build", "--target", "windows", "--out", self.dir / "out")
-        self.assertIn("openat", error)
-        for target in {"linux", "macos"} - {bundle.host()}:
+        for target in {"linux", "macos", "windows"} - {bundle.host()}:
             self.refused(f"a {target} bundle can only be built on {target}", "build", "--target", target,
                          "--out", self.dir / "out")
         self.assertFalse((self.dir / "out").exists())
@@ -278,7 +276,11 @@ class Signatures(Case):
         for kind, algorithm in bundle.ALGORITHMS.items():
             subprocess.run([OPENSSL, "genpkey", "-algorithm", algorithm, "-out", folder / kind], check=True,
                            capture_output=True)
-            (folder / kind).chmod(0o600)
+            if os.name != "nt":
+                (folder / kind).chmod(0o600)
+            else:
+                subprocess.run(["icacls", str(folder / kind), "/inheritance:r", "/grant:r",
+                                f"{os.environ.get('USERNAME', '')}:(R,W)"], check=True, capture_output=True)
             subprocess.run([OPENSSL, "pkey", "-in", folder / kind, "-pubout", "-out", folder / f"{kind}.pub"], check=True)
         return folder
 
@@ -292,6 +294,7 @@ class Signatures(Case):
         return ["verify", archive, "--openssl", OPENSSL, "--ed25519-public", keys / names.get("ed25519", "ed25519.pub"),
                 "--mldsa65-public", keys / names.get("mldsa65", "mldsa65.pub")]
 
+    @unittest.skipIf(os.name == "nt", "the stand-in OpenSSL is a POSIX shell script")
     def test_a_tool_without_ml_dsa_is_refused_before_it_sees_a_key(self):
         archive = self.packed()
         log, tool = self.dir / "log", self.dir / "openssl"
@@ -316,7 +319,11 @@ class Signatures(Case):
         out.mkdir()
         for folder in (repo, out):
             (folder / "key").write_text("throwaway")
-            (folder / "key").chmod(0o600)
+            if os.name != "nt":
+                (folder / "key").chmod(0o600)
+            else:
+                subprocess.run(["icacls", str(folder / "key"), "/inheritance:r", "/grant:r",
+                                f"{os.environ.get('USERNAME', '')}:(R,W)"], check=True, capture_output=True)
         (out / "to-inside").symlink_to(repo / "key")
         (repo / "to-outside").symlink_to(out / "key")
         (self.dir / "alias").symlink_to(repo)
@@ -331,7 +338,10 @@ class Signatures(Case):
         for path in inside:
             with self.subTest(path), self.assertRaisesRegex(bundle.Failure, "inside the repository"):
                 bundle.private_key(path)
-        (out / "key").chmod(0o640)
+        if os.name == "nt":
+            subprocess.run(["icacls", str(out / "key"), "/grant", "Everyone:(R)"], check=True, capture_output=True)
+        else:
+            (out / "key").chmod(0o640)
         for path, message in ((out / "key", "only its owner"), (out, "only its owner"), (out / "none", "cannot read")):
             with self.subTest(path), self.assertRaisesRegex(bundle.Failure, message):
                 bundle.private_key(path)
@@ -393,7 +403,8 @@ class Signatures(Case):
         archive, keys = self.packed(), self.keys()
         for names in ({"mldsa65": "ed25519"}, {"ed25519": "mldsa65"}, {"mldsa65": "mldsa65.pub"}):
             for path in keys.iterdir():
-                path.chmod(0o600)
+                if os.name != "nt":
+                    path.chmod(0o600)
             with self.subTest(names):
                 self.refused("key", *self.sign(archive, keys, **names))
         archive.write_bytes(archive.read_bytes() + b"\0")

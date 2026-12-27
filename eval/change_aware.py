@@ -4,7 +4,10 @@ import argparse
 import json
 import os
 from pathlib import Path
-import pty
+try:
+    import pty
+except ImportError:
+    pty = None
 import select
 import subprocess
 import sys
@@ -43,6 +46,8 @@ def approve(exe, root, state, proposal):
     path = Path(state).parent / "proposal.json"
     path.write_text(json.dumps(proposal))
     pending = run(exe, root, state, "propose", "--input", str(path))
+    if pty is None:
+        raise RuntimeError("interactive confirmation needs a POSIX pseudo-terminal")
     master, slave = pty.openpty()
     try:
         with subprocess.Popen([exe, "review", "--root", str(root), "--state-dir", str(state),
@@ -121,6 +126,9 @@ def main():
     parser.add_argument("--exe", required=True)
     parser.add_argument("--allow-missing-parser", action="store_true")
     args = parser.parse_args()
+    if pty is None:
+        print("interactive confirmation needs a POSIX pseudo-terminal", file=sys.stderr)
+        return 77
     exe = str(Path(args.exe).resolve())
     with tempfile.TemporaryDirectory() as tmp:
         base = Path(tmp)

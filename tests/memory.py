@@ -2,7 +2,10 @@ import copy
 import json
 import os
 from pathlib import Path
-import pty
+try:
+    import pty
+except ImportError:
+    pty = None
 import select
 import shutil
 import sqlite3
@@ -45,6 +48,8 @@ class Memory(unittest.TestCase):
         return self.call("context", "--task", task, "--budget-bytes", "8192", *args, **kwargs)
 
     def human(self, op, *args, before_confirm=None):
+        if pty is None:
+            self.skipTest("interactive confirmation needs a POSIX pseudo-terminal")
         master, slave = pty.openpty()
         try:
             with subprocess.Popen(self.cmd(op, *args), stdin=slave, stderr=slave,

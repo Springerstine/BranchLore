@@ -4,6 +4,7 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 include(cmake/Dependencies.cmake)
 
 add_executable(repomem
+  src/adapters/posix.cpp
   src/cli/main.cpp
   src/mcp/server.cpp
   src/core/contract.cpp
@@ -57,6 +58,14 @@ endif()
 if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
   target_compile_options(repomem PRIVATE -Wall -Wextra -Wpedantic)
 endif()
+if(MSVC)
+  target_compile_options(repomem PRIVATE /utf-8 /W3)
+  target_compile_definitions(repomem PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS)
+endif()
+if(WIN32)
+  target_link_libraries(repomem PRIVATE advapi32 shell32)
+  target_sources(repomem PRIVATE src/cli/windows.manifest)
+endif()
 # Build-tree binaries may use absolute library directories. Installed binaries
 # may use only $ORIGIN-relative entries. Empty or relative build entries are rejected.
 set(_repomem_build_rpath "")
@@ -83,14 +92,17 @@ if(BRANCHLORE_BUNDLE)
   set(_repomem_checked "\$ORIGIN" "\$ORIGIN/../lib")
 endif()
 # CMake list expansion can leave a trailing separator; reject that empty entry.
-string(REPLACE ";" ":" _repomem_build_rpath_text "${_repomem_checked}")
-if(_repomem_build_rpath_text MATCHES "(^|:)$" OR _repomem_build_rpath_text MATCHES "::")
-  message(FATAL_ERROR "BUILD_RPATH contains an empty entry: '${_repomem_build_rpath_text}'")
-endif()
-# Keep the dollar escaped so CMake does not treat ORIGIN as a variable.
-set(_repomem_install_rpath "\$ORIGIN:\$ORIGIN/../lib")
-if(_repomem_install_rpath STREQUAL "" OR _repomem_install_rpath MATCHES "(^|:)$" OR _repomem_install_rpath MATCHES "::")
-  message(FATAL_ERROR "INSTALL_RPATH contains an empty entry")
+# Windows loads DLLs from the executable directory, so it has no RPATH.
+if(NOT WIN32)
+  string(REPLACE ";" ":" _repomem_build_rpath_text "${_repomem_checked}")
+  if(_repomem_build_rpath_text MATCHES "(^|:)$" OR _repomem_build_rpath_text MATCHES "::")
+    message(FATAL_ERROR "BUILD_RPATH contains an empty entry: '${_repomem_build_rpath_text}'")
+  endif()
+  # Keep the dollar escaped so CMake does not treat ORIGIN as a variable.
+  set(_repomem_install_rpath "\$ORIGIN:\$ORIGIN/../lib")
+  if(_repomem_install_rpath STREQUAL "" OR _repomem_install_rpath MATCHES "(^|:)$" OR _repomem_install_rpath MATCHES "::")
+    message(FATAL_ERROR "INSTALL_RPATH contains an empty entry")
+  endif()
 endif()
 if(APPLE)
   # A Mach-O program has one load command for each directory, which CMake writes and edits correctly itself.
@@ -99,7 +111,7 @@ if(APPLE)
     INSTALL_RPATH "@loader_path;@loader_path/../lib"
     BUILD_WITH_INSTALL_RPATH ${BRANCHLORE_BUNDLE}
     INSTALL_RPATH_USE_LINK_PATH FALSE)
-elseif(_repomem_checked)
+elseif(_repomem_checked AND NOT WIN32)
   list(REMOVE_DUPLICATES _repomem_checked)
   string(REPLACE ";" ":" _repomem_build_rpath_text "${_repomem_checked}")
   # CMake appends a trailing colon to BUILD_RPATH, which is an empty entry.
@@ -114,25 +126,41 @@ elseif(_repomem_checked)
 endif()
 include(GNUInstallDirs)
 install(TARGETS repomem RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
-if(NOT APPLE)
+if(NOT APPLE AND NOT WIN32)
   install(CODE "
   file(RPATH_SET
     FILE \"\$ENV{DESTDIR}\${CMAKE_INSTALL_PREFIX}/${CMAKE_INSTALL_BINDIR}/repomem\"
     NEW_RPATH \"${_repomem_install_rpath}\")
 ")
 endif()
+if(WIN32)
+  add_custom_command(TARGET repomem POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different $<TARGET_RUNTIME_DLLS:repomem> $<TARGET_FILE_DIR:repomem>
+    COMMAND_EXPAND_LISTS)
+endif()
 
 include(CTest)
 if(BUILD_TESTING)
   find_package(Python3 3.9 REQUIRED COMPONENTS Interpreter)
-  add_executable(snapshot_test tests/snapshot.cpp src/core/snapshot.cpp src/adapters/git.cpp)
+  add_executable(snapshot_test tests/snapshot.cpp src/core/snapshot.cpp src/adapters/git.cpp src/adapters/posix.cpp)
   target_compile_features(snapshot_test PRIVATE cxx_std_20)
   target_include_directories(snapshot_test PRIVATE src "${PROJECT_BINARY_DIR}/generated")
   target_link_libraries(snapshot_test PRIVATE SQLite3::SQLite3 Boost::json OpenSSL::Crypto libgit2::libgit2package)
   if(APPLE)
     target_link_libraries(snapshot_test PRIVATE iconv)
   endif()
-  if(_repomem_checked AND NOT APPLE)
+  if(MSVC)
+    target_compile_options(snapshot_test PRIVATE /utf-8 /W3)
+    target_compile_definitions(snapshot_test PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS)
+  endif()
+  if(WIN32)
+    target_link_libraries(snapshot_test PRIVATE advapi32)
+    target_sources(snapshot_test PRIVATE src/cli/windows.manifest)
+    add_custom_command(TARGET snapshot_test POST_BUILD
+      COMMAND ${CMAKE_COMMAND} -E copy_if_different $<TARGET_RUNTIME_DLLS:snapshot_test> $<TARGET_FILE_DIR:snapshot_test>
+      COMMAND_EXPAND_LISTS)
+  endif()
+  if(_repomem_checked AND NOT APPLE AND NOT WIN32)
     set_target_properties(snapshot_test PROPERTIES SKIP_BUILD_RPATH TRUE)
     target_link_options(snapshot_test PRIVATE "-Wl,-rpath,${_repomem_build_rpath_text}")
   endif()
@@ -142,7 +170,7 @@ if(BUILD_TESTING)
     target_compile_features(parser_memory_test PRIVATE cxx_std_20)
     target_include_directories(parser_memory_test PRIVATE src)
     target_link_libraries(parser_memory_test PRIVATE ${archives} PkgConfig::TREE_SITTER)
-    if(_repomem_checked AND NOT APPLE)
+    if(_repomem_checked AND NOT APPLE AND NOT WIN32)
       set_target_properties(parser_memory_test PROPERTIES SKIP_BUILD_RPATH TRUE)
       target_link_options(parser_memory_test PRIVATE "-Wl,-rpath,${_repomem_build_rpath_text}")
     endif()
@@ -165,6 +193,11 @@ if(BUILD_TESTING)
       "${CMAKE_CURRENT_SOURCE_DIR}/tests/${_name}.py" $<TARGET_FILE:repomem> -v)
     set_tests_properties(${_name} PROPERTIES TIMEOUT 120)
   endforeach()
+  if(WIN32)
+    # The options suite sends every slice and impact call again for each file. On this
+    # Windows build that took about 207 seconds, past the 120 second limit used elsewhere.
+    set_tests_properties(options PROPERTIES TIMEOUT 360)
+  endif()
   set_tests_properties(slice PROPERTIES TIMEOUT 600)
   # These have time limits, which other tests at the same time would use up.
   set_tests_properties(impact secret_filter PROPERTIES RUN_SERIAL TRUE)
@@ -173,7 +206,13 @@ if(BUILD_TESTING)
   target_compile_features(repomem_stub PRIVATE cxx_std_20)
   target_include_directories(repomem_stub PRIVATE src)
   target_link_libraries(repomem_stub PRIVATE $<TARGET_PROPERTY:repomem,LINK_LIBRARIES>)
-  if(_repomem_checked AND NOT APPLE)
+  if(WIN32)
+    target_sources(repomem_stub PRIVATE src/cli/windows.manifest)
+    add_custom_command(TARGET repomem_stub POST_BUILD
+      COMMAND ${CMAKE_COMMAND} -E copy_if_different $<TARGET_RUNTIME_DLLS:repomem_stub> $<TARGET_FILE_DIR:repomem_stub>
+      COMMAND_EXPAND_LISTS)
+  endif()
+  if(_repomem_checked AND NOT APPLE AND NOT WIN32)
     set_target_properties(repomem_stub PROPERTIES SKIP_BUILD_RPATH TRUE)
     target_link_options(repomem_stub PRIVATE "-Wl,-rpath,${_repomem_build_rpath_text}")
   endif()
@@ -188,8 +227,14 @@ if(BUILD_TESTING)
   add_test(NAME change_aware COMMAND Python3::Interpreter -B
     "${CMAKE_CURRENT_SOURCE_DIR}/eval/change_aware.py" --exe $<TARGET_FILE:repomem>
     --allow-missing-parser)
+  set_tests_properties(change_aware PROPERTIES SKIP_RETURN_CODE 77)
   add_test(NAME roadmap COMMAND Python3::Interpreter
     "${CMAKE_CURRENT_SOURCE_DIR}/tests/roadmap.py" $<TARGET_FILE:repomem> -v)
+  if(WIN32)
+    add_test(NAME junction_race COMMAND Python3::Interpreter
+      "${CMAKE_CURRENT_SOURCE_DIR}/tests/junction_race.py" $<TARGET_FILE:repomem> -v)
+    set_tests_properties(junction_race PROPERTIES TIMEOUT 60)
+  endif()
   set_tests_properties(snapshot first_slice content_checks memory structure evaluation changes change_aware roadmap PROPERTIES TIMEOUT 60)
   set_tests_properties(secret_filter PROPERTIES TIMEOUT 180)
   if("${CMAKE_CXX_FLAGS}" MATCHES "-fsanitize=")
@@ -204,5 +249,14 @@ if(BUILD_TESTING)
     add_test(NAME node_client COMMAND "${NODE_EXECUTABLE}"
       "${CMAKE_CURRENT_SOURCE_DIR}/tests/client.mjs" $<TARGET_FILE:repomem>)
     set_tests_properties(node_client PROPERTIES TIMEOUT 40)
+  endif()
+  if(WIN32)
+    # Python on Windows otherwise uses the process code page for text files and pipes.
+    set(_python_tests snapshot first_slice content_checks secret_filter memory structure contract slice since
+      records impact stats options hybrid evaluation packaging changes change_aware roadmap junction_race)
+    if(NODE_EXECUTABLE)
+      list(APPEND _python_tests node_client)
+    endif()
+    set_property(TEST ${_python_tests} APPEND PROPERTY ENVIRONMENT "PYTHONUTF8=1")
   endif()
 endif()

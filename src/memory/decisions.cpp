@@ -3,7 +3,7 @@
 #include <algorithm>
 #include <iostream>
 #include <set>
-#include <unistd.h>
+#include "adapters/posix.hpp"
 
 namespace lore {
 string field(const json::object& obj, const char* key, size_t limit, const char* error) {
@@ -25,7 +25,7 @@ void check_path(const string& path, const char* error) {
 }
 
 void confirm(const json::object& preview) {
-    if (!isatty(STDIN_FILENO) || !isatty(STDERR_FILENO)) throw Error("interactive_required");
+    if (!lore_isatty(STDIN_FILENO) || !lore_isatty(STDERR_FILENO)) throw Error("interactive_required");
     std::cerr << json::serialize(preview) << "\nType yes to proceed. Confirm: " << std::flush;
     string answer;
     if (!std::getline(std::cin, answer) || answer != "yes") throw Error("cancelled");

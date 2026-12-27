@@ -2,6 +2,7 @@
 
 #include <boost/json.hpp>
 #include <cstdint>
+#include <cstdlib>
 #include <deque>
 #include <filesystem>
 #include <map>
@@ -29,6 +30,19 @@ struct Project {
     // Only the status command sets this: agents must not be pointed at files that may hold credentials.
     bool list_excluded = false;
 };
+
+// UTF-8 bytes of a path. SQLite, libgit2 and the Windows adapters all take UTF-8.
+inline string utf8_path(const fs::path& path) {
+    const auto text = path.u8string();
+    return string(text.begin(), text.end());
+}
+inline const char* home_directory() {
+    if (const char* home = std::getenv("HOME"); home && *home) return home;
+#ifdef _WIN32
+    if (const char* profile = std::getenv("USERPROFILE"); profile && *profile) return profile;
+#endif
+    return nullptr;
+}
 
 // SHA-256 by path of content that passed the secret and content checks under the current rules.
 struct PassedChecks {

@@ -6,7 +6,13 @@
 #include <fstream>
 #include <iostream>
 #include <optional>
-#include <sys/stat.h>
+#include <string>
+#include <vector>
+#include "adapters/posix.hpp"
+#ifdef _WIN32
+#include <windows.h>
+#include <shellapi.h>
+#endif
 
 namespace lore {
 
@@ -25,13 +31,15 @@ std::optional<Project> used_before(int argc, char** argv, const Operation*& op) 
     };
     const auto root = value("--root"), state = value("--state-dir");
     auto folder = state;
-    if (const char* home = std::getenv("HOME"); state.empty() && home)
+    if (const char* home = home_directory(); state.empty() && home)
 #ifdef __APPLE__
         folder = fs::path(home) / "Library/Application Support/BranchLore";
+#elif defined(_WIN32)
+        folder = fs::path(home) / "AppData/Local/BranchLore";
 #else
         folder = fs::path(home) / ".local/share/branchlore";
 #endif
-    if (root.empty() || !fs::exists(folder / digest(fs::canonical(root).string()))) return std::nullopt;
+    if (root.empty() || !fs::exists(folder / digest(utf8_path(fs::canonical(root))))) return std::nullopt;
     return bind(root, state, {});
 }
 
@@ -110,7 +118,30 @@ int cli(int argc, char** argv, const Operation*& op, std::optional<Usage>& usage
 }
 
 int main(int argc, char** argv) {
-    umask(0077);
+    prepare_stdio();
+    lore_umask(0077);
+#ifdef _WIN32
+    // The CRT argv is in the process code page. Command-line arguments are taken as UTF-8.
+    int wide_argc = 0;
+    LPWSTR* wide_argv = CommandLineToArgvW(GetCommandLineW(), &wide_argc);
+    std::vector<std::string> utf8_store;
+    std::vector<char*> utf8_argv;
+    if (wide_argv) {
+        utf8_store.reserve(static_cast<size_t>(wide_argc));
+        utf8_argv.reserve(static_cast<size_t>(wide_argc) + 1);
+        for (int i = 0; i < wide_argc; ++i) {
+            int needed = WideCharToMultiByte(CP_UTF8, 0, wide_argv[i], -1, nullptr, 0, nullptr, nullptr);
+            std::string text(needed > 0 ? static_cast<size_t>(needed - 1) : 0, '\0');
+            if (needed > 0) WideCharToMultiByte(CP_UTF8, 0, wide_argv[i], -1, text.data(), needed, nullptr, nullptr);
+            utf8_store.push_back(std::move(text));
+        }
+        LocalFree(wide_argv);
+        for (auto& text : utf8_store) utf8_argv.push_back(text.data());
+        utf8_argv.push_back(nullptr);
+        argc = wide_argc;
+        argv = utf8_argv.data();
+    }
+#endif
     const lore::Operation* op = nullptr;
     std::optional<lore::Usage> usage;
     auto report = [&](const lore::Error& error) {

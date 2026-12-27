@@ -14,7 +14,8 @@ class Database {
 public:
     explicit Database(const fs::path& path) {
         sqlite3* raw = nullptr;
-        int rc = sqlite3_open_v2(path.c_str(), &raw,
+        const auto db_path = utf8_path(path);
+        int rc = sqlite3_open_v2(db_path.c_str(), &raw,
             SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_NOFOLLOW, nullptr);
         db.reset(raw);
         if (rc != SQLITE_OK || sqlite3_busy_timeout(raw, 3000) != SQLITE_OK)
@@ -24,7 +25,7 @@ public:
              "BEGIN IMMEDIATE");
         migrate();
         // bind() names the folder after the root it belongs to.
-        passed.project = path.parent_path().filename().string();
+        passed.project = utf8_path(path.parent_path().filename());
         load_passed();
     }
     void migrate();

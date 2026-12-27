@@ -8,6 +8,13 @@ import tempfile
 import unittest
 from pathlib import Path
 
+
+def state_is_private(path):
+    """POSIX: no group or other bits. Windows: the directory ACL is checked by the program."""
+    if os.name == "nt":
+        return path.is_dir()
+    return not (path.stat().st_mode & 0o077)
+
 EXE = Path(sys.argv.pop(1)).resolve() if len(sys.argv) > 1 else None
 REPO = Path(__file__).resolve().parents[1]
 

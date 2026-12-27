@@ -251,9 +251,9 @@ class SliceTest(ProjectTest):
                         self.assertEqual(self.slice("--symbol", "run")["path"], name)
 
     def macos_ignores_case(self):
-        """Whether repomem ignores case here whatever the config says: on macOS, unless the volume is case-sensitive."""
+        """Whether repomem ignores case here whatever the config says: on macOS or Windows, unless the volume is case-sensitive."""
         (self.base / "probe").touch()
-        return sys.platform == "darwin" and (self.base / "PROBE").exists()
+        return sys.platform in ("darwin", "win32") and (self.base / "PROBE").exists()
 
     def test_a_repository_that_ignores_case(self):
         """With core.ignorecase, Git ignores case in ignore rules on every system. Git itself is asked what it ignores."""
@@ -295,10 +295,14 @@ class SliceTest(ProjectTest):
         outside = self.base / "config"
         outside.write_text("[core]\n\tignorecase = false\n")
         config.unlink()
-        for make in (lambda: config.symlink_to(outside), lambda: os.mkfifo(config), lambda: config.write_text("[core\n"),
-                     lambda: config.write_text("[core]\n" + "\tx = y\n" * 200000),
-                     lambda: config.write_text("[include]\n\tpath = more\n"),
-                     lambda: config.write_text('[IncludeIf "gitdir:/"]\n\tpath = more\n')):
+        makers = [lambda: config.symlink_to(outside)]
+        if hasattr(os, "mkfifo"):
+            makers.append(lambda: os.mkfifo(config))
+        makers += [lambda: config.write_text("[core\n"),
+                   lambda: config.write_text("[core]\n" + "\tx = y\n" * 200000),
+                   lambda: config.write_text("[include]\n\tpath = more\n"),
+                   lambda: config.write_text('[IncludeIf "gitdir:/"]\n\tpath = more\n')]
+        for make in makers:
             make()
             self.slice("--path", "x.local.py", error="blocked_path")
             config.unlink()
@@ -359,7 +363,7 @@ class SliceTest(ProjectTest):
         for folder in (home / ".config/git", other / "git"):
             folder.mkdir(parents=True)
         file, exclude = home / ".config/git/ignore", ".git/info/exclude"
-        with unittest.mock.patch.dict(os.environ, HOME=str(home), XDG_CONFIG_HOME=""):
+        with unittest.mock.patch.dict(os.environ, HOME=str(home).replace("\\", "/"), XDG_CONFIG_HOME=""):
             os.environ.pop("GIT_CONFIG_GLOBAL", None)
             # libgit2 never finishes with the first two, and reads the third in another way than Git.
             for text in ("\va\na.py\n", "\f\na.py\n", "bin\\\na.py\n", "!//\na.py\n", "a.py"):
@@ -371,20 +375,37 @@ class SliceTest(ProjectTest):
                         self.assertNotIn("a.py", self.compare_with_git(rules)[1])
             file.unlink()
             file.symlink_to(self.base / "rules")
-            self.assertEqual(self.compare_with_git({})[1], set())
+            # Git for Windows cannot use a symlink as core.excludesFile.
+            if os.name != "nt":
+                self.assertEqual(self.compare_with_git({})[1], set())
             (self.base / "rules").write_text("a.py\n")
-            self.assertIn("a.py", self.compare_with_git({})[0])
+            if os.name != "nt":
+                self.assertIn("a.py", self.compare_with_git({})[0])
+            else:
+                # Git for Windows cannot read a symlink exclude file, so rebuild a clean tree
+                # and ask repomem alone.
+                shutil.rmtree(self.root)
+                self.root.mkdir()
+                subprocess.run(["git", "init", "-q", self.root], check=True)
+                for name in self.TREE:
+                    self.write(name, "x = 1\n")
+                out = {entry["path"] for entry in self.cli("status", "--excluded")["excluded_entries"]}
+                self.assertIn("a.py", out)
             (other / "git/ignore").write_text("B.py\n")
-            os.environ["XDG_CONFIG_HOME"] = str(other)
+            os.environ["XDG_CONFIG_HOME"] = str(other).replace("\\", "/")
             ignored, left_out = self.compare_with_git({})
             self.assertIn("B.py", ignored)
             self.assertNotIn("a.py", left_out)
             (other / "git/ignore").unlink()
-            os.mkfifo(other / "git/ignore")     # Git waits for it, so it is not asked.
-            self.cli("status")
-            (other / "git/ignore").unlink()
+            if hasattr(os, "mkfifo"):
+                os.mkfifo(other / "git/ignore")     # Git waits for it, so it is not asked.
+                self.cli("status")
+                (other / "git/ignore").unlink()
             (other / "git/ignore").symlink_to(os.devnull)
-            self.assertEqual(self.compare_with_git({})[1], set())
+            if os.name != "nt":
+                self.assertEqual(self.compare_with_git({})[1], set())
+            else:
+                self.cli("status")
             # Files that this one excludes are not returned because it is too large or not text.
             os.environ["XDG_CONFIG_HOME"] = ""
             for text in ("a.py\n" + "#\n" * (1 << 19), "a.py\n\0", "**/" * 6 + "a.py"):
@@ -406,7 +427,7 @@ class SliceTest(ProjectTest):
             (home / ".config").mkdir()
             (home / ".config/git").mkdir()
             (home / ".config/git/ignore").write_text("note.md\n")
-            (home / ".gitconfig").write_text(f"[core]\n\texcludesFile = {named}\n")
+            (home / ".gitconfig").write_text(f"[core]\n\texcludesFile = {named.as_posix()}\n")
             ignored, left_out = self.compare_with_git({})
             self.assertIn("a.py", ignored)
             self.assertNotIn("note.md", left_out)
@@ -430,16 +451,37 @@ class SliceTest(ProjectTest):
             self.assertIn("B.py", left_out)
             os.environ.pop("GIT_CONFIG_COUNT")
             (home / ".gitconfig").write_text("[include]\n\tpath = more\n")
-            (home / "more").write_text(f"[core]\n\texcludesFile = {named}\n")
+            (home / "more").write_text(f"[core]\n\texcludesFile = {named.as_posix()}\n")
             ignored, left_out = self.compare_with_git({})
             self.assertEqual(left_out, set(self.TREE))
             (home / ".gitconfig").write_text("[core]\n\tignorecase = false\n")
-            (home / ".gitconfig").chmod(0)
-            try:
-                ignored, left_out = self.compare_with_git({".gitignore": "*.LOCAL.py\n"})
-                self.assertEqual(left_out, set(self.TREE))
-            finally:
-                (home / ".gitconfig").chmod(0o644)
+            if os.name == "nt":
+                # chmod(0) does not deny read on Windows. Git for Windows also refuses to
+                # start when the global config cannot be read, so the repository is made first.
+                shutil.rmtree(self.root)
+                self.root.mkdir()
+                subprocess.run(["git", "init", "-q", self.root], check=True)
+                for name in self.TREE:
+                    self.write(name, "x = 1\n")
+                self.write(".gitignore", "*.LOCAL.py\n")
+                # tempfile directories grant OWNER RIGHTS. Everyone:(RD) still denies read,
+                # and the deny can be removed afterwards.
+                subprocess.run(["icacls", str(home / ".gitconfig"), "/deny", "Everyone:(RD)"],
+                               check=True, capture_output=True)
+                try:
+                    out = {entry["path"] for entry in self.cli("status", "--excluded")["excluded_entries"]}
+                    left_out = {name for name in self.TREE if any(name == path or name.startswith(path + "/") for path in out)}
+                    self.assertEqual(left_out, set(self.TREE))
+                finally:
+                    subprocess.run(["icacls", str(home / ".gitconfig"), "/remove:d", "Everyone"],
+                                   check=True, capture_output=True)
+            else:
+                (home / ".gitconfig").chmod(0)
+                try:
+                    ignored, left_out = self.compare_with_git({".gitignore": "*.LOCAL.py\n"})
+                    self.assertEqual(left_out, set(self.TREE))
+                finally:
+                    (home / ".gitconfig").chmod(0o644)
 
     def test_git_config_parameters_are_read_as_git_does(self):
         """GIT_CONFIG_PARAMETERS follows Git, including quotes, several settings, override order, and a malformed value."""
@@ -453,17 +495,17 @@ class SliceTest(ProjectTest):
             os.environ.pop("GIT_CONFIG_COUNT", None)
             os.environ.pop("GIT_CONFIG_GLOBAL", None)
             os.environ.pop("GIT_CONFIG_PARAMETERS", None)
-            (home / ".gitconfig").write_text(f"[core]\n\texcludesFile = {named}\n")
-            os.environ["GIT_CONFIG_PARAMETERS"] = f"'core.excludesFile'='{other}'"
+            (home / ".gitconfig").write_text(f"[core]\n\texcludesFile = {named.as_posix()}\n")
+            os.environ["GIT_CONFIG_PARAMETERS"] = f"'core.excludesFile'='{other.as_posix()}'"
             ignored, left_out = self.compare_with_git({})
             self.assertIn("B.py", ignored)
             self.assertIn("B.py", left_out)
             self.assertNotIn("a.py", left_out)
-            os.environ["GIT_CONFIG_PARAMETERS"] = f"'core.excludesFile={other}'"
+            os.environ["GIT_CONFIG_PARAMETERS"] = f"'core.excludesFile={other.as_posix()}'"
             ignored, left_out = self.compare_with_git({})
             self.assertIn("B.py", ignored)
             self.assertIn("B.py", left_out)
-            os.environ["GIT_CONFIG_PARAMETERS"] = f"'core.excludesFile'='{other}' 'core.ignorecase'='true'"
+            os.environ["GIT_CONFIG_PARAMETERS"] = f"'core.excludesFile'='{other.as_posix()}' 'core.ignorecase'='true'"
             ignored, left_out = self.compare_with_git({".gitignore": "*.LOCAL.py\n"})
             self.assertIn("B.py", ignored)
             self.assertIn("x.local.py", ignored)
@@ -474,11 +516,11 @@ class SliceTest(ProjectTest):
             ignored, left_out = self.compare_with_git({".gitignore": "*.LOCAL.py\n"})
             self.assertIn("x.local.py", ignored)
             self.assertIn("x.local.py", left_out)
-            (home / ".gitconfig").write_text(f"[core]\n\texcludesFile = {named}\n")
+            (home / ".gitconfig").write_text(f"[core]\n\texcludesFile = {named.as_posix()}\n")
             os.environ["GIT_CONFIG_COUNT"] = "1"
             os.environ["GIT_CONFIG_KEY_0"] = "core.excludesFile"
-            os.environ["GIT_CONFIG_VALUE_0"] = str(named)
-            os.environ["GIT_CONFIG_PARAMETERS"] = f"'core.excludesFile'='{other}'"
+            os.environ["GIT_CONFIG_VALUE_0"] = named.as_posix()
+            os.environ["GIT_CONFIG_PARAMETERS"] = f"'core.excludesFile'='{other.as_posix()}'"
             ignored, left_out = self.compare_with_git({})
             self.assertIn("B.py", ignored)
             self.assertNotIn("a.py", ignored)
@@ -492,7 +534,7 @@ class SliceTest(ProjectTest):
             subprocess.run(["git", "init", "-q", self.root], check=True)
             for name in self.TREE:
                 self.write(name, "x = 1\n")
-            os.environ["GIT_CONFIG_PARAMETERS"] = "core.excludesFile=" + str(named)
+            os.environ["GIT_CONFIG_PARAMETERS"] = "core.excludesFile=" + named.as_posix()
             git = subprocess.run(["git", "-C", self.root, "check-ignore", "-z", "--stdin"],
                                  input="\0".join(self.TREE).encode(), capture_output=True)
             self.assertEqual(git.returncode, 128)
@@ -532,6 +574,8 @@ class SliceTest(ProjectTest):
 
     def test_an_ignore_file_is_named_without_raw_characters(self):
         folder = "right\u202eleft\x7f\x1b[31m \u00e9"
+        if os.name == "nt":
+            self.skipTest("Windows cannot create a directory whose name has control characters")
         self.write(folder + "/.gitignore", "**/" * 6 + "q\n")
         subprocess.run(["git", "init", "-q", self.root], check=True)
         out = self.run_cli("status").stderr
@@ -594,8 +638,8 @@ class SliceTest(ProjectTest):
                 (home / ".gitconfig").write_text(chance.choice((
                     "",
                     "[core]\n\tignorecase = true\n",
-                    f"[core]\n\texcludesFile = {named}\n",
-                    f"[core]\n\tignorecase = true\n\texcludesFile = {named}\n")))
+                    f"[core]\n\texcludesFile = {named.as_posix()}\n",
+                    f"[core]\n\tignorecase = true\n\texcludesFile = {named.as_posix()}\n")))
                 rules = {name: "".join(rule() for _ in range(chance.randint(1, 4)))
                          for name in (".gitignore", "src/.gitignore", ".git/info/exclude") if chance.random() < .6}
                 extra += len(self.compare_with_git(rules, chance.choice(("", "[core]\n\tignorecase = false\n")))[0])

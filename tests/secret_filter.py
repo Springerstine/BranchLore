@@ -573,33 +573,43 @@ class SecretFilter(unittest.TestCase):
             (self.root / name).write_text("plain\n")
         os.link(self.root / "ordinary/one.txt", self.root / "ordinary/two.txt")
         (self.root / "link").symlink_to("ordinary")
-        os.mkfifo(self.root / "pipe")
-        (self.root / "nul.dat").write_bytes(b"a\0b")
+        if hasattr(os, "mkfifo"):
+            os.mkfifo(self.root / "pipe")
+        # Windows treats nul.dat as the NUL device, so the bytes never land in a file.
+        binary_name = "nulbytes.dat" if os.name == "nt" else "nul.dat"
+        (self.root / binary_name).write_bytes(b"a\0b")
         (self.root / "latin.txt").write_bytes(b"caf\xe9\n")
         (self.root / "big.txt").write_bytes(b"a\n" * (2 * 1024 * 1024 + 1))
         (self.root / "long.txt").write_text("short\n\n" + "a" * 5000 + "\n")
         # One level at a time, because macOS takes at most 1,024 bytes in one path.
-        at = os.open(self.root, os.O_RDONLY)
-        for _ in range(11):
-            os.mkdir("d" * 200, dir_fd=at)
-            below = os.open("d" * 200, os.O_RDONLY, dir_fd=at)
+        if os.name == "nt":
+            folder_path = self.root
+            for _ in range(11):
+                folder_path = folder_path / ("d" * 200)
+                folder_path.mkdir()
+        else:
+            at = os.open(self.root, os.O_RDONLY)
+            for _ in range(11):
+                os.mkdir("d" * 200, dir_fd=at)
+                below = os.open("d" * 200, os.O_RDONLY, dir_fd=at)
+                os.close(at)
+                at = below
             os.close(at)
-            at = below
-        os.close(at)
         odd = {"odd\\\\\\xff\n.txt": {"reason": "name_not_utf8", "path_escaped": True}}
         try:
             with open(os.fsencode(self.root) + b"/odd\\\xff\n.txt", "w") as file:
                 file.write("plain\n")
-        except OSError as error:
-            # APFS has no such names.
-            if sys.platform != "darwin" or error.errno != errno.EILSEQ:
+        except (OSError, UnicodeError) as error:
+            # APFS and Windows have no such names.
+            if sys.platform == "win32" or (sys.platform == "darwin" and getattr(error, "errno", None) == errno.EILSEQ):
+                odd = {}
+            else:
                 raise
-            odd = {}
         found = self.listed()
         too_long = [path for path in found if len(path) > 2048]
         self.assertEqual([found.pop(path) for path in too_long], [{"directory": True, "reason": "path_too_long"}])
         folder = {"directory": True}
-        self.assertEqual(found, odd | {
+        expected = {
             ".git": folder | {"reason": "hidden_name"},
             ".gitignore": {"reason": "hidden_name"},
             "vendor": folder | {"reason": "blocked_name"},
@@ -609,12 +619,14 @@ class SecretFilter(unittest.TestCase):
             "ordinary/one.txt": {"reason": "hard_link"},
             "ordinary/two.txt": {"reason": "hard_link"},
             "link": {"reason": "symlink"},
-            "pipe": {"reason": "special_file"},
-            "nul.dat": {"reason": "binary"},
+            binary_name: {"reason": "binary"},
             "latin.txt": {"reason": "not_utf8"},
             "big.txt": {"reason": "too_large"},
             "long.txt": {"reason": "long_line", "line": 3},
-        })
+        }
+        if hasattr(os, "mkfifo"):
+            expected["pipe"] = {"reason": "special_file"}
+        self.assertEqual(found, odd | expected)
 
     def test_list_gives_rule_and_line_but_no_value(self):
         body = DIGITS * 2
@@ -643,6 +655,8 @@ class SecretFilter(unittest.TestCase):
     def test_list_escapes_odd_names(self):
         names = ["bell\x07\x1b[31m.txt", "delete\x7f.txt", "c1\x9b.txt", "right\u202eleft.txt", 'quote"\\.txt',
                  "caf\u00e9 \U0001f331.txt"]
+        if os.name == "nt":
+            names = [name for name in names if not set(name) & set('<>:"/\\|?*') and all(ord(c) >= 32 for c in name)]
         for name in names:
             (self.root / name).write_text(f'{PASS} = "{WORDS}"\n')
         out = self.run_cli("status", "--excluded")

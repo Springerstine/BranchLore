@@ -2,7 +2,7 @@
 // can cause either at will, so this calls them.
 #include "adapters/git.hpp"
 
-#include <unistd.h>
+#include "adapters/posix.hpp"
 #include <atomic>
 #include <chrono>
 #include <cstdlib>
@@ -18,8 +18,8 @@ int main() {
         std::cout << (ok ? "ok: " : "FAILED: ") << what << '\n';
         failures += !ok;
     };
-    string name = (fs::temp_directory_path() / "branchlore-snapshot-XXXXXX").string();
-    if (!mkdtemp(name.data())) {
+    string name = utf8_path(fs::temp_directory_path() / "branchlore-snapshot-XXXXXX");
+    if (!lore_mkdtemp(name.data())) {
         std::cerr << "no temporary directory\n";
         return 1;
     }
@@ -29,10 +29,10 @@ int main() {
     const auto text = "gh" + ("p_" + string(36, 'A')) + "\n";
     for (const auto& root : {mine, other}) {
         fs::create_directory(root);
-        std::ofstream(root / "plain.txt") << "plain\n";
-        std::ofstream(root / "rejected.txt") << text;
+        std::ofstream(root / "plain.txt", std::ios::binary) << "plain\n";
+        std::ofstream(root / "rejected.txt", std::ios::binary) << text;
     }
-    const PassedChecks passed{digest(mine.string()), {{"rejected.txt", digest(text)}}, true};
+    const PassedChecks passed{digest(utf8_path(mine)), {{"rejected.txt", digest(text)}}, true};
     auto accepts = [](const fs::path& root, const PassedChecks* checks) {
         auto inv = scan(root, checks);
         if (!inv.files.contains("plain.txt") || inv.hashes.size() != inv.files.size()) throw Error("incomplete_scan");
@@ -55,13 +55,13 @@ int main() {
 
     const auto rules = base / "config/git/ignore";
     fs::create_directories(rules.parent_path());
-    setenv("HOME", base.c_str(), 1);
-    setenv("XDG_CONFIG_HOME", (base / "config").c_str(), 1);
-    setenv("GIT_CONFIG_NOSYSTEM", "1", 1);
-    setenv("GIT_CONFIG_GLOBAL", "/dev/null", 1);
-    unsetenv("GIT_CONFIG_PARAMETERS");
-    unsetenv("GIT_CONFIG_COUNT");
-    auto write = [&](const char* text) { std::ofstream(rules, std::ios::trunc) << text; };
+    lore_setenv("HOME", utf8_path(base).c_str(), 1);
+    lore_setenv("XDG_CONFIG_HOME", utf8_path(base / "config").c_str(), 1);
+    lore_setenv("GIT_CONFIG_NOSYSTEM", "1", 1);
+    lore_setenv("GIT_CONFIG_GLOBAL", "/dev/null", 1);
+    lore_setenv("GIT_CONFIG_PARAMETERS", "", 1);
+    lore_setenv("GIT_CONFIG_COUNT", "", 1);
+    auto write = [&](const char* text) { std::ofstream(rules, std::ios::trunc | std::ios::binary) << text; };
     auto changed_after = [&](const char* before, const char* after) {
         write(before);
         GitScope scope(mine);
@@ -78,12 +78,27 @@ int main() {
     expect(!changed_after("a\n", "a\n"), "the same rules are no change");
 
     const auto global = base / "global";
-    setenv("GIT_CONFIG_GLOBAL", global.c_str(), 1);
+    lore_setenv("GIT_CONFIG_GLOBAL", utf8_path(global).c_str(), 1);
     std::ofstream(global) << "[user]\n\tname = a\n";
-    if (std::system(("git init -q '" + mine.string() + "'").c_str())) {
+#ifdef _WIN32
+    // cmd.exe does not treat single quotes as quoting, so the Windows command uses double quotes.
+    const string init = "git init -q \"" + mine.string() + "\"";
+#else
+    const string init = "git init -q '" + mine.string() + "'";
+#endif
+    if (std::system(init.c_str())) {
         std::cerr << "git init failed\n";
         return 1;
     }
+#ifdef _WIN32
+    // git init writes core.ignorecase=true into the repository here. Local config
+    // would hide the later change of the global setting that this check looks for.
+    const string unset = "git -C \"" + mine.string() + "\" config --unset core.ignorecase";
+    if (std::system(unset.c_str())) {
+        std::cerr << "git init failed\n";
+        return 1;
+    }
+#endif
     {
         GitScope scope(mine);
         std::ofstream(global, std::ios::trunc) << "[user]\n\tname = b\n";
@@ -102,14 +117,18 @@ int main() {
         }
         expect(seen_case, "a change of core.ignorecase is noticed");
     }
-    setenv("GIT_CONFIG_GLOBAL", "/dev/null", 1);
+    lore_setenv("GIT_CONFIG_GLOBAL", "/dev/null", 1);
 
     write("");
     std::atomic<bool> done = false;
     std::thread editor([&] {
         for (bool all = false; !done; all = !all) {
             const auto next = rules.parent_path() / "next";
-            std::ofstream(next) << (all ? "" : "plain.txt\n");
+            std::ofstream(next, std::ios::binary) << (all ? "" : "plain.txt\n");
+#ifdef _WIN32
+            std::error_code ec;
+            fs::remove(rules, ec);
+#endif
             fs::rename(next, rules);
         }
     });

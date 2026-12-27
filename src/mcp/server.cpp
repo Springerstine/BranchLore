@@ -150,6 +150,7 @@ void serve(const Project& project) {
       try {
         // Counts are stored without it, because another process can make that wait and the worker needs it to answer.
         std::unique_lock lock(mutex);
+        if (line.ends_with('\r')) line.pop_back();
         if (over) {
             send(nullptr, failure(-32600, "request_too_large"));
             continue;

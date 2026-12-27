@@ -3,7 +3,10 @@
 import contextlib
 import json
 import os
-import pty
+try:
+    import pty
+except ImportError:
+    pty = None
 import sqlite3
 import subprocess
 import time
@@ -199,15 +202,19 @@ class Stats(ProjectTest):
             db.execute("BEGIN EXCLUSIVE")
 
         def newer():
-            with sqlite3.connect(self.file) as db:
+            db = sqlite3.connect(self.file)
+            try:
                 db.execute("PRAGMA user_version=99")
+                db.commit()
+            finally:
+                db.close()
         cases = {
             "corrupt": lambda: self.file.write_bytes(b"not a database" * 100),
             "empty": lambda: self.file.write_bytes(b""),
             "newer": newer,
             "read_only": lambda: self.file.chmod(0o400),
             "directory": lambda: self.file.mkdir(),
-            "fifo": lambda: os.mkfifo(self.file),
+            **({"fifo": lambda: os.mkfifo(self.file)} if hasattr(os, "mkfifo") else {}),
             "symlink": lambda: self.file.symlink_to(outside),
             "locked": locked,
         }
@@ -215,7 +222,16 @@ class Stats(ProjectTest):
             with self.subTest(name):
                 if self.file.is_dir():
                     self.file.rmdir()
-                self.file.unlink(missing_ok=True)
+                for _ in range(20):
+                    try:
+                        if os.name == "nt" and self.file.is_file():
+                            self.file.chmod(0o600)
+                        self.file.unlink(missing_ok=True)
+                        break
+                    except PermissionError:
+                        time.sleep(0.05)
+                else:
+                    self.file.unlink(missing_ok=True)
                 if name in ("newer", "read_only", "locked"):
                     self.ask()
                 damage()
@@ -256,6 +272,8 @@ class Stats(ProjectTest):
         self.assertFalse(self.cli("stats", env={**os.environ, "BRANCHLORE_STATS": "0"})["recording"])
         self.ask()
         self.assertTrue(self.file.exists())
+        if pty is None:
+            self.skipTest("interactive confirmation needs a POSIX pseudo-terminal")
         master, slave = pty.openpty()
         with subprocess.Popen(self.command("purge"), stdin=slave, stderr=slave, stdout=subprocess.DEVNULL) as child:
             text = b""

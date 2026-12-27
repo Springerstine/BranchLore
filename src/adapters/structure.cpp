@@ -17,6 +17,7 @@
 #include <unordered_map>
 #include <unordered_set>
 #include <time.h>
+#include "adapters/posix.hpp"
 
 #ifdef BRANCHLORE_TREE_SITTER
 #include "adapters/parser_heap.hpp"
