@@ -256,6 +256,34 @@ class Impact(ProjectTest):
                     # Twice the room of the other tests with sanitizers, where a busy machine went over it.
                     self.assertLess(time.monotonic() - begin, limit * (2 * SLOWDOWN if SLOWDOWN > 1 else 1))
 
+    def test_a_long_list_or_argument_is_read_once(self):
+        """One crafted file of about 1 MB must not keep a query busy, and with it all later ones of an MCP session."""
+        command = "#[tauri::command]\nfn save() {}\n"
+        electron = "import { ipcMain } from 'electron';\n"
+        blank = " \n" * 250_000
+        names = ", ".join(f"TaTbTcT{i}" for i in range(80_000))
+        shapes = {
+            "names in a list": ("rs", f"{command}fn m() {{ generate_handler![{names}]; }}\n"),
+            "calls in calls": ("rs", "invoke_handler(" * 62_500 + ")" * 62_500),
+            "blanks after a name": ("rs", f"{command}fn m() {{ generate_handler![a{blank}b, save{blank}]; }}\n"),
+            "a long path": ("rs", f"{command}fn m() {{ generate_handler![{'a::' * 300_000}save]; }}\n"),
+            "one name in many modules": ("rs", f"{command}fn m() {{ generate_handler![{', '.join(f'm{i}::save' for i in range(60_000))}]; }}\n"),
+            "lists that are not closed": ("rs", "generate_handler![" * 55_000),
+            "blanks before a bracket": ("js", electron + f"ipcMain{blank}.{blank}handle{blank}('save', f);\n"),
+            "comments before a bracket": ("js", electron + f"ipcMain /* {'x' * 300} */ . handle // y\n ('save', f);\n" * 3000),
+            "many other names": ("js", electron + "".join(f"const b{i} = win.webContents.ipc;\nb{i}.handle('k{i}', f);\n" for i in range(15_000))),
+            "a long way to a name": ("js", electron + "x = " + "a.ipc?" * 160_000 + ".b;\n"),
+            "many arguments": ("js", electron + "ipcMain.handle('save', " + "a, " * 300_000 + "f);\n"),
+        }
+        for name, (kind, text) in shapes.items():
+            with self.subTest(name):
+                self.root = self.base / name.replace(" ", "-")
+                self.write(f"a.{kind}", text)
+                self.write("page.ts", 'import { invoke } from "@tauri-apps/api/core";\nfunction page() { invoke("save"); }\n')
+                begin = time.monotonic()
+                self.impact("page")
+                self.assertLess(time.monotonic() - begin, 2 * SLOWDOWN)
+
     def links(self, head, call, rust=None, name="ui.tsx"):
         self.write("src/main.rs", rust or "#[tauri::command]\nfn get_user() {}\nfn main() { tauri::generate_handler![get_user]; }\n")
         self.write(name, f"{head}\nexport function caller(x) {{ return {call}; }}\n")

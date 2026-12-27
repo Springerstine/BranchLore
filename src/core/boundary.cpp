@@ -469,7 +469,9 @@ void Boundaries::read(int id) {
                 for (size_t i = open + 1, begin = i; i <= close; ++i) {
                     if (name_character(code[i]) || code[i] == ':') continue;
                     // A comma, a bracket or a type argument comes after the path of a command.
-                    if (const auto after = skip(code, i); i > begin && (code[after] == ',' || after == close || code[i] == '<' || code.substr(after, 3) == "::<")) {
+                    // The blanks after it are read once, and not again for each of them.
+                    const auto after = i > begin ? skip(code, i) : i;
+                    if (i > begin && (code[after] == ',' || after == close || code[i] == '<' || code.substr(after, 3) == "::<")) {
                         auto path = code.substr(begin, i - begin);
                         while (path.ends_with(':')) path.remove_suffix(1);
                         const auto name = word_before(path, path.size());
