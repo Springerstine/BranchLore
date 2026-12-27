@@ -1,5 +1,6 @@
 #include "adapters/sqlite.hpp"
 
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 
@@ -29,6 +30,12 @@ constexpr auto passed_table = R"SQL(
 // Kept in meta.staged_digest, a column of schema 5 that is otherwise unused. Every build gives an index write a new
 // generation and a purge a new project, so a write by an older build no longer matches.
 constexpr auto current_state = "SELECT 'erased:' || project || ':' || generation FROM meta";
+// Schema 5 stays. This table is added in place and holds only path, hashes and exclusion labels.
+constexpr auto excluded_table = R"SQL(
+            CREATE TABLE IF NOT EXISTS excluded_cache(
+                path TEXT PRIMARY KEY, content_sha256 TEXT, reason TEXT, rule TEXT,
+                line INTEGER, rules_hash TEXT);
+)SQL";
 }
 
 void Database::migrate() {
@@ -95,6 +102,7 @@ void Database::migrate() {
     } else if (version != "5") {
         throw Error("unsupported_schema");
     }
+    exec(excluded_table);
 }
 
 void Database::load_passed() {
@@ -109,15 +117,33 @@ void Database::load_passed() {
             else passed.hashes.emplace(std::move(path), rows.text(1));
         }
         passed.current = rules == content_rules();
+        if (passed.current) {
+            Statement excluded(*this, "SELECT path,COALESCE(content_sha256,''),COALESCE(reason,''),"
+                                      "COALESCE(rule,''),COALESCE(line,0),COALESCE(rules_hash,'') FROM excluded_cache");
+            while (excluded.row()) {
+                auto path = excluded.text(0);
+                if (path.empty()) continue;
+                ExcludedCheck record{excluded.text(1), excluded.text(2), excluded.text(3),
+                                     static_cast<size_t>(std::max(excluded.number(4), 0)), excluded.text(5)};
+                if (record.sha256.size() == 64 && record.rules == content_rules())
+                    passed.excluded.emplace(std::move(path), std::move(record));
+            }
+        }
     } catch (const Error&) {}
-    if (!passed.current) passed.hashes.clear();
+    if (!passed.current) {
+        passed.hashes.clear();
+        passed.excluded.clear();
+    }
 }
 
 void Database::forget_passed() {
     // Replacing the table also repairs one that is missing or damaged.
     exec("DROP TABLE IF EXISTS stat_cache");
     exec(passed_table);
+    exec("DROP TABLE IF EXISTS excluded_cache");
+    exec(excluded_table);
     passed.hashes.clear();
+    passed.excluded.clear();
     passed.current = false;
 }
 
@@ -183,6 +209,30 @@ void Database::store_passed(const Inventory& inv) {
         if (inv.hashes.contains(path)) continue;
         drop.bind(1, path);
         drop.write();
+    }
+    Statement put_excluded(*this, "INSERT OR REPLACE INTO excluded_cache"
+                                  "(path,content_sha256,reason,rule,line,rules_hash) VALUES(?,?,?,?,?,?)");
+    auto save_excluded = [&](const string& path, const ExcludedCheck& record) {
+        put_excluded.bind(1, path);
+        put_excluded.bind(2, record.sha256);
+        put_excluded.bind(3, record.reason);
+        put_excluded.bind(4, record.rule);
+        put_excluded.bind(5, static_cast<int>(record.line));
+        put_excluded.bind(6, record.rules);
+        put_excluded.write();
+    };
+    for (const auto& [path, record] : inv.excluded_checks) {
+        auto known = passed.excluded.find(path);
+        if (known == passed.excluded.end() || known->second.sha256 != record.sha256 ||
+            known->second.reason != record.reason || known->second.rule != record.rule ||
+            known->second.line != record.line || known->second.rules != record.rules)
+            save_excluded(path, record);
+    }
+    Statement drop_excluded(*this, "DELETE FROM excluded_cache WHERE path=?");
+    for (const auto& [path, _] : passed.excluded) {
+        if (inv.excluded_checks.contains(path)) continue;
+        drop_excluded.bind(1, path);
+        drop_excluded.write();
     }
 }
 

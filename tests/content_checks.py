@@ -250,12 +250,16 @@ class ContentChecks(unittest.TestCase):
         before = self.target.stat()
         self.target.write_text(f"stale {TOKEN}\n")
         os.utime(self.target, ns=(before.st_atime_ns, before.st_mtime_ns))
-        for _ in range(2):
-            out, seen = self.search("stale")
-            self.assertNotIn("check.txt", out)
-            self.assertNotIn(TOKEN, out)
-            self.assertEqual(seen["scan"], (self.count, self.count - 1, 1))
-            self.assertEqual(seen["verify"], (self.count, self.count - 1, 1))
+        out, seen = self.search("stale")
+        self.assertNotIn("check.txt", out)
+        self.assertNotIn(TOKEN, out)
+        self.assertEqual(seen["scan"], (self.count, self.count - 1, 1))
+        # Verify re-reads and hashes the new bytes, then reuses the scan's exclusion.
+        self.assertEqual(seen["verify"], (self.count, self.count, 0))
+        out, seen = self.search("stale")
+        self.assertNotIn("check.txt", out)
+        self.assertNotIn(TOKEN, out)
+        self.assertEqual(seen, {"scan": (self.count, self.count, 0), "verify": (self.count, self.count, 0)})
         self.assertNotIn("check.txt", self.stored())
         self.assertIn('"excluded":1', self.status())
 
@@ -335,7 +339,7 @@ class ContentChecks(unittest.TestCase):
         self.target.write_text(text)
         self.sql("UPDATE stat_cache SET content_sha256=? WHERE path='check.txt'", sha(text))
         self.sql("UPDATE stat_cache SET content_sha256='looser rules' WHERE path=''")
-        for checked in (self.count, 1, 1):
+        for checked in (self.count, 0, 0):
             out, seen = self.search("stale")
             self.assertNotIn("check.txt", out)
             self.missed(seen, checked)
@@ -354,6 +358,7 @@ class ContentChecks(unittest.TestCase):
     # Eligibility
 
     def test_excluded_files_are_never_stored(self):
+        """Passed-file hashes stay out of stat_cache. Exclusion metadata may keep path and SHA-256."""
         hidden = {"secret.txt": f"value {TOKEN}\n".encode(), "bom.txt": b"\xef\xbb\xbf" + TOKEN.encode(),
                   "binary.dat": b"a\0b", "latin.txt": b"caf\xe9\n", "large.txt": b"x" * (4 * 1024 * 1024 + 1),
                   "server.key": b"plain\n"}
@@ -365,8 +370,9 @@ class ContentChecks(unittest.TestCase):
             self.assertEqual(set(self.stored()) & {*hidden, "link.txt"}, set())
             stored = set(self.stored().values())
             self.assertFalse(stored & {sha(data) for data in hidden.values()})
-        # The four that are read are checked in both walks, every time.
-        self.assertEqual(seen, {"scan": (self.count + 4, self.count, 4), "verify": (self.count + 4, self.count, 4)})
+        # Unchanged excluded bytes are hashed again and the content checks are skipped.
+        self.assertEqual(seen, {"scan": (self.count + 4, self.count + 4, 0),
+                                "verify": (self.count + 4, self.count + 4, 0)})
         self.assertEqual(self.status(), self.status(full=True))
 
     def test_own_sources_are_all_eligible(self):
@@ -546,6 +552,8 @@ class ContentChecks(unittest.TestCase):
         self.assertEqual([row[1] for row in self.sql("PRAGMA table_info(meta)")], META)
         for column in STORE[1:-1]:
             self.assertEqual(self.sql(f"SELECT count({column}) FROM stat_cache"), [(0,)], column)
+        self.assertEqual([row[1] for row in self.sql("PRAGMA table_info(excluded_cache)")],
+                         ["path", "content_sha256", "reason", "rule", "line", "rules_hash"])
 
     def previous(self, op, *args):
         result = subprocess.run(self.command(op, *args, exe=PREVIOUS), capture_output=True, text=True, timeout=30)
@@ -593,6 +601,97 @@ class ContentChecks(unittest.TestCase):
         self.target.write_text(OLD)
         self.previous("status")
         self.missed(self.search()[1], self.count)
+
+    def excluded_rows(self):
+        return {row[0]: row[1:] for row in self.sql(
+            "SELECT path,content_sha256,reason,rule,line,rules_hash FROM excluded_cache")}
+
+    def blob(self):
+        return next(self.state.glob("*/index.sqlite")).read_bytes()
+
+    def test_excluded_file_skips_secret_scan_when_hash_matches(self):
+        marker = "ZXQEXCLUDEDCONTENTONLY"
+        hidden = self.root / "hidden.txt"
+        hidden.write_text(f"{marker} {TOKEN}\n")
+        self.count += 1
+        _, first = self.search()
+        self.assertEqual(first["scan"], (self.count, 0, self.count))
+        self.assertEqual(first["verify"], (self.count, self.count, 0))
+        rows = self.excluded_rows()
+        self.assertEqual(rows["hidden.txt"][0], sha(hidden.read_bytes()))
+        self.assertEqual(rows["hidden.txt"][1], "secret")
+        self.assertEqual(rows["hidden.txt"][2], "github_token")
+        self.assertEqual(rows["hidden.txt"][4], self.rules())
+        self.assertNotIn("hidden.txt", self.stored())
+        out, seen = self.search(marker)
+        self.assertNotIn(marker, out)
+        self.assertNotIn(TOKEN, out)
+        self.assertEqual(seen, {"scan": (self.count, self.count, 0), "verify": (self.count, self.count, 0)})
+        self.assertNotIn(marker.encode(), self.blob())
+        self.assertNotIn(TOKEN.encode(), self.blob())
+        listed = json.loads(subprocess.check_output(
+            self.command("status", "--excluded"), text=True, timeout=30))
+        self.assertIn({"path": "hidden.txt", "reason": "secret", "rule": "github_token", "line": 1},
+                      listed["excluded_entries"])
+
+    def test_excluded_byte_change_rescans_and_can_index(self):
+        hidden = self.root / "hidden.txt"
+        hidden.write_text(f"stale {TOKEN}\n")
+        self.count += 1
+        self.search()
+        hidden.write_text("stale listed_names\n")
+        out, seen = self.search("listed_names")
+        self.assertIn("hidden.txt", out)
+        self.missed(seen)
+        self.assertIn("hidden.txt", self.stored())
+        self.assertNotIn("hidden.txt", self.excluded_rows())
+        hidden.write_text(f"stale {TOKEN} changed\n")
+        out, seen = self.search("stale")
+        self.assertNotIn("hidden.txt", out)
+        self.assertNotIn(TOKEN, out)
+        self.missed(seen)
+        self.assertEqual(self.excluded_rows()["hidden.txt"][0], sha(hidden.read_bytes()))
+        _, warm = self.search("stale")
+        self.assertEqual(warm["scan"][2], 0)
+
+    def test_excluded_rules_hash_change_forces_rescan(self):
+        hidden = self.root / "hidden.txt"
+        hidden.write_text(f"value {TOKEN}\n")
+        self.count += 1
+        self.search()
+        self.sql("UPDATE excluded_cache SET rules_hash='other rules' WHERE path='hidden.txt'")
+        _, seen = self.search()
+        self.assertEqual(seen["scan"], (self.count, self.count - 1, 1))
+        self.assertEqual(self.excluded_rows()["hidden.txt"][4], self.rules())
+        self.sql("UPDATE stat_cache SET content_sha256='other rules' WHERE path=''")
+        _, seen = self.search()
+        self.missed(seen, self.count)
+        self.assertEqual(self.excluded_rows()["hidden.txt"][4], self.rules())
+
+    def test_deleted_or_ignored_excluded_file_is_pruned(self):
+        marker = "ZXQPRUNEEXCLUDEDONLY"
+        hidden = self.root / "hidden.txt"
+        hidden.write_text(f"{marker} {TOKEN}\n")
+        self.count += 1
+        self.search()
+        self.assertIn("hidden.txt", self.excluded_rows())
+        hidden.unlink()
+        self.count -= 1
+        out, seen = self.search()
+        self.assertNotIn(marker, out)
+        self.assertEqual(seen["scan"][0], self.count)
+        self.assertNotIn("hidden.txt", self.excluded_rows())
+        hidden.write_text(f"{marker} {TOKEN}\n")
+        self.count += 1
+        self.search()
+        self.repository()
+        (self.root / ".gitignore").write_text("hidden.txt\n")
+        self.search()
+        self.assertNotIn("hidden.txt", self.excluded_rows())
+        self.assertNotIn(marker.encode(), self.blob())
+        self.assertNotIn(TOKEN.encode(), self.blob())
+        spans = self.sql("SELECT body FROM spans")
+        self.assertFalse(any(marker in body or TOKEN in body for (body,) in spans))
 
     def test_concurrent_queries_agree(self):
         self.search()

@@ -44,6 +44,16 @@ inline const char* home_directory() {
     return nullptr;
 }
 
+// Non-sensitive record of a file that failed the secret or content checks.
+// The bytes themselves are never stored.
+struct ExcludedCheck {
+    string sha256;
+    string reason;
+    string rule;
+    size_t line = 0;
+    string rules;
+};
+
 // SHA-256 by path of content that passed the secret and content checks under the current rules.
 struct PassedChecks {
     // digest() of the root these belong to.
@@ -51,6 +61,8 @@ struct PassedChecks {
     std::map<string, string> hashes;
     // False when nothing stored can be used, so the next store starts over.
     bool current = false;
+    // Previously excluded files, keyed by path. Used only when the fresh SHA-256 and rules hash match.
+    std::map<string, ExcludedCheck> excluded;
 };
 
 // An entry that is not in the index, or not all of it, and why.
@@ -72,6 +84,8 @@ struct Inventory {
     std::vector<Exclusion> exclusions;
     // SHA-256 of every eligible file, from the same bytes as `files`.
     std::map<string, string> hashes;
+    // Content-filter exclusions from this scan, with the SHA-256 of the bytes that were read.
+    std::map<string, ExcludedCheck> excluded_checks;
 };
 
 constexpr size_t max_line = 4096;

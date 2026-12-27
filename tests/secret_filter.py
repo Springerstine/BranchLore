@@ -650,7 +650,10 @@ class SecretFilter(unittest.TestCase):
         out = self.run_cli("status", "--excluded")
         for text in [WORDS, body[:12], "neighbourword", "user", "after", *(line for _, lines in samples for line in lines)]:
             self.assertNotIn(text, out)
-        self.assertEqual(self.leftovers("neighbourword") + self.leftovers("provider_token.txt"), 0)
+        # Exclusion metadata may keep the path and rule. Neighbouring file text must not remain.
+        self.assertEqual(self.leftovers("neighbourword"), 0)
+        for text in [WORDS, body[:12], "user", "after", *(line for _, lines in samples for line in lines)]:
+            self.assertEqual(self.leftovers(text), 0, text)
 
     def test_list_escapes_odd_names(self):
         names = ["bell\x07\x1b[31m.txt", "delete\x7f.txt", "c1\x9b.txt", "right\u202eleft.txt", 'quote"\\.txt',
