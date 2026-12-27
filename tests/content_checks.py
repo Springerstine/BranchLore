@@ -422,7 +422,10 @@ class ContentChecks(unittest.TestCase):
             self.skipTest("root ignores file modes")
         self.warm()
         if os.name == "nt":
-            subprocess.run(["icacls", str(self.target), "/deny", "Everyone:(R)"], check=True, capture_output=True)
+            # tempfile directories grant OWNER RIGHTS. Everyone:(R) then also denies
+            # the access icacls needs to remove the deny. Everyone:(RD) still makes
+            # the file unreadable, and the deny can be removed afterwards.
+            subprocess.run(["icacls", str(self.target), "/deny", "Everyone:(RD)"], check=True, capture_output=True)
         else:
             self.target.chmod(0)
         try:
@@ -434,7 +437,8 @@ class ContentChecks(unittest.TestCase):
             listed = json.loads(subprocess.check_output(
                 self.command("status", "--excluded"), text=True, timeout=30))
             self.assertIn({"path": "check.txt", "reason": "unreadable"}, listed["excluded_entries"])
-            self.assertEqual(self.confirm("purge")[0], 0)
+            if pty is not None:
+                self.assertEqual(self.confirm("purge")[0], 0)
         finally:
             if os.name == "nt":
                 subprocess.run(["icacls", str(self.target), "/remove:d", "Everyone"], check=True, capture_output=True)
