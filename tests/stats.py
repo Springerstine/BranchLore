@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """stats counts bytes only, says what it compares with, and can never affect an answer."""
+import contextlib
 import json
 import os
 import pty
@@ -205,6 +206,22 @@ class Stats(ProjectTest):
                 if name in ("corrupt", "newer", "symlink", "fifo", "directory", "locked"):
                     self.assertFalse(report["available"])
         self.assertEqual(outside.read_text(), "keep")
+
+    def test_numbers_that_cannot_be_right_are_refused(self):
+        want = json.loads(self.ask().stdout)["evidence"][0]["path"]
+        good = self.file.read_bytes()
+        for value in ("-9223372036854775808", "9223372036854775807", "-1", "9007199254740993", "1e300", "'text'", "x'00'"):
+            for table, column in (("total", "served"), ("total", "whole"), ("total", "since"), ("operations", "queries"), ("sessions", "top"), ("sessions", "last")):
+                with self.subTest(value, column=f"{table}.{column}"):
+                    self.file.write_bytes(good)
+                    with contextlib.closing(sqlite3.connect(self.file, isolation_level=None)) as db:
+                        db.execute(f"UPDATE {table} SET {column}={value}")
+                    report = self.cli("stats")
+                    self.assertEqual((report["available"], report.get("reason")), (False, "statistics_unreadable"))
+        # Counting goes on, and an answer never depends on it.
+        self.assertEqual(json.loads(self.ask().stdout)["evidence"][0]["path"], want)
+        self.file.write_bytes(good)
+        self.assertTrue(self.cli("stats")["available"])
 
     def test_it_can_be_turned_off_and_purge_forgets_it(self):
         self.ask(env={**os.environ, "BRANCHLORE_STATS": "0"})

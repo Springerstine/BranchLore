@@ -15,6 +15,7 @@ namespace {
 constexpr int version = 1;
 constexpr int64_t pause = 30 * 60;      // Commands with less time than this between them are one session.
 constexpr int kept = 20, shown = 5;     // Sessions stored, and listed in a report.
+constexpr int64_t most = int64_t{1} << 53;      // No count or time comes near this, and JSON readers keep it exact.
 
 fs::path file_of(const Project& project) { return project.database.parent_path() / "stats.sqlite"; }
 
@@ -62,6 +63,12 @@ public:
         return rc == SQLITE_ROW;
     }
     int64_t number(int i) const { return sqlite3_column_int64(stmt.get(), i); }
+    // For a report. The file can have been changed by something else.
+    int64_t count(int i) const {
+        const auto value = number(i);
+        if (sqlite3_column_type(stmt.get(), i) != SQLITE_INTEGER || value < 0 || value > most) throw Failed{};
+        return value;
+    }
     string text(int i) const {
         auto* value = sqlite3_column_text(stmt.get(), i);
         return value ? string(reinterpret_cast<const char*>(value), static_cast<size_t>(sqlite3_column_bytes(stmt.get(), i))) : string{};
@@ -87,8 +94,8 @@ string iso(int64_t seconds) {
 
 // The columns queries, errors, served, whole and top from column `at`.
 object counts(const Row& row, int at) {
-    const auto served = row.number(at + 2), whole = row.number(at + 3), top = row.number(at + 4);
-    return {{"queries", row.number(at)}, {"errors", row.number(at + 1)}, {"served_bytes", served}, {"served_tokens", served / 4},
+    const auto served = row.count(at + 2), whole = row.count(at + 3), top = row.count(at + 4);
+    return {{"queries", row.count(at)}, {"errors", row.count(at + 1)}, {"served_bytes", served}, {"served_tokens", served / 4},
             {"baseline_bytes", whole}, {"baseline_tokens", whole / 4}, {"saved_tokens", (whole - served) / 4},
             {"top_file_bytes", top}, {"saved_tokens_top_file", (top - served) / 4}};
 }
@@ -192,16 +199,16 @@ object usage_report(const Project& project) {
         Row total(db, "SELECT since,sessions,queries,errors,served,whole,top FROM total");
         if (!total.next()) throw Failed{};
         auto sum = counts(total, 2);
-        sum["since"] = iso(total.number(0));
-        sum["sessions"] = total.number(1);
+        sum["since"] = iso(total.count(0));
+        sum["sessions"] = total.count(1);
         object operations;
         Row by(db, "SELECT name,queries,errors,served,whole,top FROM operations ORDER BY name LIMIT 32");
         while (by.next())
-            operations[by.text(0)] = object{{"queries", by.number(1)}, {"errors", by.number(2)}, {"served_bytes", by.number(3)}, {"baseline_bytes", by.number(4)}};
+            operations[by.text(0)] = object{{"queries", by.count(1)}, {"errors", by.count(2)}, {"served_bytes", by.count(3)}, {"baseline_bytes", by.count(4)}};
         array sessions;
         Row each(db, "SELECT mcp,started,last,queries,errors,served,whole,top FROM sessions ORDER BY last DESC,id DESC LIMIT ?1", {shown});
         while (each.next()) {
-            object row{{"source", each.number(0) ? "mcp" : "cli"}, {"started", iso(each.number(1))}, {"last", iso(each.number(2))}};
+            object row{{"source", each.count(0) ? "mcp" : "cli"}, {"started", iso(each.count(1))}, {"last", iso(each.count(2))}};
             for (auto& [key, value] : counts(each, 3)) row[key] = value;
             sessions.push_back(std::move(row));
         }
