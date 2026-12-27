@@ -71,6 +71,10 @@ class ContractTest(ProjectTest):
                               "integer": ("minimum", "maximum"), "array": ("minItems", "maxItems", "items"),
                               "object": ("properties", "additionalProperties"), "boolean": ()}[rule["type"]]
                     self.assertLessEqual(set(limits), set(rule))
+                    # A program that reads "maxLength" counts characters, and the limit is in bytes.
+                    texts = [rule, rule.get("items", {}), *(rule.get("properties", {}).values())]
+                    for most in {text["maxLength"] for text in texts if "maxLength" in text}:
+                        self.assertIn(f"Up to {most} bytes", rule["description"])
 
     def test_flags_and_schemas_share_their_limits(self):
         for name, entry in COMMANDS.items():
@@ -127,6 +131,8 @@ class ContractTest(ProjectTest):
         probe("context", {"task": "needle", "view": "other"}, False)
         probe("context", {"task": "x" * 4096}, True)
         probe("context", {"task": "x" * 4097}, False)
+        probe("context", {"task": "\u00e9" * 2048}, True)
+        probe("context", {"task": "\u00e9" * 2049}, False)
         probe("expand", {"handles": ["x"] * 32}, True)
         probe("expand", {"handles": ["x"] * 33}, False)
         for start in range(0, len(calls), 24):

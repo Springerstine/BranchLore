@@ -567,7 +567,12 @@ json::value fallback_of(const Use& use) {
 
 object described(const Use& use) {
     auto schema = value_schema(*use.parameter);
-    schema["description"] = use.parameter->about;
+    const auto& p = *use.parameter;
+    string about(p.about);
+    // "maxLength" counts characters.
+    if (p.kind == Kind::text || p.kind == Kind::rename || ((p.kind == Kind::texts || p.kind == Kind::paths) && p.choices.empty()))
+        about += " Up to " + std::to_string(p.most) + (p.kind == Kind::text ? " bytes." : " bytes each.");
+    schema["description"] = std::move(about);
     if (auto value = fallback_of(use); !value.is_null()) schema["default"] = std::move(value);
     return schema;
 }
