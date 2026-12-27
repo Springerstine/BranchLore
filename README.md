@@ -304,16 +304,28 @@ are not found, so a link can be `exact_key` while another handler exists:
   a file without an extension. Such a file does not make an answer incomplete either;
 - an object that is passed to a function, or read by a text or a rest pattern, as in
   `electron['ipcMain']` or `const { app, ...rest } = electron`;
+- a function that is read by a text, as in `ipcMain['on'](...)`, or that has a blank
+  before its type arguments, as in `invoke <T>(...)`;
 - a command that a macro makes, a renamed attribute (`use tauri::command as cmd`), and
   attributes with unusual spaces or inside of `cfg_attr` without `tauri::command`;
 - a call with type arguments that hold a function type or have over 256 characters;
 - code that is taken for a text or a comment, for example after a division or a regular
-  expression that is hard to tell apart. The other way around, text between the tags of
-  a component can look like a call.
+  expression that is hard to tell apart.
+
+Some links and reasons can also be wrong:
+
+- The name of a plugin in a Tauri key is not compared, so `plugin:menu|popup` can link to
+  the `popup` of another plugin.
+- `not_registered` can be wrong if there is a blank or comment before the `!` of
+  `generate_handler`, or if the list is written with a renamed macro or one of the project.
+- Text between the tags of a component can look like a call. In files without a parser,
+  such as `.tsx` and `.vue`, that includes text before a line that starts with `(`. Such a
+  call is always `inferred`.
 
 `complete` says only that no limit was reached and no source file was skipped. It does not
 say that every caller or handler was found, so neither a full nor an empty list proves
-that nothing else depends on the symbol. The `note` in each answer says so too.
+that nothing else depends on the symbol. The `note` in an answer says so too. An answer
+that only lists the definitions of an ambiguous name has no `note` and no `complete`.
 
 `gaps` says why an answer is incomplete, and `complete` is then false:
 

@@ -8,6 +8,7 @@ import unittest
 from support import ProjectTest
 
 SLOWDOWN = int(os.environ.get("BRANCHLORE_TEST_SLOWDOWN", 1))    # CMake sets it for sanitizer builds.
+LARGE = 2 * SLOWDOWN if SLOWDOWN > 1 else 1      # For large crafted files, where a busy machine went over three times the limit.
 
 RUST = """\
 use serde::{Deserialize, Serialize};
@@ -253,8 +254,7 @@ class Impact(ProjectTest):
                         self.write(f"{i}.{kind}", ("" if i else heads[kind]) + block * (size // len(block)))
                     begin = time.monotonic()
                     self.impact("target")
-                    # Twice the room of the other tests with sanitizers, where a busy machine went over it.
-                    self.assertLess(time.monotonic() - begin, limit * (2 * SLOWDOWN if SLOWDOWN > 1 else 1))
+                    self.assertLess(time.monotonic() - begin, limit * LARGE)
 
     def test_a_long_list_or_argument_is_read_once(self):
         """One crafted file of about 1 MB must not keep a query busy, and with it all later ones of an MCP session."""
@@ -284,7 +284,7 @@ class Impact(ProjectTest):
                 self.write("page.ts", 'import { invoke } from "@tauri-apps/api/core";\nfunction page() { invoke("save"); }\n')
                 begin = time.monotonic()
                 self.impact("page")
-                self.assertLess(time.monotonic() - begin, 2 * SLOWDOWN)
+                self.assertLess(time.monotonic() - begin, 2 * LARGE)
 
     def links(self, head, call, rust=None, name="ui.tsx"):
         self.write("src/main.rs", rust or "#[tauri::command]\nfn get_user() {}\nfn main() { tauri::generate_handler![get_user]; }\n")
