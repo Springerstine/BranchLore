@@ -1,4 +1,9 @@
-"""Compare model-visible lookup text on the same local BranchLore sources."""
+"""Compare model-visible lookup text on the same local BranchLore sources.
+
+If a target line is absent from a 4,096-byte answer, the command prints the
+target's rank, the match count and the smallest budget that returns it, then
+exits 3. That miss is distinct from a crash.
+"""
 
 import argparse
 import json
@@ -16,6 +21,19 @@ TARGETS = {**TASKS, **UNDERSTAND}
 PROFILES = ("normal", "compact", "grouped")
 LOOKUPS = ("normal", "compact", "windows", "grouped", "grouped_windows", "focused", "scoped")
 VARIANTS = ("rg", "rg_scoped", *LOOKUPS)
+MAX_BUDGET = 1048576
+MISS_EXIT = 3
+
+
+class MissingTarget(Exception):
+    """A required implementation line was absent from a budgeted answer."""
+
+    def __init__(self, task, path, line, variant):
+        super().__init__(f"missing target in {path}")
+        self.task = task
+        self.path = path
+        self.line = line
+        self.variant = variant
 
 
 def decode_rows(rows):
@@ -135,6 +153,97 @@ def reduced(schemas, totals):
     return schemas["compact"] < schemas["normal"] and totals["compact"] < totals["normal"]
 
 
+def answer_hits(packet, profile):
+    if profile == "normal":
+        return [[span["path"], span["start"], span["text"]] for span in packet["evidence"]]
+    if profile == "grouped":
+        return decode_rows(packet["rows"])
+    return packet["lines"]
+
+
+def lookup_call(task, path, center, variant, budget):
+    profile = "normal" if variant == "normal" else ("grouped" if variant in
+              ("grouped", "grouped_windows", "focused", "scoped", "scope_focus") else "compact")
+    args = {"task": task}
+    if profile == "normal":
+        args["budget"] = {"bytes": budget}
+    if variant in ("scoped", "scope_focus"):
+        args["scope"] = path.split("/", 1)[0]
+    if variant in ("windows", "grouped_windows", "focused", "scope_focus"):
+        args["around"] = 4
+    if variant in ("focused", "scope_focus"):
+        args["focus"] = f"{path}:{center}"
+    return profile, dict(name="context" if profile == "normal" else "search", arguments=args)
+
+
+def omitted_count(packet, profile):
+    omitted = packet.get("omitted", 0)
+    if profile == "normal":
+        return omitted.get("spans", 0) if isinstance(omitted, dict) else omitted
+    return omitted or 0
+
+
+def lookup_packet(exe, root, state, server, task, path, center, variant, budget, request_id):
+    profile, call = lookup_call(task, path, center, variant, budget)
+    if profile == "normal":
+        result, _, _ = rpc(server, "tools/call", call, request_id)
+        packet = json.loads(result["content"][0]["text"])
+    else:
+        command = [exe, "context", "--root", str(root), "--state-dir", str(state), "--json",
+                   "--compact", "--task", task, "--budget-bytes", str(budget)]
+        if profile == "grouped":
+            command.append("--grouped")
+        if variant in ("windows", "grouped_windows", "focused", "scope_focus"):
+            command.extend(["--around", "4"])
+        if variant in ("scoped", "scope_focus"):
+            command.extend(["--scope", path.split("/", 1)[0]])
+        if variant in ("focused", "scope_focus"):
+            command.extend(["--focus", f"{path}:{center}"])
+        proc = subprocess.run(command, capture_output=True, timeout=15)
+        if proc.returncode:
+            raise ValueError(f"CLI context exited {proc.returncode} while describing a missing target")
+        packet = json.loads(proc.stdout)
+    return packet, answer_hits(packet, profile), profile
+
+
+def target_rank(hits, path, line):
+    for rank, hit in enumerate(hits, 1):
+        start, text = hit[1], hit[2]
+        if hit[0] == path and start <= line < start + text.count("\n") + 1:
+            return rank
+    return None
+
+
+def describe_miss(exe, root, state, miss):
+    scope = ["--root", str(root), "--state-dir", str(state)]
+    server = None
+    session = None
+    if miss.variant == "normal":
+        session = mcp_session(exe, scope)
+        server = session.__enter__()
+    try:
+        packet, hits, profile = lookup_packet(exe, root, state, server, miss.task, miss.path,
+                                              miss.line, miss.variant, MAX_BUDGET, 1)
+        rank = target_rank(hits, miss.path, miss.line)
+        matches = len(hits)
+        smallest = None
+        # Packing can drop a later span as the budget grows, so scan upward.
+        for budget in range(BUDGET + 1, MAX_BUDGET + 1):
+            packet, found, profile = lookup_packet(exe, root, state, server, miss.task, miss.path,
+                                                   miss.line, miss.variant, budget, budget)
+            if target_rank(found, miss.path, miss.line):
+                smallest = budget
+                break
+            if omitted_count(packet, profile) == 0:
+                break
+    finally:
+        if session is not None:
+            session.__exit__(None, None, None)
+    return dict(missing_target=True, task=miss.task, path=miss.path, line=miss.line,
+                variant=miss.variant, rank=rank, matches=matches, budget_bytes=BUDGET,
+                smallest_budget_bytes=smallest, exit_code=MISS_EXIT)
+
+
 def measure(exe, root, state):
     corpus = stage(root)
     centers = {}
@@ -173,9 +282,19 @@ def measure(exe, root, state):
         for variant in LOOKUPS:
             payload, hits = packets[task, variant]
             if variant == "scoped" and radius:
-                required_read(path, source, center, 0, hits)
+                try:
+                    required_read(path, source, center, 0, hits)
+                except ValueError as error:
+                    if str(error).startswith("missing target"):
+                        raise MissingTarget(task, path, center, "scoped") from error
+                    raise
                 payload, hits = packets[task, "scope_focus"]
-            followup = required_read(path, source, center, radius, hits)
+            try:
+                followup = required_read(path, source, center, radius, hits)
+            except ValueError as error:
+                if str(error).startswith("missing target"):
+                    raise MissingTarget(task, path, center, variant) from error
+                raise
             if variant in ("focused", "scoped") and radius:
                 if followup or len(hits) != 1:
                     raise ValueError(f"incomplete or unrelated focus for {task}")
@@ -203,7 +322,12 @@ if __name__ == "__main__":
     parser.add_argument("--exe", required=True)
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="branchlore-tokens-") as tmp:
-        result = measure(args.exe, Path(tmp) / "source", Path(tmp) / "state")
+        root, state = Path(tmp) / "source", Path(tmp) / "state"
+        try:
+            result = measure(args.exe, root, state)
+        except MissingTarget as miss:
+            print(json.dumps(describe_miss(args.exe, root, state, miss), indent=2))
+            raise SystemExit(MISS_EXIT)
     print(json.dumps(result, indent=2))
     if not result["compact_reduces_both"]:
         raise SystemExit("compact mode did not reduce both lookup and schema tokens")
