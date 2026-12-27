@@ -12,8 +12,8 @@ struct CodeFile {
     string_view path, language;
     const string* text = nullptr;
     Outline outline;
-    bool parsed = false;        // Whether the calls in the outline are those of a parser, which do not say where the arguments start.
-    std::vector<Call> written;  // Then these are the ones that were found without it.
+    bool parsed = false;             // Whether the calls in the outline are those of a parser, which do not say where the arguments start.
+    std::vector<Call> written = {};  // Then these are the ones that were found without it.
     const std::vector<Call>& with_arguments() const { return parsed ? written : outline.calls; }
 };
 
