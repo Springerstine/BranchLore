@@ -110,8 +110,8 @@ Request validate(string_view op, const json::object& args) {
     if (auto* on = args.if_contains("records")) r.records = on->as_bool();
     r.since = text("since");
     if (auto mode = text("since_mode"); !mode.empty()) {
-        if (r.since.empty()) throw UsageError("invalid_arguments", "A mode for changed files needs a ref to compare with.");
         r.only_changed = mode == "only";
+        if (r.only_changed && r.since.empty()) throw UsageError("invalid_arguments", "Only changed files needs a ref to compare with.");
     }
     if (!r.since.empty() && r.view != "find_code" && r.view != "symbol_history")
         throw UsageError("invalid_arguments", "Only views find_code and symbol_history can prefer what changed since a ref.");
@@ -485,6 +485,12 @@ json::object answer(Database& db, const Project& project, const Request& req, co
                                             load_bindings(db,inv,index.project), &db,req.to,
                                             project.impact_hops, project.task_map);
 #endif
+        // Anchors, relationships, decisions and checks can each add files.
+        bool unchanged = false;
+        auto keep_changed = [&] {
+            if (req.only_changed && changed) unchanged |= std::erase_if(spans, [&](const Span* s) { return !changed->files.contains(s->path); }) > 0;
+        };
+        keep_changed();
         if (req.view == "symbol_history") {
             packet["history"] = history(db,inv,spans);
             if (inv.git) packet["git_history"] = git_history(project.root,inv,spans);
@@ -492,6 +498,8 @@ json::object answer(Database& db, const Project& project, const Request& req, co
         }
         lessons(db,inv,project,req.task,args,spans,index,packet);
         checks(db,inv,packet,project.traces,spans,index);
+        keep_changed();
+        if (unchanged) packet.at("unknowns").as_array().push_back("Files that did not change since the ref were left out of the evidence.");
         if (project.changes) packet["changes"] = std::move(changes);
         if (project.architecture) packet["architecture"] = std::move(architecture);
         if (req.records && !req.explore && project.retrieval != "graph") {

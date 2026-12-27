@@ -4,6 +4,7 @@ import json
 import os
 import subprocess
 import unittest
+from random import Random
 
 from support import ProjectTest
 
@@ -192,6 +193,74 @@ class Since(ProjectTest):
         self.assertEqual(self.refused("--since-mode", "only")["error"], "invalid_arguments")
         self.call("context", task=TASK, since="$(touch x)", error="invalid_ref")
         self.assertEqual(self.refused("--since", "main", "--retrieval", "graph")["error"], "invalid_arguments")
+
+    def test_the_merge_base_with_wrong_dates(self):
+        """Git is asked for the base of random histories whose times say nothing about their order."""
+        self.git("init", "-q", "-b", "main")
+        self.write("a.py", "x = 'shared_marker value'\n")
+        self.git("add", "-A")
+        tree = self.git("write-tree")
+
+        def commit(when, *parents):
+            env = {**self.env, "GIT_AUTHOR_DATE": f"{when} +0000", "GIT_COMMITTER_DATE": f"{when} +0000"}
+            links = [word for parent in parents for word in ("-p", parent)]
+            return subprocess.run(["git", "commit-tree", tree, "-m", str(when), *links], cwd=self.root, env=env, check=True, capture_output=True, text=True).stdout.strip()
+
+        def base(one, head):
+            self.git("update-ref", "HEAD", head)
+            result = self.run_cli("context", "--task", TASK, "--since", one)
+            return json.loads(result.stdout)["since"]["base"] if not result.returncode else json.loads(result.stderr)["error"]
+
+        a = commit(10**9 + 100)
+        b = commit(10**9 + 10, a)
+        head, other = commit(10**9 + 200, b), commit(10**9, b, a)
+        self.assertEqual(base(other, head), b)
+        self.assertEqual(base(head, other), b)
+        random = Random(7)
+        several = 0
+        for number in range(80):
+            commits = []
+            for i in range(random.randint(3, 12)):
+                parents = random.sample(commits[-4:], min(len(commits), random.choice((0, 1, 2, 2, 2, 3)) if i > 2 else i > 0))
+                commits.append(commit(10**9 + (random.randint(0, 50) if number % 3 else i * 10), *parents))
+            for _ in range(3):
+                one, head = random.sample(commits[-5:], 2)
+                want = subprocess.run(["git", "merge-base", "--all", one, head], cwd=self.root, env=self.env, capture_output=True, text=True).stdout.split()
+                several += len(want) > 1
+                self.assertIn(base(one, head), want or ["unrelated_history"], number)
+        self.assertGreater(several, 5)
+
+    def test_packed_refs_that_cannot_be_read_are_a_problem_of_the_history(self):
+        self.branch()
+        packed = self.root / ".git" / "packed-refs"
+        outside = self.base / "refs"
+        outside.write_text("")
+        packed.symlink_to(outside)
+        error = self.refused("--since", "v1")
+        self.assertEqual(error["error"], "history_unavailable")
+        self.assertNotIn("help", error)
+        packed.unlink()
+        packed.write_bytes(b"# x\n" * (5 << 20))
+        self.assertEqual(self.refused("--since", "v1")["error"], "history_limit")
+        self.cli("context", "--task", TASK, "--since", "refs/heads/main")
+
+    def test_the_default_mode_can_be_named_without_a_ref(self):
+        self.branch()
+        plain = self.cli("context", "--task", TASK)
+        self.assertEqual(self.cli("context", "--task", TASK, "--since-mode", "prefer"), plain)
+        self.assertEqual(self.call("context", task=TASK, since_mode="prefer"), plain)
+        self.call("context", task=TASK, since_mode="only", error="invalid_arguments")
+
+    def test_only_holds_for_anchors_too(self):
+        self.branch()
+        only = ("--task", TASK, "--since", "main", "--since-mode", "only")
+        packet = self.cli("context", *only, "--anchor", "a.py", "--anchor", "c.py")
+        self.assertEqual(set(self.paths(packet)), {"c.py", "d.py"})
+        self.assertTrue(any("did not change" in text for text in packet["unknowns"]), packet["unknowns"])
+        self.assertFalse(any("did not change" in text for text in self.cli("context", *only, "--anchor", "c.py")["unknowns"]))
+        packet = self.cli("context", *only, "--anchor", "a.py", "--view", "symbol_history")
+        self.assertLessEqual(set(self.paths(packet)), {"c.py", "d.py"})
+        self.assertIn("a.py", self.paths(self.cli("context", *only[:4], "--anchor", "a.py")))
 
 
 if __name__ == "__main__":

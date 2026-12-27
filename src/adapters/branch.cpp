@@ -6,7 +6,9 @@
 #include <array>
 #include <functional>
 #include <queue>
+#include <set>
 #include <sstream>
+#include <utility>
 
 // Reads only `.git/HEAD`, refs, `packed-refs` and `objects`. Runs no program, and reads no Git config, so nothing in a
 // repository can name a command, a filter or a remote to fetch from.
@@ -82,6 +84,17 @@ class History {
         }
     }
 
+    string packed_refs() const {
+        try {
+            return read_local(root, ".git/packed-refs", 16 << 20).value_or("");
+        } catch (const Error& error) {
+            // These say what to do about a file of the project, and this is not one.
+            const string_view code = error.what();
+            if (code == "snapshot_changed") throw;
+            throw Error(code == "file_limit" ? "history_limit" : "history_unavailable");
+        }
+    }
+
     // The value of a ref in full, following symbolic ones.
     std::optional<string> value(string ref) {
         for (int depth = 0; depth < 5; ++depth) {
@@ -89,7 +102,7 @@ class History {
             if (!text) {
                 if (!packed) {
                     packed.emplace();
-                    std::istringstream lines(read_local(root, ".git/packed-refs", 16 << 20).value_or(""));
+                    std::istringstream lines(packed_refs());
                     for (string line; std::getline(lines, line);)
                         if (line.size() > 41 && line[40] == ' ') packed->insert_or_assign(line.substr(41), line.substr(0, 40));
                 }
@@ -177,41 +190,72 @@ public:
         return id;
     }
 
-    // The latest commit that both can reach.
+    // The commit from which both started, as Git finds it: one that both reach, and that no other such commit reaches. The
+    // time in a commit is only a guide for the order, because it can be wrong.
     git_oid common(const git_oid& one, const git_oid& other) {
         if (git_oid_equal(&one, &other)) return one;
+        constexpr int both = 3, stale = 4;      // Stale is everything that a common commit reaches.
+        struct Seen { int marks = 0; git_time_t time = 0; bool waiting = false; };
         struct Item { git_time_t time; git_oid id; };
         auto later = [](const Item& a, const Item& b) {
             return a.time != b.time ? a.time < b.time : git_oid_cmp(&a.id, &b.id) < 0;
         };
         std::priority_queue<Item, std::vector<Item>, decltype(later)> queue(later);
-        std::map<git_oid, int, Less> seen;
+        std::map<git_oid, Seen, Less> seen;
+        std::set<git_oid, Less> found;
+        size_t open = 0, read = 0;      // Open is how many wait that are not stale.
         bool cut = false;
-        auto reach = [&](const git_oid& id, int side) {
-            auto& sides = seen[id];
-            if ((sides | side) == sides) return;
-            size_t size = 0;
-            git_object_t kind{};
-            if (!sides && git_odb_read_header(&size, &kind, store.odb(), &id) < 0) {
-                cut = true;
-                seen.erase(id);
-                return;
+        auto reach = [&](const git_oid& id, int marks) {
+            auto [entry, added] = seen.try_emplace(id);
+            auto& commit_seen = entry->second;
+            if ((commit_seen.marks | marks) == commit_seen.marks) return;
+            if (added) {
+                size_t size = 0;
+                git_object_t kind{};
+                if (git_odb_read_header(&size, &kind, store.odb(), &id) < 0) {
+                    cut = true;
+                    seen.erase(entry);
+                    return;
+                }
+                commit_seen.time = git_commit_time(commit(id).get());
             }
-            sides |= side;
-            queue.push({git_commit_time(commit(id).get()), id});
+            if (commit_seen.waiting && !(commit_seen.marks & stale)) --open;
+            commit_seen.marks |= marks;
+            if (!(commit_seen.marks & stale)) ++open;
+            else found.erase(id);
+            if (!std::exchange(commit_seen.waiting, true)) queue.push({commit_seen.time, id});
+        };
+        auto step = [&] {
+            const auto id = queue.top().id;
+            queue.pop();
+            auto& now = seen.at(id);
+            now.waiting = false;
+            int marks = now.marks;
+            if (!(marks & stale)) {
+                --open;
+                if (marks == both) {
+                    found.insert(id);
+                    marks |= stale;
+                }
+            }
+            const auto from = commit(id);
+            for (unsigned i = 0; i < git_commit_parentcount(from.get()); ++i) reach(*git_commit_parent_id(from.get(), i), marks);
         };
         reach(one, 1);
         reach(other, 2);
-        size_t read = 0;
-        while (!queue.empty()) {
-            const auto id = queue.top().id;
-            queue.pop();
-            const int sides = seen.at(id);
-            if (sides == 3) return id;
+        while (open) {
             if (++read > most_commits) throw Error("history_limit");
-            const auto from = commit(id);
-            for (unsigned i = 0; i < git_commit_parentcount(from.get()); ++i) reach(*git_commit_parent_id(from.get(), i), sides);
+            step();
         }
+        // One of several can still reach another one, if the times are wrong. In a history too long to know, the latest is
+        // close enough: an older one only makes more files count as changed.
+        try {
+            while (found.size() > 1 && !queue.empty() && ++read <= most_commits) step();
+        } catch (const Error& error) {
+            if (string_view(error.what()) != "history_limit") throw;
+        }
+        if (!found.empty())
+            return *std::ranges::max_element(found, [&](const git_oid& a, const git_oid& b) { return later({seen.at(a).time, a}, {seen.at(b).time, b}); });
         if (cut) absent();
         throw Error("unrelated_history");
     }
