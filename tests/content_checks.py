@@ -1,5 +1,6 @@
 """Every query reads and hashes every eligible file. These tests cover the one thing that may be
-skipped: repeating the secret and content checks on bytes that already passed them.
+skipped: repeating the secret and content checks on unchanged bytes that already passed them,
+or that were excluded under the same rules.
 
 Skips are read from the counters printed with BRANCHLORE_PROFILE, never from timing.
 BRANCHLORE_FULL_CHECKS=1 repeats every check. Set BRANCHLORE_PREVIOUS_EXE to a build of 61e69f9b or
@@ -692,6 +693,90 @@ class ContentChecks(unittest.TestCase):
         self.assertNotIn(TOKEN.encode(), self.blob())
         spans = self.sql("SELECT body FROM spans")
         self.assertFalse(any(marker in body or TOKEN in body for (body,) in spans))
+
+    def test_full_checks_recheck_a_cached_excluded_file(self):
+        hidden = self.root / "hidden.txt"
+        hidden.write_text(f"value {TOKEN}\n")
+        self.count += 1
+        self.search()
+        _, warm = self.search()
+        self.assertEqual(warm, {"scan": (self.count, self.count, 0), "verify": (self.count, self.count, 0)})
+        _, full = self.search(full=True)
+        self.assertEqual(full, {"scan": (self.count, 0, self.count), "verify": (self.count, 0, self.count)})
+        self.assertIn("hidden.txt", self.excluded_rows())
+        self.assertNotIn(TOKEN.encode(), self.blob())
+
+    def test_schema_v5_without_excluded_cache_is_created(self):
+        hidden = self.root / "hidden.txt"
+        hidden.write_text(f"value {TOKEN}\n")
+        self.count += 1
+        if PREVIOUS:
+            subprocess.run(self.command("status", exe=PREVIOUS), check=True, capture_output=True, timeout=30)
+        else:
+            self.search()
+            self.sql("DROP TABLE excluded_cache")
+        names = {row[0] for row in self.sql("SELECT name FROM sqlite_master WHERE type='table'")}
+        self.assertNotIn("excluded_cache", names)
+        self.assertEqual(self.sql("PRAGMA user_version"), [(5,)])
+        out, seen = self.search()
+        self.assertNotIn("hidden.txt", out)
+        self.assertNotIn(TOKEN, out)
+        self.assertEqual(self.sql("PRAGMA user_version"), [(5,)])
+        self.assertEqual([row[1] for row in self.sql("PRAGMA table_info(excluded_cache)")],
+                         ["path", "content_sha256", "reason", "rule", "line", "rules_hash"])
+        self.assertEqual(self.excluded_rows()["hidden.txt"][0], sha(hidden.read_bytes()))
+        _, warm = self.search()
+        self.assertEqual(warm["scan"][2], 0)
+        self.assertNotIn(TOKEN.encode(), self.blob())
+
+    def test_excluded_bytes_changed_between_scan_and_verify(self):
+        hidden = self.root / "hidden.txt"
+        hidden.write_text(f"value {TOKEN}\n")
+        self.count += 1
+        self.search()
+
+        def now_passes():
+            hidden.write_text("listed_names\n")
+
+        code, out, errors = self.confirm("rebuild", before=now_passes)
+        self.assertNotEqual(code, 0)
+        self.assertFalse(out)
+        self.assertIn(b"snapshot_changed", errors)
+        self.assertNotIn("hidden.txt", self.stored())
+
+        hidden.write_text(f"value {TOKEN}\n")
+        self.search()
+        other = "gh" + "p_" + "B" * 36
+
+        def still_excluded():
+            hidden.write_text(f"value {other}\n")
+
+        code, out, errors = self.confirm("rebuild", before=still_excluded)
+        self.assertEqual(code, 0, errors)
+        self.assertNotIn(TOKEN.encode(), self.blob())
+        self.assertNotIn(other.encode(), self.blob())
+        listed = json.loads(subprocess.check_output(
+            self.command("status", "--excluded"), text=True, timeout=30))
+        self.assertIn({"path": "hidden.txt", "reason": "secret", "rule": "github_token", "line": 1},
+                      listed["excluded_entries"])
+        self.assertEqual(self.excluded_rows()["hidden.txt"][0], sha(hidden.read_bytes()))
+
+    def test_renamed_excluded_file_prunes_the_old_path(self):
+        hidden = self.root / "hidden.txt"
+        renamed = self.root / "moved.txt"
+        hidden.write_text(f"value {TOKEN}\n")
+        self.count += 1
+        self.search()
+        self.assertIn("hidden.txt", self.excluded_rows())
+        hidden.rename(renamed)
+        out, seen = self.search()
+        self.assertNotIn("hidden.txt", out)
+        self.assertNotIn("moved.txt", out)
+        self.assertNotIn(TOKEN, out)
+        self.assertNotIn("hidden.txt", self.excluded_rows())
+        self.assertEqual(self.excluded_rows()["moved.txt"][0], sha(renamed.read_bytes()))
+        self.assertEqual(seen["scan"][0], self.count)
+        self.assertNotIn(TOKEN.encode(), self.blob())
 
     def test_concurrent_queries_agree(self):
         self.search()
