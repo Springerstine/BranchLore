@@ -228,6 +228,24 @@ class Stats(ProjectTest):
         with sqlite3.connect(next(self.state.glob("*/index.sqlite"))) as db:
             self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 5)
 
+    def test_a_locked_file_does_not_hold_back_an_answer(self):
+        self.ask()
+        db = sqlite3.connect(self.file, isolation_level=None)
+        self.addCleanup(db.close)
+        db.execute("BEGIN EXCLUSIVE")
+        # Each of these waits for the file. The answer to the first request must not wait for all of them.
+        for name, params, error in (("tools/list", {}, None), ("tools/call", {"name": "none"}, "invalid_tool")):
+            with self.subTest(name):
+                messages = [("initialize", {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "t", "version": "1"}}),
+                            ("tools/call", {"name": "context", "arguments": {"task": "needle_function"}})] + [(name, params)] * 60
+                lines = [{"id": i, "method": method, "params": value} for i, (method, value) in enumerate(messages)]
+                lines.insert(1, {"method": "notifications/initialized"})
+                result = subprocess.run(self.command("mcp"), capture_output=True, timeout=60, text=True,
+                                        input="".join(json.dumps({"jsonrpc": "2.0", **line}) + "\n" for line in lines))
+                order = [json.loads(line)["id"] for line in result.stdout.splitlines()]
+                self.assertEqual(sorted(order), list(range(62)))
+                self.assertLess(order.index(1), 45, order)
+
 
 if __name__ == "__main__":
     unittest.main()

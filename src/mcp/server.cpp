@@ -123,7 +123,8 @@ void serve(const Project& project) {
     std::cin.tie(nullptr);
     string line;
     while (std::getline(std::cin, line)) {
-        std::lock_guard lock(mutex);
+        // Counts are stored without it, because another process can make that wait and the worker needs it to answer.
+        std::unique_lock lock(mutex);
         if (line.size() > 65536) {
             send(nullptr, failure(-32600, "request_too_large"));
             continue;
@@ -181,19 +182,25 @@ void serve(const Project& project) {
         } else if (state != State::ready) {
             send(*id, failure(-32002, "not_initialized"));
         } else if (method == "tools/list") {
-            usage.add("tools/list", send(*id, {{"result", object{{"tools", tool_list(project)}}}}), false, {});
+            const auto sent = send(*id, {{"result", object{{"tools", tool_list(project)}}}});
+            lock.unlock();
+            usage.add("tools/list", sent, false, {});
         } else if (method == "tools/call") {
             auto* op = find_tool(params, project.compact);
             if (!op) {
                 string names;
                 for (const auto& tool : tool_list(project))
                     names += (names.empty() ? "" : ", ") + string(tool.at("name").as_string());
-                usage.add("tools/call", send(*id, refusal(UsageError("invalid_tool", "Call one of these tools with an object of arguments: " +
-                                                                                     names + "."), nullptr, project)), true, {});
+                const auto sent = send(*id, refusal(UsageError("invalid_tool", "Call one of these tools with an object of arguments: " +
+                                                                               names + "."), nullptr, project));
+                lock.unlock();
+                usage.add("tools/call", sent, true, {});
                 continue;
             }
             if (calls.size() >= 32) {
-                usage.add(op->name, send(*id, failure(-32000, "busy")), true, {});
+                const auto sent = send(*id, failure(-32000, "busy"));
+                lock.unlock();
+                usage.add(op->name, sent, true, {});
             } else {
                 auto* args = params.if_contains("arguments");
                 calls.push_back({*id, op, args ? std::move(args->as_object()) : object{}});
