@@ -3,6 +3,7 @@
 
 #include <condition_variable>
 #include <deque>
+#include <exception>
 #include <iostream>
 #include <mutex>
 #include <thread>
@@ -15,6 +16,23 @@ using json::value;
 
 object failure(int code, const char* message) {
     return {{"error", object{{"code", code}, {"message", message}}}};
+}
+
+constexpr size_t max_request = 65536;
+
+// Reads one line and never keeps more than `max_request` bytes. Extra bytes are discarded up to the newline.
+bool read_request(string& line, bool& over) {
+    line.clear();
+    over = false;
+    while (true) {
+        const int c = std::cin.get();
+        if (c == std::char_traits<char>::eof()) return over || !line.empty();
+        if (c == '\n') return true;
+        if (!over) {
+            if (line.size() < max_request) line.push_back(static_cast<char>(c));
+            else over = true;
+        }
+    }
 }
 
 // Returns how many bytes it sent.
@@ -127,18 +145,20 @@ void serve(const Project& project) {
     });
     std::cin.tie(nullptr);
     string line;
-    while (std::getline(std::cin, line)) {
+    bool over = false;
+    while (read_request(line, over)) {
+      try {
         // Counts are stored without it, because another process can make that wait and the worker needs it to answer.
         std::unique_lock lock(mutex);
         if (line.ends_with('\r')) line.pop_back();
-        if (line.size() > 65536) {
+        if (over) {
             send(nullptr, failure(-32600, "request_too_large"));
             continue;
         }
         boost::system::error_code ec;
         auto request = json::parse(line, ec);
         if (ec || !request.is_object()) {
-            send(nullptr, ec ? failure(-32700, "parse_error") : failure(-32600, "invalid_request"));
+            send(nullptr, ec ? failure(-32700, "The request is not valid JSON.") : failure(-32600, "invalid_request"));
             continue;
         }
         const auto& rpc = request.as_object();
@@ -215,6 +235,14 @@ void serve(const Project& project) {
         } else {
             send(*id, failure(-32601, "method_not_found"));
         }
+      } catch (const std::exception&) {
+        // A fault while reading or answering. Its text can hold anything, so it is not repeated.
+        try {
+            std::lock_guard lock(mutex);
+            send(nullptr, refusal(Error("internal_error"), nullptr, project));
+        } catch (const std::exception&) {
+        }
+      }
     }
     {
         std::lock_guard lock(mutex);

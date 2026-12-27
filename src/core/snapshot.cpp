@@ -12,6 +12,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
+#include <optional>
 #include <set>
 
 namespace lore {
@@ -1161,7 +1162,14 @@ void walk(Descriptor& owner, const string& base, Walk& w, Inventory& inv) {
         }
         if (dir) {
             Descriptor child(lore_openat(directory, name.c_str(), O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC | O_RDONLY));
-            if (child.fd < 0) throw Error("blocked_path");
+            if (child.fd < 0) {
+                // A folder that cannot be opened is left out. Its contents are not listed, so nothing unread is indexed.
+                if (errno == EACCES || errno == EPERM) {
+                    exclude("unreadable");
+                    continue;
+                }
+                throw Error("blocked_path");
+            }
             if (lore_fstatat(child.fd, ".git", &st, AT_SYMLINK_NOFOLLOW) == 0) {
                 exclude("nested_repository");
             } else {
@@ -1179,8 +1187,17 @@ void walk(Descriptor& owner, const string& base, Walk& w, Inventory& inv) {
             skip("too_large");
             continue;
         }
-        auto text = read_entry(directory, name, limit);
-        if (!text) throw Error("snapshot_changed");
+        Descriptor file(lore_openat(directory, name.c_str(), O_RDONLY | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC));
+        if (file.fd < 0) {
+            if (errno == ENOENT) throw Error("snapshot_changed");
+            // Permission denied is not a path-escape. The file is excluded unread, so its bytes are never indexed.
+            if (errno == EACCES || errno == EPERM) {
+                exclude("unreadable");
+                continue;
+            }
+            throw Error("blocked_path");
+        }
+        auto text = std::optional<string>(read_file(file.fd, limit));
         auto sha256 = digest(*text);
         ++w.hashed;
         if (w.expected) {

@@ -390,6 +390,21 @@ class SecretFilter(unittest.TestCase):
         found = json.loads(self.run_cli("context", "--task", WORDS, "--budget-bytes", "8192"))["evidence"]
         self.assertEqual([entry["path"] for entry in found], ["a.go"])
 
+    def test_failed_context_still_erases_what_is_now_excluded(self):
+        target = self.root / "a.go"
+        plain, hidden = f'other := "{WORDS}"\n', f'{PASS} := "{WORDS}"\n'
+        target.write_text(plain)
+        (self.root / "b.go").write_text("package main\n")
+        self.run_cli("index")
+        self.assertGreater(self.leftovers(WORDS), 0)
+        target.write_text(hidden)
+        result = subprocess.run([EXE, "context", "--task", WORDS, "--budget-bytes", "1",
+                                 "--root", str(self.root), "--state-dir", str(self.state)],
+                                capture_output=True, text=True, timeout=30)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("budget_too_small", result.stderr)
+        self.assertEqual(self.leftovers(WORDS), 0)
+
     def test_newly_excluded_file_leaves_no_text(self):
         self.excluded_later(EXE)
 

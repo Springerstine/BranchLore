@@ -76,7 +76,10 @@ class ContentChecks(unittest.TestCase):
 
     def counters(self, errors):
         found = re.findall(r"^profile_checks phase=(\w+) hashed=(\d+) skipped=(\d+) checked=(\d+)$", errors, re.M)
-        self.assertEqual([row[0] for row in found], ["scan", "verify"], errors)
+        phases = [row[0] for row in found]
+        # A newly excluded file is verified and committed before the answer, then verified again.
+        self.assertEqual(phases[0], "scan", errors)
+        self.assertTrue(phases[1:] and set(phases[1:]) == {"verify"}, errors)
         seen = {phase: tuple(map(int, rest)) for phase, *rest in found}
         for hashed, skipped, checked in seen.values():
             self.assertEqual(hashed, skipped + checked)
@@ -414,7 +417,7 @@ class ContentChecks(unittest.TestCase):
                 self.search()
                 self.assertEqual(self.warm(), plain)
 
-    def test_unreadable_file_is_refused(self):
+    def test_unreadable_file_is_excluded(self):
         if hasattr(os, "geteuid") and os.geteuid() == 0:
             self.skipTest("root ignores file modes")
         self.warm()
@@ -422,7 +425,21 @@ class ContentChecks(unittest.TestCase):
             subprocess.run(["icacls", str(self.target), "/deny", "Everyone:(R)"], check=True, capture_output=True)
         else:
             self.target.chmod(0)
-        self.search(error="blocked_path")
+        try:
+            status = json.loads(self.status())
+            self.assertGreaterEqual(status["excluded"], 1)
+            out, _ = self.search()
+            self.assertNotIn("check.txt", out)
+            self.assertNotIn("check.txt", self.stored())
+            listed = json.loads(subprocess.check_output(
+                self.command("status", "--excluded"), text=True, timeout=30))
+            self.assertIn({"path": "check.txt", "reason": "unreadable"}, listed["excluded_entries"])
+            self.assertEqual(self.confirm("purge")[0], 0)
+        finally:
+            if os.name == "nt":
+                subprocess.run(["icacls", str(self.target), "/remove:d", "Everyone"], check=True, capture_output=True)
+            else:
+                self.target.chmod(0o644)
 
     # Snapshot
 
