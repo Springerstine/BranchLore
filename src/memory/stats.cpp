@@ -95,6 +95,7 @@ string iso(int64_t seconds) {
 // The columns queries, errors, served, whole and top from column `at`.
 object counts(const Row& row, int at) {
     const auto served = row.count(at + 2), whole = row.count(at + 3), top = row.count(at + 4);
+    if (top > whole) throw Failed{};    // It is a part of it.
     return {{"queries", row.count(at)}, {"errors", row.count(at + 1)}, {"served_bytes", served}, {"served_tokens", served / 4},
             {"baseline_bytes", whole}, {"baseline_tokens", whole / 4}, {"saved_tokens", (whole - served) / 4},
             {"top_file_bytes", top}, {"saved_tokens_top_file", (top - served) / 4}};
@@ -154,16 +155,17 @@ void Usage::add(string_view operation, size_t served, bool error, Quoted quoted)
                 "INSERT INTO sqlite_sequence(name,seq) SELECT 'sessions',CAST((julianday('now')-2440587.5)*86400000 AS INTEGER)*1000+abs(random()%1000);"
                 "PRAGMA user_version=1");
     else if (found != version) return;
+    auto current = session;     // Only kept when all of this is stored. Another server can get the number of a row that is not.
     if (mcp) {
         // The row is gone after a purge, or after many newer sessions.
-        if (!Row(db, "SELECT 1 FROM sessions WHERE id=?1", {session}).next()) session = 0;
+        if (!Row(db, "SELECT 1 FROM sessions WHERE id=?1", {current}).next()) current = 0;
     } else {
         Row last(db, "SELECT id FROM sessions WHERE mcp=0 AND last>?1 ORDER BY id DESC LIMIT 1", {now - pause});
-        session = last.next() ? last.number(0) : 0;
+        current = last.next() ? last.number(0) : 0;
     }
-    if (!session) {
+    if (!current) {
         Row(db, "INSERT INTO sessions(mcp,started,last) VALUES(?1,?2,?2)", {mcp, now}).next();
-        session = sqlite3_last_insert_rowid(db.get());
+        current = sqlite3_last_insert_rowid(db.get());
         db.exec("UPDATE total SET sessions=sessions+1");
         // Old sessions stay part of the totals.
         Row(db, "DELETE FROM sessions WHERE id<=(SELECT max(id) FROM sessions)-?1", {kept}).next();
@@ -173,8 +175,9 @@ void Usage::add(string_view operation, size_t served, bool error, Quoted quoted)
     Row(db, "INSERT OR IGNORE INTO operations(name) VALUES(?1)", {}, operation).next();
     Row(db, "UPDATE operations SET " BRANCHLORE_ADD " WHERE name=?6", values, operation).next();
     Row(db, "UPDATE sessions SET last=?6," BRANCHLORE_ADD " WHERE id=?7",
-        {answers(operation), error, static_cast<int64_t>(served), quoted.all, quoted.first, now, session}).next();
+        {answers(operation), error, static_cast<int64_t>(served), quoted.all, quoted.first, now, current}).next();
     db.exec("COMMIT");
+    session = current;
 } catch (...) {
 }
 

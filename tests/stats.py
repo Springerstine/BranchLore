@@ -119,19 +119,44 @@ class Stats(ProjectTest):
             child.communicate(timeout=20)
         self.assertGreaterEqual(self.cli("stats")["total"]["queries"], 5)
 
-    def test_a_server_does_not_add_to_the_session_of_another(self):
-        def ask(server, number):
-            server.stdin.write(json.dumps({"jsonrpc": "2.0", "id": number, "method": "tools/call",
-                                           "params": {"name": "context", "arguments": {"task": "needle_function"}}}) + "\n")
-            server.stdin.flush()
-            self.assertIn("result", json.loads(server.stdout.readline()))
-            time.sleep(0.2)      # The count is written after the answer.
+    @contextlib.contextmanager
+    def server(self):
         with subprocess.Popen(self.command("mcp"), stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as server:
             server.stdin.write(json.dumps({"jsonrpc": "2.0", "id": 0, "method": "initialize", "params": {
                 "protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "t", "version": "1"}}}) + "\n")
             server.stdin.write('{"jsonrpc":"2.0","method":"notifications/initialized"}\n')
             server.stdin.flush()
             server.stdout.readline()
+            yield server
+            server.stdin.close()
+            server.wait(20)
+
+    def ask_server(self, server, number):
+        server.stdin.write(json.dumps({"jsonrpc": "2.0", "id": number, "method": "tools/call",
+                                       "params": {"name": "context", "arguments": {"task": "needle_function"}}}) + "\n")
+        server.stdin.flush()
+        self.assertIn("result", json.loads(server.stdout.readline()))
+        time.sleep(0.2)      # The count is written after the answer.
+
+    def test_a_session_that_could_not_be_stored_is_not_used_again(self):
+        self.ask()
+        db = sqlite3.connect(self.file, isolation_level=None)
+        self.addCleanup(db.close)
+        with self.server() as one, self.server() as two:
+            db.execute("BEGIN")
+            db.execute("SELECT * FROM total").fetchall()
+            self.ask_server(one, 1)     # A reader lets it write, and not finish.
+            db.execute("COMMIT")
+            self.assertEqual(db.execute("SELECT queries,sessions FROM total").fetchall(), [(1, 1)])
+            self.ask_server(two, 1)
+            self.ask_server(one, 2)
+            self.ask_server(one, 3)
+        self.assertEqual(db.execute("SELECT queries FROM sessions WHERE mcp=1 ORDER BY id").fetchall(), [(1,), (2,)])
+        self.assertEqual(db.execute("SELECT queries,sessions FROM total").fetchall(), [(4, 3)])
+
+    def test_a_server_does_not_add_to_the_session_of_another(self):
+        ask = self.ask_server
+        with self.server() as server:
             ask(server, 1)
             self.file.unlink()      # What a purge does.
             self.ask()
@@ -143,8 +168,6 @@ class Stats(ProjectTest):
             ask(server, 3)
             sessions = self.cli("stats")["sessions"]
             self.assertEqual(sorted((s["source"], s["queries"]) for s in sessions), [("cli", 1), ("mcp", 1)])
-            server.stdin.close()
-            server.wait(20)
 
     def test_sessions_end_after_a_pause_and_old_ones_stay_in_the_total(self):
         self.ask()
@@ -218,6 +241,10 @@ class Stats(ProjectTest):
                         db.execute(f"UPDATE {table} SET {column}={value}")
                     report = self.cli("stats")
                     self.assertEqual((report["available"], report.get("reason")), (False, "statistics_unreadable"))
+        self.file.write_bytes(good)
+        with contextlib.closing(sqlite3.connect(self.file, isolation_level=None)) as db:
+            db.execute("UPDATE total SET top=whole+100")    # The first file is one of them all.
+        self.assertEqual(self.cli("stats")["reason"], "statistics_unreadable")
         # Counting goes on, and an answer never depends on it.
         self.assertEqual(json.loads(self.ask().stdout)["evidence"][0]["path"], want)
         self.file.write_bytes(good)
