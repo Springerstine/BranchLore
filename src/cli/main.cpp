@@ -2,8 +2,6 @@
 #include "memory/memory.hpp"
 #include "memory/stats.hpp"
 
-#include <cstdint>
-#include <cstdio>
 #include <cstdlib>
 #include <fstream>
 #include <iostream>
@@ -11,30 +9,6 @@
 #include <sys/stat.h>
 
 namespace lore {
-namespace {
-// Writes the same JSON without raw control, direction or other characters that could change what a terminal shows.
-string ascii(const string& text) {
-    string result;
-    auto escape = [&](uint32_t unit) {
-        char buffer[16];
-        std::snprintf(buffer, sizeof buffer, "\\u%04x", static_cast<unsigned>(unit));
-        result += buffer;
-    };
-    for (size_t i = 0; i < text.size(); ) {
-        const auto lead = static_cast<unsigned char>(text[i++]);
-        if (lead < 0x7f) { result += static_cast<char>(lead); continue; }
-        uint32_t code = lead < 0x80 ? lead : lead < 0xe0 ? lead & 0x1f : lead < 0xf0 ? lead & 0x0f : lead & 0x07;
-        while (i < text.size() && (static_cast<unsigned char>(text[i]) & 0xc0) == 0x80)
-            code = code << 6 | (static_cast<unsigned char>(text[i++]) & 0x3f);
-        if (code < 0x10000) escape(code);
-        else {
-            escape(0xd800 + ((code - 0x10000) >> 10));
-            escape(0xdc00 + ((code - 0x10000) & 0x3ff));
-        }
-    }
-    return result;
-}
-}
 
 // Where a command that could not be read is counted, if it named a command and a project that was used before. A
 // mistake must not make a state folder, so this never creates one.
@@ -140,7 +114,7 @@ int main(int argc, char** argv) {
     const lore::Operation* op = nullptr;
     std::optional<lore::Usage> usage;
     auto report = [&](const lore::Error& error) {
-        const auto text = boost::json::serialize(lore::problem(error, op, lore::Project{}, false));
+        const auto text = lore::ascii(boost::json::serialize(lore::problem(error, op, lore::Project{}, false)));
         std::cerr << text << '\n';
         if (!op) try {
             if (const auto project = lore::used_before(argc, argv, op)) usage.emplace(*project, false);

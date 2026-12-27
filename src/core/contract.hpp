@@ -67,6 +67,8 @@ Project configure(Project, const json::object& settings);
 string help_text(const Operation*);
 json::object help_json(const Operation* only = nullptr);
 json::object tool_schema(const Operation&, const Project&);
+// Writes the same JSON without raw control, direction or other characters that could change what a terminal shows.
+string ascii(const string& json);
 // What to send for a failed request.
 json::object problem(const Error&, const Operation*, const Project&, bool mcp);
 }

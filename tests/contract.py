@@ -103,7 +103,9 @@ class ContractTest(ProjectTest):
                             failure = json.loads(result.stderr)
                             self.assertEqual(failure["parameter"], option["flag"])
                             self.assertIn(option["flag"], failure["valid_flags"])
-                            self.assertLess(failure["minimum"], failure["maximum"])
+                            schema = option["schema"]
+                            schema = schema["properties"]["bytes"] if option["flag"] == "--budget-bytes" else schema
+                            self.assertEqual((failure["minimum"], failure["maximum"]), (schema["minimum"], schema["maximum"]))
         self.assertLessEqual({"--budget-bytes", "--budget-tokens", "--around", "--impact-hops"}, seen)
 
     def test_mcp_refuses_values_outside_the_schema(self):

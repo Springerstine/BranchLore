@@ -101,7 +101,7 @@ class Stats(ProjectTest):
         for i in range(40):
             self.write(f"more{i}.py", BIG * 20)
         replies = self.session([("tools/call", {"name": "context", "arguments": {"task": "needle_function"}})] * 60)
-        busy = sum(reply.get("error", {}).get("message") == "busy" for reply in replies)
+        busy = sum(reply.get("error", {}).get("data", {}).get("error") == "busy" for reply in replies)
         self.assertGreater(busy, 0)
         report = self.cli("stats")
         self.assertEqual((report["operations"]["context"]["queries"], report["operations"]["context"]["errors"]), (60, busy))

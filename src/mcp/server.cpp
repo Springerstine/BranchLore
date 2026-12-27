@@ -21,7 +21,8 @@ object failure(int code, const char* message) {
 size_t send(const value& id, object response) {
     response["jsonrpc"] = "2.0";
     response["id"] = id;
-    const auto line = json::serialize(response);
+    // An error can name a folder, whose name can hold any character.
+    const auto line = response.contains("error") ? ascii(json::serialize(response)) : json::serialize(response);
     std::cout << line << '\n' << std::flush;
     return line.size() + 1;
 }
@@ -202,7 +203,7 @@ void serve(const Project& project) {
                 continue;
             }
             if (calls.size() >= 32) {
-                const auto sent = send(*id, failure(-32000, "busy"));
+                const auto sent = send(*id, refusal(Error("busy"), op, project));
                 lock.unlock();
                 usage.add(op->name, sent, true, {});
             } else {

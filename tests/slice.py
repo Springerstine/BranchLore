@@ -405,6 +405,20 @@ class SliceTest(ProjectTest):
             self.write(name, "#" + "**/" * 9 + "\n" + "**/" * 5 + "q\n**/*.log/**\n")
             self.cli("status")
 
+    def test_an_ignore_file_is_named_without_raw_characters(self):
+        folder = "right\u202eleft\x7f\x1b[31m \u00e9"
+        self.write(folder + "/.gitignore", "**/" * 6 + "q\n")
+        subprocess.run(["git", "init", "-q", self.root], check=True)
+        out = self.run_cli("status").stderr
+        self.assertTrue(out.isascii() and out.decode()[:-1].isprintable(), out)
+        self.assertEqual(json.loads(out)["path"], folder + "/.gitignore")
+        call = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "context", "arguments": {"task": "x"}}}
+        start = {"jsonrpc": "2.0", "id": 0, "method": "initialize", "params": {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "t", "version": "1"}}}
+        lines = [start, {"jsonrpc": "2.0", "method": "notifications/initialized"}, call]
+        out = subprocess.run(self.command("mcp"), input="".join(json.dumps(line) + "\n" for line in lines).encode(), capture_output=True, timeout=30).stdout
+        self.assertTrue(out.isascii() and all(line.isprintable() for line in out.decode().splitlines()), out)
+        self.assertEqual(json.loads(out.splitlines()[-1])["error"]["data"]["path"], folder + "/.gitignore")
+
     def test_lines_that_libgit2_would_join(self):
         # It reads a line that ends in a backslash together with the next one, which has a limit of its own.
         shapes = {"stack": "[n\\\n#]/" + "**/" * 100000 + "q\n", "time": ("**/" * 5 + "[n\\\n]/") * 40 + "q\n",

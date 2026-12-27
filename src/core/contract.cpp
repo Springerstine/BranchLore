@@ -3,6 +3,8 @@
 
 #include <algorithm>
 #include <charconv>
+#include <cstdint>
+#include <cstdio>
 #include <set>
 
 namespace lore {
@@ -666,8 +668,8 @@ object problem(const Error& failure, const Operation* op, const Project& project
             {"budget_too_small", "Not even one result fits. Raise the budget or narrow the request."},
             {"blocked_path", "A path is not available here. It must be project-relative, without \"..\" or a leading dot, "
                              "and name an indexed file."},
-            {"extraction_limit", "This name was not found, but not all of the source was read, because there is too much of it. Give "
-                                 "the path of its file, or read it by line."},
+            {"extraction_limit", "This name was not found, but not all of the source was read, because there is too much of it or "
+                                 "a file is too large. Give the path of its file, or read it by line."},
             {"invalid_arguments", "These arguments do not fit together."},
             {"invalid_budget", "The budget is outside its range."},
             {"invalid_scope", "The scope must be a project-relative directory with at least one indexed file."},
@@ -711,8 +713,9 @@ object problem(const Error& failure, const Operation* op, const Project& project
     if (!op) return result;
     if (code == "invalid_budget" || code == "budget_too_small") {
         if (use_of(*op, [](const Use& u) { return u.parameter == &budget; })) {
-            result["minimum"] = budget.least;
-            result["maximum"] = budget.most;
+            // The option that is wrong can have a limit of its own.
+            result.emplace("minimum", budget.least);
+            result.emplace("maximum", budget.most);
         }
     }
     if (code == "invalid_arguments" || code == "invalid_budget" || code == "duplicate_argument")
@@ -720,6 +723,28 @@ object problem(const Error& failure, const Operation* op, const Project& project
     // Only a person is told how to list what is excluded.
     if (!mcp && code == "blocked_path") result["help"] = "repomem status --excluded";
     if (!mcp && code != "invalid_ignore" && dynamic_cast<const UsageError*>(&failure)) result["help"] = "repomem " + string(op->name) + " --help";
+    return result;
+}
+
+string ascii(const string& text) {
+    string result;
+    auto escape = [&](uint32_t unit) {
+        char buffer[16];
+        std::snprintf(buffer, sizeof buffer, "\\u%04x", static_cast<unsigned>(unit));
+        result += buffer;
+    };
+    for (size_t i = 0; i < text.size(); ) {
+        const auto lead = static_cast<unsigned char>(text[i++]);
+        if (lead < 0x7f) { result += static_cast<char>(lead); continue; }
+        uint32_t code = lead < 0x80 ? lead : lead < 0xe0 ? lead & 0x1f : lead < 0xf0 ? lead & 0x0f : lead & 0x07;
+        while (i < text.size() && (static_cast<unsigned char>(text[i]) & 0xc0) == 0x80)
+            code = code << 6 | (static_cast<unsigned char>(text[i++]) & 0x3f);
+        if (code < 0x10000) escape(code);
+        else {
+            escape(0xd800 + ((code - 0x10000) >> 10));
+            escape(0xdc00 + ((code - 0x10000) & 0x3ff));
+        }
+    }
     return result;
 }
 }
