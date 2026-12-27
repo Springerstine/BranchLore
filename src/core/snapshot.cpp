@@ -16,6 +16,8 @@
 #include <cstdlib>
 #include <fstream>
 #include <set>
+#include <utility>
+#include <vector>
 
 namespace lore {
 namespace {
@@ -385,9 +387,42 @@ bool source_reference(string_view value) {
     if (lookup_form(value)) return true;
     if (random_part(value)) return false;
     if (member_ref(value) && value.find('.') != string_view::npos) return true;
+    // A template interpolation of a name, such as ${event.payload.token}, is a reference.
+    if (value.starts_with("${")) {
+        const auto close = value.find('}');
+        if (close != string_view::npos && close > 2) {
+            const auto inside = trim_view(value.substr(2, close - 2));
+            const auto rest = value.substr(close + 1);
+            const bool closers = rest.find_first_not_of(")]}`'\"") == string_view::npos;
+            if (closers && ((member_ref(inside) && inside.find('.') != string_view::npos) || env_name(inside) ||
+                            (ident_name(inside) && ident_has_upper(inside) && !digit_run(inside))))
+                return true;
+        }
+    }
     // Source references keep camelCase/PascalCase names. All-lowercase and
     // snake_case unquoted values are treated as literals, and so are random tokens.
     return ident_name(value) && ident_has_upper(value) && !digit_run(value);
+}
+
+// Last identifier word of a camelCase or snake_case name, in lower case.
+string last_word(string_view value) {
+    if (value.empty()) return {};
+    const auto under = value.rfind('_');
+    if (under != string_view::npos && under + 1 < value.size()) return lower(string(value.substr(under + 1)));
+    size_t i = value.size();
+    while (i && lower_char(value[i - 1])) --i;
+    if (i && i < value.size()) return lower(string(value.substr(i - 1)));
+    return lower(string(value));
+}
+
+// A quoted identifier that names the field, such as 'authToken' for token, is a label rather than a credential.
+bool quoted_field_label(string_view value, string_view key, string_view name) {
+    if (!ident_name(value) || digit_run(value) || random_part(value)) return false;
+    if (!ident_has_upper(value) && value.find('_') == string_view::npos) return false;
+    const auto word = last_word(value);
+    const auto key_word = last_word(key);
+    return word == key_word || word == lower(string(key)) || value == name ||
+           value.ends_with("_" + string(key));
 }
 
 bool reference_value(string value, bool quoted, bool config) {
@@ -433,6 +468,68 @@ string unquoted_assigned_value(const string& text, size_t begin) {
 }
 
 bool blank(char c) { return c == ' ' || c == '\t'; }
+
+// True when a documentation block comment has opened a markdown fence before `pos`.
+bool fence_line(string_view line) {
+    size_t i = 0;
+    while (i < line.size() && (blank(line[i]) || line[i] == '\r')) ++i;
+    if (i < line.size() && line[i] == '*') {
+        ++i;
+        while (i < line.size() && blank(line[i])) ++i;
+    }
+    return line.substr(i).starts_with("```");
+}
+
+// Documentation examples sit on JSDoc-style lines inside a fenced block in a block comment.
+bool doc_example_line(const string& text, size_t pos) {
+    auto line = text.rfind('\n', pos);
+    line = line == none ? 0 : line + 1;
+    while (line < pos && (blank(text[line]) || text[line] == '\r')) ++line;
+    return line < text.size() && text[line] == '*';
+}
+
+std::vector<std::pair<size_t, size_t>> doc_fence_ranges(const string& text) {
+    std::vector<std::pair<size_t, size_t>> ranges;
+    if (text.find("```") == none || text.find("/*") == none) return ranges;
+    for (size_t i = 0; i < text.size(); ) {
+        const auto open = text.find("/*", i);
+        if (open == none) break;
+        const auto close = text.find("*/", open + 2);
+        if (close == none) break;
+        bool fence = false;
+        size_t fence_start = none;
+        for (size_t line = open; line <= close; ) {
+            auto end = text.find('\n', line);
+            if (end == none || end > close) end = close;
+            if (fence_line(string_view(text).substr(line, end - line))) {
+                if (!fence) {
+                    fence = true;
+                    fence_start = end < close ? end + 1 : close;
+                } else {
+                    if (fence_start < line) ranges.emplace_back(fence_start, line);
+                    fence = false;
+                }
+            }
+            if (end >= close) break;
+            line = end + 1;
+        }
+        i = close + 2;
+    }
+    return ranges;
+}
+
+bool in_doc_fence(const std::vector<std::pair<size_t, size_t>>& ranges, const string& text, size_t pos) {
+    if (!doc_example_line(text, pos)) return false;
+    for (const auto& range : ranges)
+        if (pos >= range.first && pos < range.second) return true;
+    return false;
+}
+
+// Password keys stay credentials even in a documentation example. Other keys may use a field-name label.
+bool doc_field_label(string_view value, string_view key, string_view name) {
+    if (key == "password" || key == "passwd" || key == "pwd") return false;
+    return quoted_field_label(value, key, name);
+}
 
 // Which parts of a source file are code, as opposed to comments and strings. Where it is unsure it says that it is not
 // code, so that the stricter rules for text apply.
@@ -649,6 +746,12 @@ class CodeValue {
     const size_t limit;
     bool called = false;
     size_t written = 0;            // The characters in string arguments that could be part of a credential.
+    bool literal_arg = false;      // A call argument that could itself be the credential.
+
+    bool reference_arg(string_view arg) const {
+        if (arg.size() < 8 || arg == name || arg == key || arg.ends_with("_" + string(key))) return true;
+        return source_reference(arg);
+    }
 
     char peek(size_t ahead = 0) const { return i + ahead < limit ? text[i + ahead] : '\0'; }
     bool next(string_view s) const { return text.compare(i, s.size(), s) == 0; }
@@ -704,6 +807,7 @@ class CodeValue {
                 last = string_view(text).substr(begin, i - begin);
                 if (last.size() >= 8 && (!plain_word(last) || digit_char(last[0]) || last.find('-') != string_view::npos))
                     return false;
+                if (!reference_arg(last)) literal_arg = true;
             } else {
                 if (c == '(' || c == '[' || c == '{') calls.push_back(c == '(' ? last : string_view{});
                 else if (c == ')' || c == ']' || c == '}') calls.pop_back();
@@ -714,14 +818,19 @@ class CodeValue {
         return true;
     }
 
-    // Reads type arguments such as <Vec<u8>, &'a str>.
-    bool generic() {
+    // Reads type arguments such as <Vec<u8>, &'a str> or [AppContext].
+    bool generic(char open = '<', char close = '>') {
         int depth = 0;
         do {
             const char c = peek();
-            if (c == '<') ++depth;
-            else if (c == '>') --depth;
-            else if (ident_start(c)) { if (!plain_word(word())) return false; continue; }
+            if (c == open) ++depth;
+            else if (c == close) --depth;
+            else if (ident_start(c)) {
+                const auto type_name = word();
+                if (open == '<') { if (!plain_word(type_name)) return false; }
+                else if (type_name.size() >= 8 && !ident_has_upper(type_name)) return false;
+                continue;
+            }
             else if (c == '\0' || (c == '\'' && !rust)) return false;
             else if (!digit_char(c) && string_view(" ,:&'[]?.").find(c) == string_view::npos) return false;
             ++i;
@@ -799,9 +908,11 @@ class CodeValue {
                 const bool macro = c == '!';
                 i += macro;
                 const size_t begin = i;
+                literal_arg = false;
                 if (!arguments(part)) return false;
-                // A plain call with an argument could be a value with brackets in it.
-                if (!joined && !macro && i - begin > 2) return false;
+                // A plain call with a literal argument could be a value with brackets in it.
+                // Identifier arguments that are themselves names stay ordinary code, such as Some(password).
+                if (!joined && !macro && i - begin > 2 && literal_arg) return false;
                 called = true;
                 part = {};
             } else if (c == '<' && !called) {
@@ -812,8 +923,21 @@ class CodeValue {
                 upper = true;
             } else if (c == '[' && joined) {
                 if (!arguments({})) return false;
+            } else if (c == '[' && (upper || ident_start(peek(1)) || digit_char(peek(1)))) {
+                if (!generic('[', ']')) return false;
+                upper = true;
             } else if ((c == '?' || c == '!') && peek(1) != '=' && peek(1) != c) {
                 ++i;
+            } else if (upper) {
+                size_t at = i;
+                while (at < limit && blank(text[at])) ++at;
+                if (at >= limit || text[at] != '|') break;
+                i = at + 1;
+                space();
+                part = word();
+                if (part.empty() || !plain_word(part)) return false;
+                upper = upper || ident_has_upper(part);
+                continue;
             } else break;
         }
         // Too short for a credential, the same name, or one that ends in the same word.
@@ -898,7 +1022,7 @@ std::optional<string> string_literal(const string& text, size_t i) {
 // Skips a type such as Optional[str] or &'static str and returns the offset after the `=` that follows it, or none.
 size_t after_type(const string& text, size_t i) {
     int depth = 0;
-    for (const size_t end = std::min(text.size(), i + 64); i < end; ++i) {
+    for (const size_t end = std::min(text.size(), i + 128); i < end; ++i) {
         const char c = text[i];
         if (c == '=') {
             if (depth || (i + 1 < text.size() && (text[i + 1] == '=' || text[i + 1] == '>'))) return none;
@@ -914,8 +1038,8 @@ size_t after_type(const string& text, size_t i) {
 
 // True for a literal given to a name around `pos` that ends at `i` in a way that assigned_secret does not read: after `:=` or `=>`,
 // after a type, with a string prefix, in triple quotes or in backticks.
-bool declared_literal(const string& text, size_t pos, size_t i, bool camel, const string& path, CodeParts& parts,
-                      size_t& work) {
+bool declared_literal(const string& text, size_t pos, size_t i, bool camel, string_view key, const string& path,
+                      CodeParts& parts, size_t& work, const std::vector<std::pair<size_t, size_t>>& fences) {
     auto skip = [&]() { while (i < text.size() && blank(text[i])) ++i; };
     auto next = [&](string_view sign) { return text.compare(i, sign.size(), sign) == 0; };
     if (i < text.size() && (text[i] == '"' || text[i] == '\'')) ++i;
@@ -967,6 +1091,9 @@ bool declared_literal(const string& text, size_t pos, size_t i, bool camel, cons
         return ident_name(value) && random_part(value);
     }
     if (literal->size() < 8 || reference_value(*literal, true, false)) return false;
+    if (!config_path(path) && parts.known() &&
+        doc_field_label(*literal, key, name_around(text, pos, key.size())) && in_doc_fence(fences, text, i))
+        return false;
     // A match arm that turns an enum variant such as Error::Secret into a sentence.
     return !(arrow && !camel && pos >= 2 && text.compare(pos - 2, 2, "::") == 0 && upper_char(text[pos]) &&
              lower_char(text[pos + 1]) && sentence(*literal) && parts.rust() && parts.contains(pos));
@@ -976,6 +1103,7 @@ bool declared_literal(const string& text, size_t pos, size_t i, bool camel, cons
 size_t assigned_secret(const string& text, const string& lower_text, const string& path, bool other_forms) {
     const bool config = config_path(path);
     CodeParts parts(text, path);
+    const auto fences = doc_fence_ranges(text);
     // Values that contain each other could make this quadratic. No real file comes near the limit, so stop and exclude.
     size_t work = 0;
     constexpr size_t most = size_t{16} << 20;
@@ -987,7 +1115,7 @@ size_t assigned_secret(const string& text, const string& lower_text, const strin
                 // dbPassword and APIToken, but not tokens or passwordless.
                 const bool camel = !whole && upper_char(text[pos]) && lower_char(text[pos + 1]) &&
                                    (i == text.size() || !name_char(text[i]));
-                if ((whole || camel) && (declared_literal(text, pos, i, camel, path, parts, work) || work > most))
+                if ((whole || camel) && (declared_literal(text, pos, i, camel, key, path, parts, work, fences) || work > most))
                     return pos;
                 continue;
             }
@@ -996,7 +1124,11 @@ size_t assigned_secret(const string& text, const string& lower_text, const strin
             while (i < text.size() && blank(text[i])) ++i;
             if (i >= text.size() || (text[i] != '=' && text[i] != ':')) continue;
             const bool path_start = text.compare(i, 2, "::") == 0;
-            ++i;
+            if (text[i] == ':' && !path_start) {
+                // A type annotation is not the value: `token: pkg.Type[Arg] | None = None`.
+                if (auto after = after_type(text, i + 1); after != none) i = after;
+                else ++i;
+            } else ++i;
             while (i < text.size() && blank(text[i])) ++i;
             string value;
             bool quoted = false;
@@ -1010,8 +1142,10 @@ size_t assigned_secret(const string& text, const string& lower_text, const strin
             } else {
                 value = unquoted_assigned_value(text, i);
             }
-            if (value.size() >= 8 && !reference_value(value, quoted, config)) {
-                const auto name = name_around(text, pos, key.size());
+            const auto name = name_around(text, pos, key.size());
+            const bool label = quoted && !config && parts.known() &&
+                               doc_field_label(value, key, name) && in_doc_fence(fences, text, start);
+            if (!label && value.size() >= 8 && !reference_value(value, quoted, config)) {
                 if (path_start) start = name.data() - text.data();
                 if (quoted || !parts.known() || !parts.contains(start)) return pos;
                 CodeValue code(text, start, key, name, !path_start, parts.rust());
