@@ -545,7 +545,8 @@ void Boundaries::read(int id) {
         return std::ranges::subrange(first, std::ranges::lower_bound(first, known->end(), to, {}, &Known::at));
     };
     size_t next = 0;    // The first definition that starts after the call.
-    for (const auto& call : file.written.empty() ? file.outline.calls : file.written) {
+    for (const auto& call : file.with_arguments()) {
+        if (!call.open) continue;       // A key read from another place would be one of something else.
         if (sites.size() == most_sites) {
             complete = false;
             return;

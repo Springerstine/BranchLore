@@ -91,6 +91,7 @@ CodeMap::CodeMap(const Inventory& inv, Database& db, const Bindings& bindings, s
         auto& outline = file.outline = lore::outline(file.path, *file.text);
         if (!calls[i]) return;
         // Where a parser has read the file, its calls count. It does not report `new Type(...)`.
+        file.parsed = true;
         file.written = outline.calls;
         auto& found = outline.calls;
         std::erase_if(found, [&](const Call& call) {

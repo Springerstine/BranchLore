@@ -417,6 +417,18 @@ class Impact(ProjectTest):
             packet = self.impact("Many")
             self.assertEqual((packet["members"], packet["complete"], packet.get("gaps", [])), (255, count == 255, [] if count == 255 else ["impact_limit"]))
 
+    def test_a_key_is_not_read_from_another_place(self):
+        # A parser finds a call here, but does not say where its arguments start.
+        self.write("c.js", '\n"/first";\nfunction api() { return fetch?.("/users"); }\n')
+        self.write("server.py", "@app.get('/users')\ndef users():\n    return []\n\n@app.get('/first')\ndef first():\n    return []\n")
+        self.assertEqual([b["symbol"] for b in self.impact("users")["bindings"]], ["api"])
+        self.assertEqual(self.impact("first")["bindings"], [])
+        (self.root / "server.py").unlink()
+        self.assertIn("api", json.dumps(self.impact("/users")))
+        self.cli("impact", "--symbol", "/first", error="symbol_not_found")
+        self.write("c.js", '\n"/first";\nfunction api(client) { return client`/users`, new fetch; }\n')
+        self.cli("impact", "--symbol", "/first", error="symbol_not_found")
+
     def test_what_was_not_read_is_not_said_to_be_absent_or_the_only_one(self):
         # More source than the 64 MiB that one query reads. The last file is too long for what is left.
         self.write("a.ts", 'import { invoke } from "@tauri-apps/api/core";\nfunction early() { return invoke("get_user"); }\n')

@@ -733,6 +733,7 @@ void find_calls(const string& text, const Language& lang, Outline& out) {
             }
         }
         while (next < code.size() && next < i + 256 && blank(code[next])) ++next;
+        if (lang.js && code.compare(next, 3, "?.(") == 0) next += 2;     // Called only if it is there.
         if (next >= code.size() || code[next] != '(' || name.size() > 192 || digit(name[0]) || control(name) || attribute(name) ||
             keywords.contains(name) || defined.contains(begin)) continue;
         if (out.calls.size() == most_items) {

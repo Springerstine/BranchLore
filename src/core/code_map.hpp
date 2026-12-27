@@ -12,7 +12,9 @@ struct CodeFile {
     string_view path, language;
     const string* text = nullptr;
     Outline outline;
-    std::vector<Call> written;  // The calls without a parser, which say where the arguments start. Empty if `calls` has them.
+    bool parsed = false;        // Whether the calls in the outline are those of a parser, which do not say where the arguments start.
+    std::vector<Call> written;  // Then these are the ones that were found without it.
+    const std::vector<Call>& with_arguments() const { return parsed ? written : outline.calls; }
 };
 
 // A definition, or the top level of a file when `item` is -1.
