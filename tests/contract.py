@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
 """The help, the parser, the error messages and the MCP schemas agree on every option and every bound."""
 import json
+import re
 import subprocess
 import unittest
 
-from support import EXE, ProjectTest
+from support import EXE, ProjectTest, REPO
 
 SECRET_LOOKING = "sk-" + "a1B2" * 8
 
@@ -195,6 +196,50 @@ class ContractTest(ProjectTest):
         ask("nothing", "--root", str(self.root), "--state-dir", str(self.state))
         self.cli("context", "--bad", "1", error="invalid_arguments")
         self.assertFalse(self.state.exists())
+
+    def test_every_error_code_has_a_message(self):
+        source = "\n".join(path.read_text() for path in (REPO / "src").rglob("*") if path.suffix in {".cpp", ".hpp"})
+        thrown = set(re.findall(r'(?:Error|UsageError)\(\s*"([a-z0-9_]+)"', source))
+        models = set(re.findall(r'ModelError\(\s*"([a-z0-9_]+)"', source))
+        advice = set(re.findall(r'\{"([a-z0-9_]+)", "', (REPO / "src/core/contract.cpp").read_text()))
+        usage_only = {"duplicate_argument", "invalid_tool", "missing_operation", "unsupported_operation"}
+        missing = sorted(code for code in thrown - models - usage_only if code not in advice)
+        self.assertEqual(missing, [])
+        failure = self.call("context", error="invalid_task", task="x" * 193, view="path", to="needle")
+        self.assertTrue(failure.get("message"), failure)
+        self.assertNotEqual(failure["message"], "invalid_task")
+        parse = self.session_raw("{")
+        self.assertEqual(parse["error"]["message"], "The request is not valid JSON.")
+
+    def session_raw(self, line):
+        requests = [
+            {"jsonrpc": "2.0", "id": 0, "method": "initialize", "params": {
+                "protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "test", "version": "1"}}},
+            {"jsonrpc": "2.0", "method": "notifications/initialized"},
+        ]
+        payload = "".join(json.dumps(r) + "\n" for r in requests) + line + "\n"
+        result = subprocess.run(self.command("mcp"), capture_output=True, timeout=30, text=True, input=payload)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return json.loads(result.stdout.splitlines()[-1])
+
+    def test_overlong_mcp_line_is_refused_and_the_server_continues(self):
+        with subprocess.Popen(self.command("mcp"), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                              stderr=subprocess.PIPE, text=True) as server:
+            def send(message):
+                server.stdin.write(json.dumps({"jsonrpc": "2.0", **message}) + "\n")
+                server.stdin.flush()
+                return json.loads(server.stdout.readline())
+            send({"id": 0, "method": "initialize", "params": {
+                "protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "test", "version": "1"}}})
+            server.stdin.write('{"jsonrpc":"2.0","method":"notifications/initialized"}\n')
+            server.stdin.flush()
+            server.stdin.write("x" * 65537 + "\n")
+            server.stdin.flush()
+            error = json.loads(server.stdout.readline())
+            self.assertEqual(error["error"]["message"], "request_too_large")
+            self.assertEqual(send({"id": 1, "method": "ping"})["result"], {})
+            server.stdin.close()
+            self.assertEqual(server.wait(timeout=10), 0)
 
     def test_retrieval_can_be_chosen_per_call(self):
         packet = self.call("context", task="needle", retrieval="graph")
