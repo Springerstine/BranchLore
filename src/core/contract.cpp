@@ -683,6 +683,7 @@ object problem(const Error& failure, const Operation* op, const Project& project
             {"history_unavailable", "The Git history cannot be read here. Only a plain repository is supported: SHA-1, with "
                                     "its own objects and all of them present."},
             {"invalid_ref", "Give one branch, tag or commit, optionally with ~N or ^N. Ranges and options are not accepted."},
+            {"internal_error", "BranchLore failed in a way that it does not expect. Try again, and report it if that repeats."},
             {"interactive_required", "A person has to run this in a terminal and confirm it."},
             {"shallow_history", "This is a shallow clone without the commits that are needed. Run \"git fetch --unshallow\", or "
                                 "use a later ref."},

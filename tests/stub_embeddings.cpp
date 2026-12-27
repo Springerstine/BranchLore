@@ -4,6 +4,8 @@
 
 #include <cmath>
 #include <fstream>
+#include <new>
+#include <stdexcept>
 
 namespace lore {
 struct Embeddings::Model {
@@ -58,6 +60,9 @@ std::vector<std::vector<float>> Embeddings::encode_many(const std::vector<string
     std::vector<std::vector<float>> out;
     if (!model) return out;
     for (const auto& text : texts) {
+        // Faults that the program does not expect, with a text that it must not repeat.
+        if (text.find("raise_out_of_range") != string::npos) throw std::out_of_range("PRIVATE " + text);
+        if (text.find("raise_bad_alloc") != string::npos) throw std::bad_alloc();
         std::vector<float> values(256);
         values[255] = 0.05f;
         auto word = [&](const string& name) {

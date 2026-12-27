@@ -68,7 +68,7 @@ object refusal(const Error& error, const Operation* op, const Project& project) 
     if (auto* text = data.if_contains("message")) message += ": " + string(text->as_string());
     if (auto* names = data.if_contains("valid_arguments")) message += " Valid arguments: " + joined(*names) + ".";
     data.erase("message");
-    return {{"error", object{{"code", invalid ? -32602 : -32000}, {"message", message}, {"data", std::move(data)}}}};
+    return {{"error", object{{"code", invalid ? -32602 : code == "internal_error" ? -32603 : -32000}, {"message", message}, {"data", std::move(data)}}}};
 }
 
 object invoke(const Project& project, Call& call, Quoted& quoted) {
@@ -84,6 +84,10 @@ object invoke(const Project& project, Call& call, Quoted& quoted) {
         return refusal(Error("filesystem_unavailable"), call.op, project);
     } catch (const Error& e) {
         return refusal(e, call.op, project);
+    } catch (const std::exception&) {
+        // A fault in this program. Its text can hold anything, so it is not repeated. The database has closed by now, which
+        // undoes what was not finished.
+        return refusal(Error("internal_error"), call.op, project);
     }
 }
 }

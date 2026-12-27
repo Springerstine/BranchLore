@@ -967,6 +967,7 @@ or retrieval gains were verified. The current filesystem adapter uses POSIX APIs
 | `budget_too_small` | Increase the byte limit or narrow the request. The server will not return a clipped JSON document. |
 | `stale_handle` or `snapshot_changed` | Let edits settle, repeat `context`, then use the new handle. |
 | `invalid_ignore` or `invalid_user_ignore` | Correct the ignore file that the message names. |
+| `internal_error` | This is a fault in BranchLore. Nothing half-done is kept, and a server goes on. Try again, and report it if that repeats. |
 | No guidance appears | Inspect revision status, branch, HEAD, anchors and coverage. A pending or drifted decision is not current guidance. |
 | MCP appears idle | Start it from a stdio client and finish initialization. It does not print a startup banner or open a port. |
 

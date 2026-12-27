@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Hybrid search offline: a stand-in model for tests ranks by meaning, and the real program does not know it."""
 import json
+import sqlite3
 import sys
 import unittest
 from pathlib import Path
@@ -73,6 +74,40 @@ class Hybrid(ProjectTest):
         self.assertEqual(packet["mode"], "lexical_only")
         packet = self.call("context", task="stop the car", retrieval="hybrid")
         self.assertEqual((packet["mode"], packet["reason"]), ("lexical_only", "model_not_configured"))
+
+    def test_an_unexpected_fault_ends_only_the_request(self):
+        def ask(task="stop the car", **more):
+            return "tools/call", {"name": "context", "arguments": {"task": task, **more}}
+        def stored():
+            db = sqlite3.connect(next(self.state.glob("*/index.sqlite")))
+            try:
+                return db.execute("SELECT path FROM docs ORDER BY path").fetchall()
+            finally:
+                db.close()
+        flags = ("--model", str(self.model))
+        paths = self.paths(*flags)[1]
+        self.assertEqual(paths[0], "brakes.py")
+        before = stored()
+        for fault in ("raise_out_of_range", "raise_bad_alloc"):
+            with self.subTest(fault):
+                # In the question, and then in a new file, which is found while the index is being written.
+                self.write("a_new.py", "def first():\n    return 1\n")
+                bad, good, listed = self.session([ask(fault), ask(), ("tools/list", {})], *flags)
+                self.assertEqual((bad["error"]["code"], bad["error"]["data"]["error"]), (-32603, "internal_error"))
+                self.assertEqual(json.loads(good["result"]["content"][0]["text"])["evidence"][0]["path"], "brakes.py")
+                self.assertIn("tools", listed["result"])
+                (self.root / "a_new.py").unlink()
+                self.assertEqual(self.paths(*flags)[1][0], "brakes.py")
+                self.write("z_new.py", f"def {fault}():\n    return 1\n")
+                replies = self.session([ask(), ask(), ask(retrieval="bm25")], *flags)
+                for reply in replies[:2]:
+                    self.assertEqual(reply["error"]["data"]["error"], "internal_error")
+                for text in (json.dumps(bad), json.dumps(replies[:2]), json.dumps(self.cli("context", "--task", "stop", *flags, error="internal_error"))):
+                    for private in ("PRIVATE", fault, "z_new", str(self.root), str(self.state)):
+                        self.assertNotIn(private, text)
+                (self.root / "z_new.py").unlink()
+                self.assertEqual(self.paths(*flags)[1], paths)
+                self.assertEqual(stored(), before)
 
     def test_the_program_itself_does_not_know_the_stub(self):
         self.assertNotIn(b"STUB EMBEDDER", EXE.read_bytes())

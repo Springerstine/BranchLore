@@ -154,6 +154,8 @@ int main(int argc, char** argv) {
         report(lore::Error("filesystem_unavailable"));
     } catch (const lore::Error& e) {
         report(e);
+    } catch (const std::exception&) {
+        report(lore::Error("internal_error"));      // A fault in this program. Its text can hold anything, so it is not repeated.
     }
     return 1;
 }
