@@ -422,7 +422,7 @@ class Impact(ProjectTest):
         self.write("a.ts", 'import { invoke } from "@tauri-apps/api/core";\nfunction early() { return invoke("get_user"); }\n')
         self.write("a.rs", "#[tauri::command]\nfn get_user() {}\nfn main() { tauri::generate_handler![get_user]; }\n")
         self.assertEqual([(b["certainty"], b["reason"]) for b in self.impact("early")["bindings"]], [("certain", "exact_key")])
-        filler = ("#" + "x" * 99 + "\n") * 10300
+        filler = ('"' + "x" * 98 + '"\n') * 10300
         for i in range(64):
             self.write(f"b{i:02}.py", filler)
         self.write("z.py", "def late_name():\n    return 1\n\ndef uses_it():\n    return late_name()\n" + filler)
