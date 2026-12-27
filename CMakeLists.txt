@@ -230,6 +230,11 @@ if(BUILD_TESTING)
   set_tests_properties(change_aware PROPERTIES SKIP_RETURN_CODE 77)
   add_test(NAME roadmap COMMAND Python3::Interpreter
     "${CMAKE_CURRENT_SOURCE_DIR}/tests/roadmap.py" $<TARGET_FILE:repomem> -v)
+  if(WIN32)
+    add_test(NAME junction_race COMMAND Python3::Interpreter
+      "${CMAKE_CURRENT_SOURCE_DIR}/tests/junction_race.py" $<TARGET_FILE:repomem> -v)
+    set_tests_properties(junction_race PROPERTIES TIMEOUT 60)
+  endif()
   set_tests_properties(snapshot first_slice content_checks memory structure evaluation changes change_aware roadmap PROPERTIES TIMEOUT 60)
   set_tests_properties(secret_filter PROPERTIES TIMEOUT 180)
   if("${CMAKE_CXX_FLAGS}" MATCHES "-fsanitize=")
@@ -248,7 +253,7 @@ if(BUILD_TESTING)
   if(WIN32)
     # Python on Windows otherwise uses the process code page for text files and pipes.
     set(_python_tests snapshot first_slice content_checks secret_filter memory structure contract slice since
-      records impact stats options hybrid evaluation packaging changes change_aware roadmap)
+      records impact stats options hybrid evaluation packaging changes change_aware roadmap junction_race)
     if(NODE_EXECUTABLE)
       list(APPEND _python_tests node_client)
     endif()

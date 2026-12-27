@@ -16,6 +16,10 @@
 #include <set>
 #include <utility>
 #include <vector>
+#ifdef _WIN32
+#include <chrono>
+#include <thread>
+#endif
 
 namespace lore {
 namespace {
@@ -1248,8 +1252,61 @@ struct Walk {
     size_t hashed = 0, skipped = 0, checked = 0;
 };
 
+#ifdef _WIN32
+bool test_folder(const string& base) {
+    const char* want = std::getenv("BRANCHLORE_TEST_OPENED_DIR");
+    if (!want || !*want) return false;
+    string folder = base;
+    if (!folder.empty() && folder.back() == '/') folder.pop_back();
+    return folder == want;
+}
+
+void wait_for_test_file(const char* variable) {
+    const char* path = std::getenv(variable);
+    if (!path || !*path) throw Error("snapshot_changed");
+    for (int i = 0; i < 300; ++i) {
+        std::error_code ec;
+        if (fs::exists(path, ec)) return;
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    }
+    throw Error("snapshot_changed");
+}
+
+// A test can hold the walk after a directory is open, then replace that path.
+// The first visit pauses. Later visits, including the verify walk, do not.
+bool pause_opened_directory(const string& base) {
+    static bool paused = false;
+    const char* ready = std::getenv("BRANCHLORE_TEST_READY");
+    const char* go = std::getenv("BRANCHLORE_TEST_GO");
+    if (paused || !test_folder(base) || !ready || !*ready || !go || !*go) return false;
+    paused = true;
+    {
+        std::ofstream signal(ready, std::ios::binary);
+        signal << "ready\n";
+    }
+    wait_for_test_file("BRANCHLORE_TEST_GO");
+    return true;
+}
+
+// Hold the walk after that directory has been read, so the test can put the path back
+// before the verify walk opens the root again.
+void finish_opened_directory() {
+    const char* done = std::getenv("BRANCHLORE_TEST_DONE");
+    const char* restored = std::getenv("BRANCHLORE_TEST_RESTORED");
+    if (!done || !*done || !restored || !*restored) return;
+    {
+        std::ofstream signal(done, std::ios::binary);
+        signal << "done\n";
+    }
+    wait_for_test_file("BRANCHLORE_TEST_RESTORED");
+}
+#endif
+
 void walk(Descriptor& owner, const string& base, Walk& w, Inventory& inv) {
     const int directory = owner.fd;
+#ifdef _WIN32
+    const bool held = pause_opened_directory(base);
+#endif
     std::unique_ptr<DIR, decltype(&lore_closedir)> entries(lore_fdopendir(directory), lore_closedir);
     if (!entries) throw Error("blocked_path");
     owner.fd = -1; // closedir now owns the descriptor used for both enumeration and reads.
@@ -1367,6 +1424,9 @@ void walk(Descriptor& owner, const string& base, Walk& w, Inventory& inv) {
         inv.hashes.emplace(path, std::move(sha256));
         inv.files.emplace(path, std::move(*text));
     }
+#ifdef _WIN32
+    if (held) finish_opened_directory();
+#endif
 }
 
 Inventory inventory(const fs::path& root, const Inventory* expected, const PassedChecks* passed) {

@@ -5,6 +5,8 @@
 #include <aclapi.h>
 #include <windows.h>
 
+#pragma comment(lib, "ntdll.lib")
+
 #include <cerrno>
 #include <cstdio>
 #include <climits>
@@ -225,6 +227,164 @@ HANDLE open_handle(const std::wstring& path, int flags) {
     return handle;
 }
 
+using NTSTATUS = LONG;
+
+struct UNICODE_STRING {
+    USHORT Length;
+    USHORT MaximumLength;
+    PWSTR Buffer;
+};
+
+struct OBJECT_ATTRIBUTES {
+    ULONG Length;
+    HANDLE RootDirectory;
+    UNICODE_STRING* ObjectName;
+    ULONG Attributes;
+    PVOID SecurityDescriptor;
+    PVOID SecurityQualityOfService;
+};
+
+struct IO_STATUS_BLOCK {
+    union {
+        NTSTATUS Status;
+        PVOID Pointer;
+    };
+    ULONG_PTR Information;
+};
+
+extern "C" NTSTATUS NTAPI NtCreateFile(PHANDLE, ACCESS_MASK, OBJECT_ATTRIBUTES*, IO_STATUS_BLOCK*, PLARGE_INTEGER,
+                                       ULONG, ULONG, ULONG, ULONG, PVOID, ULONG);
+extern "C" NTSTATUS NTAPI NtQueryDirectoryFile(HANDLE, HANDLE, PVOID, PVOID, IO_STATUS_BLOCK*, PVOID, ULONG, ULONG,
+                                               BOOLEAN, UNICODE_STRING*, BOOLEAN);
+extern "C" ULONG NTAPI RtlNtStatusToDosError(NTSTATUS);
+
+constexpr ULONG obj_case_insensitive = 0x00000040;
+constexpr ULONG file_open = 0x00000001;
+constexpr ULONG file_directory_file = 0x00000001;
+constexpr ULONG file_synchronous_io_nonalert = 0x00000020;
+constexpr ULONG file_open_for_backup_intent = 0x00004000;
+constexpr ULONG file_open_reparse_point = 0x00200000;
+constexpr ULONG file_id_both_directory_information = 37;
+constexpr NTSTATUS status_no_more_files = static_cast<NTSTATUS>(0x80000006);
+constexpr NTSTATUS status_no_such_file = static_cast<NTSTATUS>(0xC000000F);
+
+void unicode_name(UNICODE_STRING& text, std::wstring& name) {
+    text.Buffer = name.data();
+    text.Length = static_cast<USHORT>(name.size() * sizeof(wchar_t));
+    text.MaximumLength = static_cast<USHORT>(text.Length + sizeof(wchar_t));
+}
+
+ULONG open_attributes(HANDLE parent) {
+    FILE_CASE_SENSITIVE_INFO info{};
+    if (GetFileInformationByHandleEx(parent, FileCaseSensitiveInfo, &info, sizeof(info)) &&
+        (info.Flags & FILE_CS_FLAG_CASE_SENSITIVE_DIR))
+        return 0;
+    return obj_case_insensitive;
+}
+
+// Opens one child of an already opened directory. The parent handle stays on that
+// directory even if its path is later renamed and replaced with a junction.
+HANDLE open_relative(HANDLE parent, const std::wstring& name, int flags, bool refuse_reparse) {
+    if (flags & O_CREAT) {
+        errno = EINVAL;
+        return INVALID_HANDLE_VALUE;
+    }
+    ACCESS_MASK access = SYNCHRONIZE | FILE_READ_ATTRIBUTES;
+    if (flags & O_WRONLY) access |= GENERIC_WRITE;
+    else if (flags & O_RDWR) access |= GENERIC_READ | GENERIC_WRITE;
+    else access |= GENERIC_READ;
+    ULONG options = file_synchronous_io_nonalert | file_open_for_backup_intent;
+    if (flags & O_NOFOLLOW) options |= file_open_reparse_point;
+    if (flags & O_DIRECTORY) options |= file_directory_file;
+    std::wstring owned = name;
+    UNICODE_STRING text{};
+    unicode_name(text, owned);
+    OBJECT_ATTRIBUTES attributes{};
+    attributes.Length = sizeof(attributes);
+    attributes.RootDirectory = parent;
+    attributes.ObjectName = &text;
+    attributes.Attributes = open_attributes(parent);
+    IO_STATUS_BLOCK io{};
+    HANDLE handle = INVALID_HANDLE_VALUE;
+    NTSTATUS status = NtCreateFile(&handle, access, &attributes, &io, nullptr, 0,
+                                   FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, file_open, options,
+                                   nullptr, 0);
+    if (status < 0) {
+        fail(RtlNtStatusToDosError(status));
+        return INVALID_HANDLE_VALUE;
+    }
+    BY_HANDLE_FILE_INFORMATION info{};
+    bool reparse = false;
+    if (!info_of(handle, info, reparse)) {
+        CloseHandle(handle);
+        return INVALID_HANDLE_VALUE;
+    }
+    if (reparse && refuse_reparse && (flags & O_NOFOLLOW)) {
+        CloseHandle(handle);
+        errno = ELOOP;
+        return INVALID_HANDLE_VALUE;
+    }
+    const bool directory = (info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0 && !reparse;
+    if ((flags & O_DIRECTORY) && !directory) {
+        CloseHandle(handle);
+        errno = ENOTDIR;
+        return INVALID_HANDLE_VALUE;
+    }
+    return handle;
+}
+
+bool stat_relative_entry(HANDLE parent, const std::wstring& name, struct stat* st) {
+    std::wstring owned = name;
+    UNICODE_STRING text{};
+    unicode_name(text, owned);
+    alignas(FILE_ID_BOTH_DIR_INFO) char buffer[sizeof(FILE_ID_BOTH_DIR_INFO) + 512 * sizeof(wchar_t)]{};
+    IO_STATUS_BLOCK io{};
+    NTSTATUS status = NtQueryDirectoryFile(parent, nullptr, nullptr, nullptr, &io, buffer, sizeof(buffer),
+                                           file_id_both_directory_information, TRUE, &text, TRUE);
+    if (status == status_no_more_files || status == status_no_such_file) {
+        errno = ENOENT;
+        return false;
+    }
+    if (status < 0) {
+        fail(RtlNtStatusToDosError(status));
+        return false;
+    }
+    auto* info = reinterpret_cast<FILE_ID_BOTH_DIR_INFO*>(buffer);
+    BY_HANDLE_FILE_INFORMATION file{};
+    file.dwFileAttributes = info->FileAttributes;
+    file.ftCreationTime = *reinterpret_cast<FILETIME*>(&info->CreationTime);
+    file.ftLastAccessTime = *reinterpret_cast<FILETIME*>(&info->LastAccessTime);
+    file.ftLastWriteTime = *reinterpret_cast<FILETIME*>(&info->LastWriteTime);
+    file.nFileSizeHigh = static_cast<DWORD>(static_cast<ULONGLONG>(info->EndOfFile.QuadPart) >> 32);
+    file.nFileSizeLow = static_cast<DWORD>(info->EndOfFile.QuadPart);
+    file.nNumberOfLinks = 1;
+    fill_stat(file, (info->FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0, st);
+    st->st_ino = static_cast<decltype(st->st_ino)>(info->FileId.QuadPart);
+    return true;
+}
+
+int stat_relative(HANDLE parent, const std::wstring& name, struct stat* st, bool nofollow) {
+    int flags = O_RDONLY | O_CLOEXEC;
+    if (nofollow) flags |= O_NOFOLLOW;
+    // Stat reports the reparse point itself. Opening a child still refuses one.
+    HANDLE handle = open_relative(parent, name, flags, false);
+    if (handle == INVALID_HANDLE_VALUE) {
+        if (errno == EACCES || errno == EPERM) {
+            if (stat_relative_entry(parent, name, st)) return 0;
+        }
+        return -1;
+    }
+    BY_HANDLE_FILE_INFORMATION info{};
+    bool reparse = false;
+    if (!info_of(handle, info, reparse)) {
+        CloseHandle(handle);
+        return -1;
+    }
+    CloseHandle(handle);
+    fill_stat(info, reparse, st);
+    return 0;
+}
+
 int open_wide(const std::wstring& path, int flags) {
     auto resolved = full_path(path);
     if (resolved.empty()) return -1;
@@ -298,12 +458,21 @@ int lore_openat(int dirfd, const char* name, int flags, int mode) {
         errno = ENOTDIR;
         return -1;
     }
-    std::wstring child = slot->path;
-    if (!child.empty() && child.back() != L'\\') child += L'\\';
     auto wide = widen(name);
     if (wide.empty()) return -1;
+    HANDLE handle = open_relative(slot->handle, wide, flags, true);
+    if (handle == INVALID_HANDLE_VALUE) return -1;
+    BY_HANDLE_FILE_INFORMATION info{};
+    bool reparse = false;
+    if (!info_of(handle, info, reparse)) {
+        CloseHandle(handle);
+        return -1;
+    }
+    const bool directory = (info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0 && !reparse;
+    std::wstring child = slot->path;
+    if (!child.empty() && child.back() != L'\\') child += L'\\';
     child += wide;
-    return open_wide(child, flags);
+    return allocate(handle, std::move(child), directory);
 }
 
 int lore_close(int fd) {
@@ -422,10 +591,9 @@ int lore_fstatat(int dirfd, const char* name, struct stat* st, int flags) {
         errno = ENOTDIR;
         return -1;
     }
-    std::wstring child = slot->path;
-    if (!child.empty() && child.back() != L'\\') child += L'\\';
-    child += widen(name);
-    return stat_wide(child, st, (flags & AT_SYMLINK_NOFOLLOW) != 0);
+    auto wide = widen(name);
+    if (wide.empty()) return -1;
+    return stat_relative(slot->handle, wide, st, (flags & AT_SYMLINK_NOFOLLOW) != 0);
 }
 
 struct DIR {
