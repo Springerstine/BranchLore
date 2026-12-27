@@ -256,7 +256,18 @@ bool commanded(string_view head, bool imported) {
     constexpr string_view name = "tauri::command";
     for (size_t at = head.find(name); at != none; at = head.find(name, at + 1))
         if ((!at || !name_character(head[at - 1])) && (at + name.size() == head.size() || !name_character(head[at + name.size()]))) return true;
-    return imported && (head.find("#[command]") != none || head.find("#[command(") != none);
+    if (imported && (head.find("#[command]") != none || head.find("#[command(") != none)) return true;
+    // Inside the crate that owns the attribute, Tauri writes #[command(root = "crate")].
+    for (size_t at = head.find("#[command("); at != none; at = head.find("#[command(", at + 1)) {
+        const auto rest = head.substr(at + 10);
+        const auto args = rest.substr(0, rest.find(')'));
+        for (size_t i = args.find("root"); i != none; i = args.find("root", i + 4)) {
+            if (i && name_character(args[i - 1])) continue;
+            const auto after = skip(args, i + 4);
+            if (after < args.size() && args[after] == '=') return true;
+        }
+    }
+    return false;
 }
 
 // The fixed and variable parts of a path. Every form of a parameter, as {id}, :id or <int:id>, becomes `*`.
@@ -314,15 +325,22 @@ string plugin_named(const CodeFile& file, size_t& at) {
     const string_view code = file.outline.code;
     auto i = at + string_view("Builder").size();
     const auto stop = std::min(code.size(), i + most_arguments);
-    if (i < stop && code[i] == '<') {
+    auto angles = [&] {
+        if (i >= stop || code[i] != '<') return;
         int depth = 0;
         for (; i < stop; ++i) {
             if (code[i] == '<') ++depth;
             if (code[i] == '>' && !--depth) { ++i; break; }
         }
-    }
+    };
+    angles();
     i = skip(code, i);
-    if (code.substr(i, 2) == "::") i = skip(code, i + 2);
+    if (code.substr(i, 2) == "::") {
+        i = skip(code, i + 2);
+        angles();
+        i = skip(code, i);
+        if (code.substr(i, 2) == "::") i = skip(code, i + 2);
+    }
     if (code.substr(i, 3) != "new") { at = i; return {}; }
     i = skip(code, i + 3);
     if (i >= code.size() || code[i] != '(') { at = i; return {}; }
@@ -513,7 +531,10 @@ void Boundaries::read(int id) {
                                   (at + 7 == code.size() || !name_character(code[at + 7]));
                 const auto begin = at;
                 if (word)
-                    if (auto named = plugin_named(file, at); !named.empty()) plugins.emplace_back(begin, std::move(named));
+                    if (auto plugin = plugin_named(file, at); !plugin.empty()) {
+                        plugins.emplace_back(begin, plugin);
+                        named.emplace_back(file.path, std::move(plugin));
+                    }
                 if (at <= begin) at = begin + 1;
                 at = code.find("Builder", at);
             }
@@ -751,6 +772,19 @@ void Boundaries::read(int id) {
 
 Boundaries::Boundaries(const CodeMap& map) : map(map) {
     for (size_t i = 0; i < map.files().size(); ++i) read(static_cast<int>(i));
+    // A list with no Builder of its own takes the one plugin named in the same folder, if there is only one.
+    for (auto& item : listed) {
+        if (!item.plugin.empty()) continue;
+        const auto dir = folder(item.path);
+        string only;
+        bool one = true;
+        for (const auto& [path, plugin] : named) {
+            if (folder(path) != dir) continue;
+            if (only.empty()) only = plugin;
+            else if (only != plugin) { one = false; break; }
+        }
+        if (one) item.plugin = std::move(only);
+    }
     size_t count = 0, asked = 0;
     for (size_t i = 0; i < sites.size(); ++i) {
         const auto& site = sites[i];
@@ -945,7 +979,12 @@ std::vector<Link> Boundaries::keyed(string_view key, std::vector<const Site*>& a
         const auto& site = sites[i];
         if (site.protocol == route ? path.empty() || site.key != path : site.key != key) continue;
         const std::pair answer{site.protocol, command(site)};
-        if (site.protocol == route ? !routed.contains(i) : !(site.handler ? uses : handlers).contains(answer)) alone.push_back(&site);
+        bool linked = site.protocol == route ? routed.contains(i) : (site.handler ? uses : handlers).contains(answer);
+        // A plugin key is linked only to a handler of that plugin. Another plugin with the same command does not count.
+        if (linked && !site.handler && site.protocol == tauri)
+            if (const auto plugin = plugin_of(site.key); !plugin.empty())
+                linked = std::ranges::any_of(handlers.at(answer), [&](size_t h) { return belongs(sites[h], plugin); });
+        if (!linked) alone.push_back(&site);
         else if (more) more = links(i, out);
     }
     std::ranges::sort(out, {}, [](const Link& link) { return std::pair(link.use, link.handler); });

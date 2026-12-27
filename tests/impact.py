@@ -281,7 +281,9 @@ class Impact(ProjectTest):
             "methods read by a text": ("js", electron + "ipcMain['on']('save', f);\n" * 40_000),
             "a blank before type arguments": ("ts", 'import { invoke } from "@tauri-apps/api/core";\n' + 'invoke <T>("save");\n' * 50_000),
             "plugin builders": ("rs", 'fn m() { tauri::plugin::Builder::new("menu"); }\n' * 21_000),
+            "plugin builders with a type": ("rs", 'fn m() { tauri::plugin::Builder::<tauri::Wry>::new("menu"); }\n' * 17_000),
             "plugin builders that are not closed": ("rs", "Builder<" * 125_000),
+            "optional methods read by a text": ("js", electron + "ipcMain?.['on']('save', f);\n" * 40_000),
             "text before a line that starts with a bracket": ("tsx", "invoke\n(\"save\")\n" * 62_500),
         }
         for name, (kind, text) in shapes.items():
@@ -725,6 +727,54 @@ class Impact(ProjectTest):
         self.assertEqual(self.impact("page", "--path", "ui.ts")["bindings"][0]["key"], "plugin:menu|popup")
         self.write("ui.ts", 'import { invoke } from "@tauri-apps/api/core";\nfunction page() { return invoke("plugin:other|popup"); }\n')
         self.assertEqual(self.impact("page", "--path", "ui.ts")["bindings"], [])
+
+    def test_a_plugin_key_with_no_handler_in_that_plugin_is_still_shown(self):
+        self.write("menu/src/lib.rs", 'use tauri::plugin::Builder;\n#[tauri::command]\nfn popup() {}\n'
+                   'pub fn init() { Builder::new("menu").invoke_handler(tauri::generate_handler![popup]); }\n')
+        self.write("other/src/lib.rs", '#[tauri::command]\nfn popup() {}\n'
+                   'pub fn init() { tauri::plugin::Builder::new("other").invoke_handler(tauri::generate_handler![popup]); }\n')
+        self.write("ui.ts", 'import { invoke } from "@tauri-apps/api/core";\nfunction page() { return invoke("plugin:missing|popup"); }\n')
+        packet = self.impact("plugin:missing|popup")
+        self.assertEqual(packet["kind"], "key")
+        self.assertEqual(packet.get("bindings", []), [])
+        self.assertEqual([(u["path"], u["role"], u["key"]) for u in packet["unlinked"]],
+                         [("ui.ts", "use", "plugin:missing|popup")])
+        self.write("ui.ts", 'import { invoke } from "@tauri-apps/api/core";\nfunction page() { return invoke("plugin:menu|popup"); }\n')
+        packet = self.impact("plugin:menu|popup")
+        self.assertEqual([(b["handler"]["path"], b["certainty"], b["reason"]) for b in packet["bindings"]],
+                         [("menu/src/lib.rs", "inferred", "exact_key")])
+        self.assertEqual(packet.get("unlinked", []), [])
+
+    def test_a_command_with_root_crate_is_a_handler(self):
+        self.write("menu/src/lib.rs", 'use crate::command;\n#[command(root = "crate")]\nfn popup() {}\n'
+                   'pub fn init() { tauri::plugin::Builder::new("menu").invoke_handler(tauri::generate_handler![popup]); }\n')
+        self.write("ui.ts", 'import { invoke } from "@tauri-apps/api/core";\nfunction page() { return invoke("plugin:menu|popup"); }\n')
+        packet = self.impact("plugin:menu|popup")
+        self.assertEqual([(b["handler"]["path"], b["handler"]["symbol"], b["certainty"], b["reason"]) for b in packet["bindings"]],
+                         [("menu/src/lib.rs", "popup", "inferred", "exact_key")])
+        self.write("menu/src/lib.rs", 'use clap::Parser;\n#[command(name = "popup")]\nfn popup() {}\n'
+                   'pub fn init() { tauri::plugin::Builder::new("menu").invoke_handler(tauri::generate_handler![popup]); }\n')
+        packet = self.impact("plugin:menu|popup")
+        self.assertEqual(packet.get("bindings", []), [])
+        self.assertEqual([(u["path"], u["role"]) for u in packet["unlinked"]], [("ui.ts", "use")])
+
+    def test_a_plugin_builder_can_name_its_type_and_live_in_another_file(self):
+        self.write("tray/src/lib.rs", '#[tauri::command]\nfn popup() {}\n'
+                   'pub fn init() { tauri::plugin::Builder::<tauri::Wry>::new("tray").invoke_handler(tauri::generate_handler![popup]); }\n')
+        self.write("ui.ts", 'import { invoke } from "@tauri-apps/api/core";\nfunction page() { return invoke("plugin:tray|popup"); }\n')
+        self.assertEqual([(b["handler"]["path"], b["certainty"], b["reason"]) for b in self.impact("plugin:tray|popup")["bindings"]],
+                         [("tray/src/lib.rs", "inferred", "exact_key")])
+        self.write("menu/src/build.rs", 'pub fn init() { tauri::plugin::Builder::new("menu"); }\n')
+        self.write("menu/src/lib.rs", '#[tauri::command]\nfn popup() {}\n'
+                   'pub fn start() { tauri::generate_handler![popup]; }\n')
+        self.write("ui.ts", 'import { invoke } from "@tauri-apps/api/core";\nfunction page() { return invoke("plugin:menu|popup"); }\n')
+        self.assertEqual([(b["handler"]["path"], b["certainty"]) for b in self.impact("plugin:menu|popup")["bindings"]],
+                         [("menu/src/lib.rs", "inferred")])
+
+    def test_an_optional_method_read_by_a_text_is_found(self):
+        self.write("main.js", "const { ipcMain } = require('electron');\nfunction setup() {\n  ipcMain?.['on']('save', () => 1);\n}\n")
+        self.write("page.js", "const { ipcRenderer } = require('electron');\nfunction save() { return ipcRenderer.send('save'); }\n")
+        self.assertEqual([(b["protocol"], b["certainty"]) for b in self.impact("save")["bindings"]], [("electron_send", "inferred")])
 
     def test_a_method_or_invoke_can_be_written_with_a_text_or_a_blank(self):
         self.write("main.js", "const { ipcMain } = require('electron');\nfunction setup() {\n  ipcMain['on']('save', () => 1);\n"

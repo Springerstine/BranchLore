@@ -311,13 +311,17 @@ are not found, so a link can be `exact_key` while another handler exists:
   expression that is hard to tell apart.
 
 A Tauri key of a plugin is `plugin:name|command`. The plugin name is compared with
-`Builder` and `new("name")` in the same folder tree as the handler. A key whose
-plugin is not found that way is not linked. `generate_handler` and `collect_commands`
-are read also when a blank or a comment stands before the `!`. A method written as a
-text, as in `ipcMain['on'](...)`, and a call with a blank before its type arguments,
-as in `invoke <T>(...)`, are found. In every JavaScript-family file, a line that starts
-with `(` is not taken as the call of the name on the line before it, so text of a
-component is less often a false call. An indented `(` on the next line is still a call.
+`Builder` and `new("name")` in the same folder tree as the handler, also when the
+builder is written `Builder::<T>::new("name")`. If the list of handlers is in another
+file of the same folder, it takes that plugin name when the folder names only one.
+A key whose plugin has no matching handler is not linked; the call is still listed
+as unlinked. `#[command(root = "crate")]` is a handler. `generate_handler` and
+`collect_commands` are read also when a blank or a comment stands before the `!`.
+A method written as a text, as in `ipcMain['on'](...)` or `ipcMain?.['on'](...)`,
+and a call with a blank before its type arguments, as in `invoke <T>(...)`, are
+found. In every JavaScript-family file, a line that starts with `(` is not taken as
+the call of the name on the line before it, so text of a component is less often a
+false call. An indented `(` on the next line is still a call.
 
 Some links and reasons can also be wrong:
 

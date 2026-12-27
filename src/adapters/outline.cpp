@@ -742,7 +742,7 @@ void find_calls(const string& text, const Language& lang, Outline& out) {
         next = pass(next);
         // Called only if it is there.
         if (lang.js && code.compare(next, 2, "?.") == 0)
-            if (const auto open = pass(next + 2); open < code.size() && code[open] == '(') next = open;
+            if (const auto open = pass(next + 2); open < code.size() && (code[open] == '(' || code[open] == '[')) next = open;
         string_view called = name;
         size_t at = begin;
         // A method read by a text, as in ipcMain['on'](...). The quotes stay in the masked code.
