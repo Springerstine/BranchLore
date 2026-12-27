@@ -67,16 +67,19 @@ std::vector<int> matching(const Outline& outline, string_view symbol) {
     return found;
 }
 
-CodeMap::CodeMap(const Inventory& inv, Database& db, const Bindings& bindings, string_view word) {
-    size_t left = most_source;
+CodeMap::CodeMap(const Inventory& inv, Database& db, const Bindings& bindings, string_view word, string_view needed) {
+    const auto first = needed.empty() ? inv.files.end() : inv.files.find(string(needed));
+    size_t left = most_source - (first == inv.files.end() ? 0 : std::min(first->second.size(), most_source));
     for (const auto& [path, text] : inv.files) {
         const auto language = source_language(path);
         if (language.empty() || (!word.empty() && text.find(word) == string::npos)) continue;
-        if (text.size() > left) {
-            gaps.insert("extraction_limit");
-            continue;
+        if (path != needed) {
+            if (text.size() > left) {
+                gaps.insert("extraction_limit");
+                continue;
+            }
+            left -= text.size();
         }
-        left -= text.size();
         all.push_back({path, language, &text, {}, {}});
     }
     std::vector<string_view> paths;
@@ -107,9 +110,34 @@ CodeMap::CodeMap(const Inventory& inv, Database& db, const Bindings& bindings, s
             named[outline.definitions[i].name].push_back({file, static_cast<int>(i)});
         for (size_t i = 0; i < outline.calls.size(); ++i) called[outline.calls[i].name].push_back({file, static_cast<int>(i)});
     }
-    for (const auto& call : bindings.calls)
-        if (auto from = inv.files.find(call.path), to = inv.files.find(call.target); from != inv.files.end() && to != inv.files.end())
-            approved[{from->first, call.line, call.symbol}] = {to->first, call.target_line};
+    for (const auto& call : bindings.calls) {
+        const auto from = inv.files.find(call.path), to = inv.files.find(call.target);
+        if (from == inv.files.end() || to == inv.files.end()) continue;
+        if (!approved.try_emplace({from->first, call.line, call.symbol}, to->first, call.target_line).second) {
+            // Two answers for one place, so none of them can be trusted. The graph does the same.
+            gaps.insert("bindings_rejected");
+            approved.clear();
+            break;
+        }
+    }
+    // A binding names only the line, so it cannot say which of two calls with the same name it means.
+    std::erase_if(approved, [&](const auto& entry) {
+        const auto& [path, line, name] = entry.first;
+        const auto calls = called.find(name);
+        const auto source = std::ranges::lower_bound(all, path, {}, &CodeFile::path);
+        if (calls == called.end() || source == all.end() || source->path != path) return true;
+        // They are in the order of files and of places in them.
+        const auto here = std::ranges::equal_range(calls->second, std::pair(static_cast<int>(source - all.begin()), line), {}, [&](auto call) {
+            return std::pair(call.first, all[static_cast<size_t>(call.first)].outline.calls[static_cast<size_t>(call.second)].line);
+        });
+        return here.size() != 1;
+    });
+}
+
+bool CodeMap::unread(string_view path) const {
+    if (path.empty()) return gaps.contains("extraction_limit");
+    const auto source = std::ranges::lower_bound(all, path, {}, &CodeFile::path);
+    return source != all.end() && source->path == path && !source->outline.complete;
 }
 
 std::vector<Place> CodeMap::find(string_view symbol, string_view path) const {
@@ -139,7 +167,7 @@ Reference CodeMap::refer(int file_id, int call_id) const {
         return out;
     }
     comparisons -= entry->second.size();
-    if (auto known = approved.find({source.path, call.line, call.name}); known != approved.end())
+    if (auto known = approved.find(std::tuple(source.path, call.line, call.name)); known != approved.end())
         for (auto place : entry->second)
             if (file(place).path == known->second.first && definition(place)->line == known->second.second) {
                 out.targets = {place};
@@ -205,6 +233,8 @@ std::vector<Reference> CodeMap::callees(Place place) const {
     const auto& item = *definition(place);
     auto call = std::ranges::lower_bound(outline.calls, item.begin, {}, &Call::at);
     for (; call != outline.calls.end() && call->at < item.end; ++call) {
+        // Those of a function inside of this one are its own, and not made when this one runs.
+        if (item.kind == "function" && call->owner != place.item) continue;
         auto reference = refer(place.file, static_cast<int>(call - outline.calls.begin()));
         if (!reference.targets.empty()) found.push_back(std::move(reference));
     }

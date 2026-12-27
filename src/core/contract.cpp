@@ -666,6 +666,8 @@ object problem(const Error& failure, const Operation* op, const Project& project
             {"budget_too_small", "Not even one result fits. Raise the budget or narrow the request."},
             {"blocked_path", "A path is not available here. It must be project-relative, without \"..\" or a leading dot, "
                              "and name an indexed file."},
+            {"extraction_limit", "This name was not found, but not all of the source was read, because there is too much of it. Give "
+                                 "the path of its file, or read it by line."},
             {"invalid_arguments", "These arguments do not fit together."},
             {"invalid_budget", "The budget is outside its range."},
             {"invalid_scope", "The scope must be a project-relative directory with at least one indexed file."},

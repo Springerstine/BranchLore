@@ -37,14 +37,19 @@ class CodeMap {
     std::vector<CodeFile> all;
     std::unordered_map<string_view, std::vector<Place>> named;
     std::unordered_map<string_view, std::vector<std::pair<int, int>>> called;
-    std::map<std::tuple<string_view, int, string_view>, std::pair<string_view, int>> approved;
+    // Imported calls by path, line and name, with the path and line that each one means. The paths are those of the
+    // inventory. The names are copies, because the bindings can be gone before the map is.
+    std::map<std::tuple<string_view, int, string>, std::pair<string_view, int>, std::less<>> approved;
     mutable size_t comparisons = 20'000'000;       // Definitions that calls may still be compared with.
     Reference refer(int file, int call) const;
 public:
     mutable std::set<string_view> gaps;
 
-    // Reads every source file, or only those that contain `word`.
-    CodeMap(const Inventory&, Database&, const Bindings&, string_view word = {});
+    // Reads every source file, or only those that contain `word`. There is a limit, but it never leaves out `needed`.
+    // The map and all that it returns view the texts of the inventory, which must exist longer. It keeps nothing of the bindings.
+    CodeMap(const Inventory&, Database&, const Bindings&, string_view word = {}, string_view needed = {});
+    CodeMap(const Inventory&&, Database&, const Bindings&, string_view = {}, string_view = {}) = delete;
+    CodeMap(const CodeMap&) = delete;
     const std::vector<CodeFile>& files() const { return all; }
     const CodeFile& file(Place place) const { return all[static_cast<size_t>(place.file)]; }
     const Definition* definition(Place place) const {
@@ -52,6 +57,8 @@ public:
     }
     // The definitions with this name, which may name what is around it as in Type.method or Type::method.
     std::vector<Place> find(string_view symbol, string_view path = {}) const;
+    // Whether a name that was not found can still be in what was not read, of this file or of all.
+    bool unread(string_view path = {}) const;
     std::vector<Reference> callers(Place) const;
     std::vector<Reference> callees(Place) const;
 };

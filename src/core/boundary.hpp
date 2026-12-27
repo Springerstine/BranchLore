@@ -31,6 +31,7 @@ class Boundaries {
     std::set<string, std::less<>> registered;                   // Commands in a list of handlers.
     std::map<std::pair<string_view, string_view>, std::vector<Place>> functions;         // By name and language of the caller.
     std::optional<Place> function(string_view name, int file);
+    bool all_read = false;      // Whether every place that could answer was read, so that the only one found is the only one.
     void read(int file);
     void add(Site);
     std::map<size_t, std::vector<Link>> routed;                 // The routes that each handler answers and each client asks for.
@@ -43,6 +44,8 @@ public:
     size_t dynamic = 0;         // Calls whose key is not written as a text.
     mutable bool complete = true;
     explicit Boundaries(const CodeMap&);
+    explicit Boundaries(const CodeMap&&) = delete;
+    Boundaries(const Boundaries&) = delete;     // Its links point into it.
     // What a function asks for, and who asks for it.
     std::vector<Link> outgoing(Place place) const { return around(place, false); }
     std::vector<Link> incoming(Place place) const { return around(place, true); }

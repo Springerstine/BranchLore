@@ -501,6 +501,21 @@ class SliceTest(ProjectTest):
         self.assertNotEqual(self.cli("status")["generation"], generation)
         self.assertEqual(self.slice("--symbol", "run_two")["text"], "def run_two():\n    run()")
 
+    def test_the_header_of_a_file_without_a_known_language_is_empty(self):
+        self.write("notes.txt", "import x\n\nthree\nfour\n")
+        asked = {"path": "notes.txt", "line": 3, "end_line": 3, "include": ["header"]}
+        answer = self.slice("--path", "notes.txt", "--line", 3, "--end-line", 3, "--include", "header")
+        self.assertEqual((answer["text"], answer["header"]), ("three", []))
+        first, second = self.session([("tools/call", {"name": "read_symbol", "arguments": asked})] * 2)
+        self.assertEqual(json.loads(first["result"]["content"][0]["text"]), answer)
+        self.assertIn("result", second)
+
+    def test_callees_leave_out_those_of_a_nested_function(self):
+        self.write("a.py", "def outer():\n    def inner():\n        return target()\n    return other()\n\ndef target():\n    return 1\n\ndef other():\n    return 2\n")
+        self.write("b.js", "function outside() {\n  const inside = () => {\n    return goal();\n  };\n  return another();\n}\nfunction goal() {}\nfunction another() {}\n")
+        for symbol, called in (("outer", ["other"]), ("inner", ["target"]), ("outside", ["another"]), ("inside", ["goal"])):
+            self.assertEqual([c["symbol"] for c in self.slice("--symbol", symbol, "--include", "callees")["callees"]], called, symbol)
+            self.assertEqual([c["symbol"] for c in self.cli("impact", "--symbol", symbol, "--hops", 1)["callees"]], called, symbol)
 
 
 if __name__ == "__main__":

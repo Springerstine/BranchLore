@@ -44,10 +44,12 @@ struct Outline {
 string_view source_language(string_view path);
 // Whether code in the two languages can call each other by name.
 bool same_family(string_view one, string_view other);
-// Reads any text in time and memory that grow with its length.
+// Reads any text in time and memory that grow with its length. The names in the outline view `text`, which must exist longer.
 Outline outline(string_view path, const string& text);
+Outline outline(string_view path, const string&& text) = delete;
 // The same, but with the definitions from a parser if this build has one for the language and the file parses.
 Outline parsed_outline(string_view path, const string& text);
+Outline parsed_outline(string_view path, const string&& text) = delete;
 // Orders the definitions, and works out their lines and what is inside what.
 void settle(string_view text, Outline&);
 bool name_character(char c);

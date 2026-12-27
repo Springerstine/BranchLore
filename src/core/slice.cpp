@@ -34,6 +34,7 @@ struct Lines {
 // The comment above a definition, the first lines of what is around it, and the imports of the file.
 array header(const CodeFile& file, const Lines& lines, int first, int around) {
     array rows;
+    if (file.outline.code.size() != file.text->size()) return rows;     // Not a language whose parts are known.
     int last = 0;
     auto add = [&](int from, int to) {
         for (int line = std::max(from, last + 1); line <= to && line < first; last = line++)
@@ -214,7 +215,7 @@ object slice(Database& db, const Inventory& inv, const object& args) {
             if (begin == end) throw Error("symbol_not_found");
             map.emplace(inv, db, Bindings{}, string_view(symbol).substr(begin, end - begin));
             const auto places = map->find(symbol);
-            if (places.empty()) throw Error("symbol_not_found");
+            if (places.empty()) throw Error(map->unread() ? "extraction_limit" : "symbol_not_found");
             if (places.size() > 1) {
                 packet["symbol"] = symbol;
                 packet["ambiguous"] = true;
@@ -232,7 +233,7 @@ object slice(Database& db, const Inventory& inv, const object& args) {
             }
         } else {
             const auto items = matching(file.outline, symbol);
-            if (items.empty()) throw Error("symbol_not_found");
+            if (items.empty()) throw Error(file.outline.complete ? "symbol_not_found" : "extraction_limit");
             if (items.size() > 1) {
                 packet["path"] = path;
                 packet["symbol"] = symbol;
@@ -292,7 +293,7 @@ object slice(Database& db, const Inventory& inv, const object& args) {
     if (relations) {
         const auto name_at = chosen < 0 ? string::npos : definitions[static_cast<size_t>(chosen)].name_at;
         // Callers can be anywhere, and whether a name is unique depends on every file.
-        map.emplace(inv, db, load_bindings(db, inv, scalar(db, "SELECT project FROM meta")));
+        map.emplace(inv, db, load_bindings(db, inv, scalar(db, "SELECT project FROM meta")), string_view{}, file.path);
         Place place;
         for (size_t f = 0; f < map->files().size() && chosen >= 0; ++f) {
             const auto& other = map->files()[f];

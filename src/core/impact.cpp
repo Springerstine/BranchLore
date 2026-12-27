@@ -12,6 +12,7 @@ using json::object;
 
 namespace {
 constexpr size_t most_reached = 2048;       // Functions and calls followed in one direction.
+constexpr size_t most_members = 256;        // A type and its functions.
 constexpr size_t most_listed = 512;         // Rows prepared for one list.
 
 struct Step {
@@ -138,17 +139,19 @@ bool serialized(const CodeFile& file, const Definition& item) {
 }
 
 // The changed definition, and for a type also what is defined in it.
-std::vector<Place> members(const CodeMap& map, Place chosen) {
+std::vector<Place> members(const CodeMap& map, Place chosen, bool& complete) {
     std::vector<Place> out{chosen};
     const auto& item = *map.definition(chosen);
     if (!type_like(item.kind) && item.kind != "trait" && item.kind != "impl" && item.kind != "module") return out;
     const auto& all = map.file(chosen).outline.definitions;
-    for (size_t i = 0; i < all.size() && out.size() < 256; ++i) {
+    for (size_t i = 0; i < all.size(); ++i) {
         if (all[i].kind != "function" || static_cast<int>(i) == chosen.item) continue;
         bool part = all[i].owner == item.name;
         for (int up = all[i].parent; up >= 0 && !part; up = all[static_cast<size_t>(up)].parent)
             part = up == chosen.item || (all[static_cast<size_t>(up)].kind == "impl" && all[static_cast<size_t>(up)].name == item.name);
-        if (part) out.push_back({chosen.file, static_cast<int>(i)});
+        if (!part) continue;
+        if (out.size() == most_members) { complete = false; break; }
+        out.push_back({chosen.file, static_cast<int>(i)});
     }
     return out;
 }
@@ -164,7 +167,7 @@ object impact(Database& db, const Inventory& inv, const object& args) {
     // The same answer for a path that is missing, excluded or outside of the project.
     if (!path.empty() && !inv.files.contains(path)) throw Error("blocked_path");
 
-    const CodeMap map(inv, db, load_bindings(db, inv, scalar(db, "SELECT project FROM meta")));
+    const CodeMap map(inv, db, load_bindings(db, inv, scalar(db, "SELECT project FROM meta")), {}, path);
     const Boundaries boundaries(map);
     auto packet = begin_packet(inv, budget);
     packet["symbol"] = symbol;
@@ -175,7 +178,7 @@ object impact(Database& db, const Inventory& inv, const object& args) {
     auto places = symbol.starts_with('/') ? std::vector<Place>{} : map.find(symbol, path);
     if (places.empty()) {
         if (path.empty()) keyed = boundaries.keyed(symbol, alone);
-        if (keyed.empty() && alone.empty()) throw Error("symbol_not_found");
+        if (keyed.empty() && alone.empty()) throw Error(map.unread(path) ? "extraction_limit" : "symbol_not_found");
     }
     std::map<string_view, array> lists;
     if (places.size() > 1) {
@@ -205,7 +208,7 @@ object impact(Database& db, const Inventory& inv, const object& args) {
         packet["line"] = item.line;
         packet["end_line"] = item.last;
         packet["kind"] = item.kind;
-        above = below = members(map, places[0]);
+        above = below = members(map, places[0], walk.complete);
         if (above.size() > 1) packet["members"] = above.size() - 1;
         for (auto place : above) {
             for (const auto& link : boundaries.incoming(place)) list("bindings", [&] { return describe(map, boundaries, link, true); });

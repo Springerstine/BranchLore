@@ -10,7 +10,7 @@ constexpr size_t most_compared = 500000;     // Pairs of routes.
 constexpr size_t most_links = 2048;          // Links in one answer.
 constexpr auto none = string_view::npos;
 
-constexpr string_view tauri = "tauri_command", electron = "electron_ipc", message = "electron_message", event = "event", route = "http_route";
+constexpr string_view tauri = "tauri_command", electron = "electron_ipc", electron_send = "electron_send", message = "electron_message", event = "event", route = "http_route";
 
 bool space(char c) { return c == ' ' || c == '\t' || c == '\r' || c == '\n'; }
 size_t skip(string_view code, size_t at) {
@@ -161,20 +161,10 @@ public:
         return none;
     }
 
-    // Where the value of a key starts in an object, or none.
-    size_t value(string_view code, size_t open, string_view key) const {
-        const auto close = end(open);
-        if (close == none) return none;
-        for (size_t i = open + 1; i < close; ++i) {
-            if (ends[i]) { i = ends[i]; continue; }
-            if (!name_character(code[i])) continue;
-            const auto begin = i;
-            while (name_character(code[i])) ++i;
-            const auto colon = skip(code, i);
-            if (code.substr(begin, i - begin) == key && code[colon] == ':') return colon + 1;
-            --i;
-        }
-        return none;
+    // Where the next comma after `at` is that is not inside of brackets, or `close`.
+    size_t comma(string_view code, size_t at, size_t close) const {
+        for (; at < close && code[at] != ','; ++at) if (ends[at]) at = ends[at];
+        return std::min(at, close);
     }
 };
 
@@ -389,6 +379,39 @@ string_view verb(string_view name) {
     return {};
 }
 
+// The method in the options of fetch, which is GET when they have none. Empty when they do not say it as a text, or can
+// have it in a part that is not written there.
+string_view fetch_method(const CodeFile& file, const Shape& shape, size_t open) {
+    const string_view code = file.outline.code;
+    const auto close = code[open] == '{' ? shape.end(open) : none;
+    if (close == none) return {};
+    string_view method = "GET";
+    for (auto at = skip(code, open + 1); at < close; at = skip(code, shape.comma(code, at, close) + 1)) {
+        string_view name;
+        if (code[at] == '"' || code[at] == '\'') {
+            const auto key = literal(file, at);
+            if (!key) return {};
+            name = string_view(*file.text).substr(at + 1, key->end - at - 2);
+            at = key->end;
+        } else {
+            const auto begin = at;
+            while (name_character(code[at])) ++at;
+            name = code.substr(begin, at - begin);
+        }
+        at = skip(code, at);
+        // A spread, a computed key, or `get method() {}`.
+        if (name.empty() || name_character(code[at])) return {};
+        if (name != "method") continue;
+        const auto value = code[at] == ':' ? literal(file, at + 1) : std::nullopt;
+        if (!value) return {};
+        at = skip(code, value->end);
+        if (at != close && code[at] != ',' && code.substr(at, 3) != "as ") return {};
+        method = verb(lower(value->text));
+        if (method.empty()) return {};
+    }
+    return method;
+}
+
 string camel(string_view name) {
     string out;
     bool upper = false;
@@ -400,6 +423,7 @@ string camel(string_view name) {
     return out;
 }
 
+// What answers `invoke` in Electron does not hear `send`, and the other way around.
 constexpr std::array<string_view, 4> renderer_calls{"invoke", "send", "sendSync", "postMessage"};
 constexpr std::array<string_view, 4> main_handlers{"handle", "handleOnce", "on", "once"};
 constexpr std::array<string_view, 7> emitters{"emit", "emit_to", "emit_all", "emit_filter", "emit_str", "emitTo", "emit_and_trigger"};
@@ -539,10 +563,10 @@ void Boundaries::read(int id) {
             return imports && !shape().markup(call.at) && imports->from(on, static_cast<size_t>(on.data() - code.data()), "electron");
         };
         if (js && on == "ipcRenderer" && one_of(call.name, renderer_calls)) {
-            if (fixed) site(electron, false, *first, electron_object());
+            if (fixed) site(call.name == "invoke" ? electron : electron_send, false, *first, electron_object());
             else ++dynamic;
         } else if (js && on == "ipcMain" && one_of(call.name, main_handlers)) {
-            if (fixed) site(electron, true, *first, electron_object());
+            if (fixed) site(call.name.starts_with("handle") ? electron : electron_send, true, *first, electron_object());
             else ++dynamic;
         } else if (js && on == "ipcRenderer" && (call.name == "on" || call.name == "once")) {
             if (fixed) site(message, true, *first, electron_object());
@@ -607,11 +631,7 @@ void Boundaries::read(int id) {
             } else if (call.name == "fetch" || (!method.empty() && one_of(on, clients)) || (on == "http" && call.name == "NewRequest")) {
                 if (call.name == "fetch") {
                     found.method = "GET";
-                    if (const auto more = shape().second(code, call.open); more != none) {
-                        const auto at = code[more] == '{' ? shape().value(code, more, "method") : none;
-                        const auto value = at == none ? std::nullopt : literal(file, at);
-                        found.method = value ? verb(lower(value->text)) : string_view{};
-                    }
+                    if (const auto more = shape().second(code, call.open); more != none) found.method = fetch_method(file, shape(), more);
                 }
             } else continue;
             add(std::move(found));
@@ -648,6 +668,7 @@ Boundaries::Boundaries(const CodeMap& map) : map(map) {
                     routed[static_cast<size_t>(link.handler - sites.data())].push_back(link);
                 }
     if (work > most_compared) complete = false;
+    all_read = complete && !map.gaps.contains("extraction_limit");
 }
 
 Link Boundaries::pair(const Site& use, const Site& handler, size_t candidates) const {
@@ -656,6 +677,7 @@ Link Boundaries::pair(const Site& use, const Site& handler, size_t candidates) c
     else if (link.candidates > 1) link.reason = "ambiguous";
     else if (use.protocol == tauri && !registered.contains(handler.key)) link.reason = "not_registered";
     else if (!use.sure || !handler.sure || use.key != handler.key) link.reason = "same_key";
+    else if (!all_read) link.reason = "incomplete_extraction";     // Another one can be in what was not read.
     else {
         link.certain = true;
         link.reason = "exact_key";
@@ -687,11 +709,6 @@ std::vector<Link> Boundaries::route_links(const Site& use, size_t& work) const {
     std::vector<Link> out;
     bool based = false, ignored = false;
     const auto parts = path_parts(use.key, based);
-    if (parts.empty() && !based) {
-        for (auto i : routes.contains("") ? routes.at("") : std::vector<size_t>{})
-            if (sites[i].key == "/") out.push_back({&use, &sites[i], 1, false, "same_route"});
-        return out;
-    }
     size_t best = 0;
     std::set<size_t> tried;
     std::set<string_view> words(parts.begin(), parts.end());
@@ -705,7 +722,9 @@ std::vector<Link> Boundaries::route_links(const Site& use, size_t& work) const {
             if (!handler.method.empty() && !use.method.empty() && handler.method != use.method) continue;
             const auto wanted = path_parts(handler.key, ignored);
             // The client can have a longer path, when the server adds the handlers under a prefix.
-            if (wanted.empty() || wanted.size() > parts.size()) continue;
+            if (wanted.size() > parts.size()) continue;
+            // The root is only the same as the root.
+            if (wanted.empty() && (based || !parts.empty() || handler.key != "/")) continue;
             const auto more = parts.size() - wanted.size();
             size_t fixed = 0;
             bool same = true;

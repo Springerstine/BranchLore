@@ -43,6 +43,14 @@ class ProjectTest(unittest.TestCase):
         self.assertTrue(result.stdout.endswith(b"\n"))
         return json.loads(result.stdout)
 
+    def bind(self, *calls):
+        """Imports what each call means, given as (path, line, symbol, target, target_line)."""
+        status = self.cli("status")
+        data = {"project": status["project"], "snapshot": status["snapshot"], "producer": "test",
+                "calls": [dict(zip(("path", "line", "symbol", "target", "target_line"), call)) for call in calls]}
+        (self.base / "calls.json").write_text(json.dumps(data))
+        self.cli("import", "--input", self.base / "calls.json")
+
     def session(self, calls, *flags, **options):
         """Sends every (method, params) after the handshake and returns the replies in order."""
         requests = [{"id": 0, "method": "initialize", "params": {

@@ -338,6 +338,106 @@ class Impact(ProjectTest):
         self.assertLess(time.monotonic() - begin, 10 * SLOWDOWN)
         self.assertIn("relation_limit", packet["gaps"])
 
+    def test_an_imported_call_is_certain(self):
+        # One name fits inside of a std::string and one does not. A map that only views the names loses each in its own way.
+        for name in ("tune", "tune_the_whole_engine_before_every_start"):
+            self.write("app.js", f"function start() {{\n  {name}();\n}}\n")
+            for path in ("lib.js", "other.js"):
+                self.write(path, f"function {name}() {{ return 1; }}\n")
+            self.bind(("app.js", 2, name, "lib.js", 1))
+            callers, callees = {"symbol": name, "path": "lib.js"}, {"symbol": "start"}
+            asked = [("read_symbol", {**callers, "include": ["callers"]}, "callers", "app.js"), ("read_symbol", {**callees, "include": ["callees"]}, "callees", "lib.js"),
+                     ("impact", callers, "callers", "app.js"), ("impact", callees, "callees", "lib.js")] * 2
+            replies = self.session([("tools/call", {"name": tool, "arguments": arguments}) for tool, arguments, _, _ in asked])
+            for (tool, arguments, key, path), reply in zip(asked, replies):
+                flags = [word for option, value in arguments.items() for word in (f"--{option}", value[0] if option == "include" else value)]
+                for packet in (json.loads(reply["result"]["content"][0]["text"]), self.cli("slice" if tool == "read_symbol" else tool, *flags)):
+                    self.assertEqual([(c["path"], c["certainty"], c["reason"]) for c in packet[key]], [(path, "certain", "approved_import")], (tool, key, name))
+
+    def test_an_imported_call_must_be_the_only_one_on_its_line(self):
+        self.write("a.js", "class A { run_the_whole_thing() {} }\n")
+        self.write("b.js", "class B { run_the_whole_thing() {} }\n")
+        self.write("one.js", "function one(x) { x.run_the_whole_thing(); }\n")
+        self.write("two.js", "function two(x, y) { x.run_the_whole_thing(); y.run_the_whole_thing(); }\n")
+        name = "run_the_whole_thing"
+        self.bind(("one.js", 1, name, "a.js", 1), ("two.js", 1, name, "a.js", 1))
+        for path in ("one.js", "two.js"):
+            symbol = path[:3]
+            callees = self.impact(symbol)["callees"]
+            again = self.cli("slice", "--symbol", symbol, "--include", "callees")["callees"]
+            for rows in (callees, again):
+                self.assertEqual([(c["certainty"], c["reason"]) for c in rows], [("certain", "approved_import")] if path == "one.js" else [("inferred", "ambiguous")])
+        # Two answers for one call: none is used, and the answer says so.
+        self.bind(("one.js", 1, name, "a.js", 1), ("one.js", 1, name, "b.js", 1))
+        packet = self.impact("one")
+        self.assertEqual([c["certainty"] for c in packet["callees"]], ["inferred"])
+        self.assertIn("bindings_rejected", packet["gaps"])
+
+    def test_electron_calls_reach_only_handlers_of_their_kind(self):
+        self.write("main.js", "const { ipcMain } = require('electron');\nfunction setup() {\n  ipcMain.on('x', f);\n  ipcMain.handle('y', f);\n"
+                              "  ipcMain.on('z', f);\n  ipcMain.handleOnce('z', f);\n}\n")
+        for call, key, protocol in (("invoke", "x", None), ("send", "x", "electron_send"), ("sendSync", "x", "electron_send"), ("postMessage", "x", "electron_send"),
+                                    ("invoke", "y", "electron_ipc"), ("send", "y", None), ("invoke", "z", "electron_ipc"), ("send", "z", "electron_send")):
+            with self.subTest(call=call, key=key):
+                self.write("page.js", f"const {{ ipcRenderer }} = require('electron');\nfunction page() {{ return ipcRenderer.{call}('{key}'); }}\n")
+                self.assertEqual([(b["protocol"], b["certainty"]) for b in self.impact("page")["bindings"]], [(protocol, "certain")] if protocol else [])
+
+    def test_the_method_in_the_options_of_fetch(self):
+        self.write("server.py", "@app.get('/users')\ndef read_all():\n    return 1\n\n@app.post('/users')\ndef create_one():\n    return 1\n")
+        both = {"read_all", "create_one"}
+        for options, reached in {
+                "{ headers: { Accept: 'application/json' } }": {"read_all"}, "{}": {"read_all"}, "{ signal, headers: h(a, b), }": {"read_all"},
+                "{ headers: { method: 'POST' } }": {"read_all"}, "{ body: `${a} method: ${f({ method: 1 })}` }": {"read_all"},
+                "{ headers: {}, method: 'POST' }": {"create_one"}, "{ 'method': 'POST' }": {"create_one"}, '{ "headers": {}, "method": "post", body }': {"create_one"},
+                "{ method: 'POST' as const }": {"create_one"}, "{ method: 'GET', method: 'POST' }": {"create_one"},
+                "{ ...rest }": both, "{ headers: {}, ...rest }": both, "{ [key]: 'POST' }": both, "{ method }": both, "{ method: kind }": both,
+                "{ method: x ? 'POST' : 'GET' }": both, "{ method: 'P' + rest }": both, "{ get method() { return 'POST'; } }": both, "{ method() {} }": both,
+                "options": both}.items():
+            with self.subTest(options):
+                self.write("page.ts", f"export function page() {{ return fetch('/users', {options}); }}\n")
+                rows = self.impact("page")["bindings"]
+                self.assertEqual({b["symbol"] for b in rows}, reached)
+                self.assertEqual({b["reason"] for b in rows}, {"same_route"} if len(reached) == 1 else {"ambiguous"})
+
+    def test_the_root_route_is_one_like_the_others(self):
+        self.write("server.py", "@app.get('/')\ndef read_root():\n    return 1\n\n@app.post('/')\ndef write_root():\n    return 1\n")
+        self.write("page.ts", "export function page() { return fetch('/'); }\nexport function other(o) { return fetch('/', o); }\n"
+                              "export function far() { return fetch(`${BASE}/`); }\nexport function deep() { return fetch('/deep'); }\n")
+        link, = self.impact("page")["bindings"]
+        self.assertEqual((link["symbol"], link["reason"]), ("read_root", "same_route"))
+        self.assertEqual({(b["symbol"], b["reason"], b["candidates"]) for b in self.impact("other")["bindings"]}, {("read_root", "ambiguous", 2), ("write_root", "ambiguous", 2)})
+        self.assertEqual([self.impact(name)["bindings"] for name in ("far", "deep")], [[], []])
+        self.write("again.js", "function home() {}\napp.get('/', home);\n")
+        self.assertEqual({b["symbol"] for b in self.impact("page")["bindings"]}, {"read_root", "home"})
+        self.assertEqual({b["candidates"] for b in self.impact("page")["bindings"]}, {2})
+
+    def test_a_type_with_more_functions_than_the_limit_says_so(self):
+        for count in (255, 256):
+            self.write("a.py", "class Many:\n" + "".join(f"    def m{i}(self):\n        pass\n" for i in range(count)) + f"\ndef use(x):\n    x.m{count - 1}()\n")
+            packet = self.impact("Many")
+            self.assertEqual((packet["members"], packet["complete"], packet.get("gaps", [])), (255, count == 255, [] if count == 255 else ["impact_limit"]))
+
+    def test_what_was_not_read_is_not_said_to_be_absent_or_the_only_one(self):
+        # More source than the 64 MiB that one query reads. The last file is too long for what is left.
+        self.write("a.ts", 'import { invoke } from "@tauri-apps/api/core";\nfunction early() { return invoke("get_user"); }\n')
+        self.write("a.rs", "#[tauri::command]\nfn get_user() {}\nfn main() { tauri::generate_handler![get_user]; }\n")
+        self.assertEqual([(b["certainty"], b["reason"]) for b in self.impact("early")["bindings"]], [("certain", "exact_key")])
+        filler = ("#" + "x" * 99 + "\n") * 10300
+        for i in range(64):
+            self.write(f"b{i:02}.py", filler)
+        self.write("z.py", "def late_name():\n    return 1\n\ndef uses_it():\n    return late_name()\n" + filler)
+        self.assertEqual([(b["certainty"], b["reason"]) for b in self.impact("early")["bindings"]], [("inferred", "incomplete_extraction")])
+        self.assertIn("path", self.cli("impact", "--symbol", "late_name", error="extraction_limit")["message"])
+        packet = self.impact("late_name", "--path", "z.py")
+        self.assertEqual(([c["symbol"] for c in packet["callers"]], packet["gaps"]), (["uses_it"], ["extraction_limit"]))
+        self.cli("impact", "--symbol", "no_such_name", "--path", "z.py", error="symbol_not_found")
+        # A symbol alone reads only the files that have the word, so here all of them need it.
+        answer = self.cli("slice", "--path", "z.py", "--symbol", "late_name", "--include", "callers")
+        self.assertEqual([c["symbol"] for c in answer["callers"]], ["uses_it"])
+        for i in range(64):
+            self.write(f"b{i:02}.py", "# late_name\n" + filler)
+        self.cli("slice", "--symbol", "late_name", error="extraction_limit")
+
 
 if __name__ == "__main__":
     unittest.main()
