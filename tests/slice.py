@@ -427,7 +427,7 @@ class SliceTest(ProjectTest):
             (home / ".config").mkdir()
             (home / ".config/git").mkdir()
             (home / ".config/git/ignore").write_text("note.md\n")
-            (home / ".gitconfig").write_text(f"[core]\n\texcludesFile = {named}\n")
+            (home / ".gitconfig").write_text(f"[core]\n\texcludesFile = {named.as_posix()}\n")
             ignored, left_out = self.compare_with_git({})
             self.assertIn("a.py", ignored)
             self.assertNotIn("note.md", left_out)
@@ -451,16 +451,37 @@ class SliceTest(ProjectTest):
             self.assertIn("B.py", left_out)
             os.environ.pop("GIT_CONFIG_COUNT")
             (home / ".gitconfig").write_text("[include]\n\tpath = more\n")
-            (home / "more").write_text(f"[core]\n\texcludesFile = {named}\n")
+            (home / "more").write_text(f"[core]\n\texcludesFile = {named.as_posix()}\n")
             ignored, left_out = self.compare_with_git({})
             self.assertEqual(left_out, set(self.TREE))
             (home / ".gitconfig").write_text("[core]\n\tignorecase = false\n")
-            (home / ".gitconfig").chmod(0)
-            try:
-                ignored, left_out = self.compare_with_git({".gitignore": "*.LOCAL.py\n"})
-                self.assertEqual(left_out, set(self.TREE))
-            finally:
-                (home / ".gitconfig").chmod(0o644)
+            if os.name == "nt":
+                # chmod(0) does not deny read on Windows. Git for Windows also refuses to
+                # start when the global config cannot be read, so the repository is made first.
+                shutil.rmtree(self.root)
+                self.root.mkdir()
+                subprocess.run(["git", "init", "-q", self.root], check=True)
+                for name in self.TREE:
+                    self.write(name, "x = 1\n")
+                self.write(".gitignore", "*.LOCAL.py\n")
+                # tempfile directories grant OWNER RIGHTS. Everyone:(RD) still denies read,
+                # and the deny can be removed afterwards.
+                subprocess.run(["icacls", str(home / ".gitconfig"), "/deny", "Everyone:(RD)"],
+                               check=True, capture_output=True)
+                try:
+                    out = {entry["path"] for entry in self.cli("status", "--excluded")["excluded_entries"]}
+                    left_out = {name for name in self.TREE if any(name == path or name.startswith(path + "/") for path in out)}
+                    self.assertEqual(left_out, set(self.TREE))
+                finally:
+                    subprocess.run(["icacls", str(home / ".gitconfig"), "/remove:d", "Everyone"],
+                                   check=True, capture_output=True)
+            else:
+                (home / ".gitconfig").chmod(0)
+                try:
+                    ignored, left_out = self.compare_with_git({".gitignore": "*.LOCAL.py\n"})
+                    self.assertEqual(left_out, set(self.TREE))
+                finally:
+                    (home / ".gitconfig").chmod(0o644)
 
     def test_git_config_parameters_are_read_as_git_does(self):
         """GIT_CONFIG_PARAMETERS follows Git, including quotes, several settings, override order, and a malformed value."""
@@ -474,17 +495,17 @@ class SliceTest(ProjectTest):
             os.environ.pop("GIT_CONFIG_COUNT", None)
             os.environ.pop("GIT_CONFIG_GLOBAL", None)
             os.environ.pop("GIT_CONFIG_PARAMETERS", None)
-            (home / ".gitconfig").write_text(f"[core]\n\texcludesFile = {named}\n")
-            os.environ["GIT_CONFIG_PARAMETERS"] = f"'core.excludesFile'='{other}'"
+            (home / ".gitconfig").write_text(f"[core]\n\texcludesFile = {named.as_posix()}\n")
+            os.environ["GIT_CONFIG_PARAMETERS"] = f"'core.excludesFile'='{other.as_posix()}'"
             ignored, left_out = self.compare_with_git({})
             self.assertIn("B.py", ignored)
             self.assertIn("B.py", left_out)
             self.assertNotIn("a.py", left_out)
-            os.environ["GIT_CONFIG_PARAMETERS"] = f"'core.excludesFile={other}'"
+            os.environ["GIT_CONFIG_PARAMETERS"] = f"'core.excludesFile={other.as_posix()}'"
             ignored, left_out = self.compare_with_git({})
             self.assertIn("B.py", ignored)
             self.assertIn("B.py", left_out)
-            os.environ["GIT_CONFIG_PARAMETERS"] = f"'core.excludesFile'='{other}' 'core.ignorecase'='true'"
+            os.environ["GIT_CONFIG_PARAMETERS"] = f"'core.excludesFile'='{other.as_posix()}' 'core.ignorecase'='true'"
             ignored, left_out = self.compare_with_git({".gitignore": "*.LOCAL.py\n"})
             self.assertIn("B.py", ignored)
             self.assertIn("x.local.py", ignored)
@@ -495,11 +516,11 @@ class SliceTest(ProjectTest):
             ignored, left_out = self.compare_with_git({".gitignore": "*.LOCAL.py\n"})
             self.assertIn("x.local.py", ignored)
             self.assertIn("x.local.py", left_out)
-            (home / ".gitconfig").write_text(f"[core]\n\texcludesFile = {named}\n")
+            (home / ".gitconfig").write_text(f"[core]\n\texcludesFile = {named.as_posix()}\n")
             os.environ["GIT_CONFIG_COUNT"] = "1"
             os.environ["GIT_CONFIG_KEY_0"] = "core.excludesFile"
-            os.environ["GIT_CONFIG_VALUE_0"] = str(named)
-            os.environ["GIT_CONFIG_PARAMETERS"] = f"'core.excludesFile'='{other}'"
+            os.environ["GIT_CONFIG_VALUE_0"] = named.as_posix()
+            os.environ["GIT_CONFIG_PARAMETERS"] = f"'core.excludesFile'='{other.as_posix()}'"
             ignored, left_out = self.compare_with_git({})
             self.assertIn("B.py", ignored)
             self.assertNotIn("a.py", ignored)
@@ -513,7 +534,7 @@ class SliceTest(ProjectTest):
             subprocess.run(["git", "init", "-q", self.root], check=True)
             for name in self.TREE:
                 self.write(name, "x = 1\n")
-            os.environ["GIT_CONFIG_PARAMETERS"] = "core.excludesFile=" + str(named)
+            os.environ["GIT_CONFIG_PARAMETERS"] = "core.excludesFile=" + named.as_posix()
             git = subprocess.run(["git", "-C", self.root, "check-ignore", "-z", "--stdin"],
                                  input="\0".join(self.TREE).encode(), capture_output=True)
             self.assertEqual(git.returncode, 128)
@@ -617,8 +638,8 @@ class SliceTest(ProjectTest):
                 (home / ".gitconfig").write_text(chance.choice((
                     "",
                     "[core]\n\tignorecase = true\n",
-                    f"[core]\n\texcludesFile = {named}\n",
-                    f"[core]\n\tignorecase = true\n\texcludesFile = {named}\n")))
+                    f"[core]\n\texcludesFile = {named.as_posix()}\n",
+                    f"[core]\n\tignorecase = true\n\texcludesFile = {named.as_posix()}\n")))
                 rules = {name: "".join(rule() for _ in range(chance.randint(1, 4)))
                          for name in (".gitignore", "src/.gitignore", ".git/info/exclude") if chance.random() < .6}
                 extra += len(self.compare_with_git(rules, chance.choice(("", "[core]\n\tignorecase = false\n")))[0])

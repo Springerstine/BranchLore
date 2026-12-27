@@ -80,10 +80,25 @@ int main() {
     const auto global = base / "global";
     lore_setenv("GIT_CONFIG_GLOBAL", utf8_path(global).c_str(), 1);
     std::ofstream(global) << "[user]\n\tname = a\n";
-    if (std::system(("git init -q '" + mine.string() + "'").c_str())) {
+#ifdef _WIN32
+    // cmd.exe does not treat single quotes as quoting, so the Windows command uses double quotes.
+    const string init = "git init -q \"" + mine.string() + "\"";
+#else
+    const string init = "git init -q '" + mine.string() + "'";
+#endif
+    if (std::system(init.c_str())) {
         std::cerr << "git init failed\n";
         return 1;
     }
+#ifdef _WIN32
+    // git init writes core.ignorecase=true into the repository here. Local config
+    // would hide the later change of the global setting that this check looks for.
+    const string unset = "git -C \"" + mine.string() + "\" config --unset core.ignorecase";
+    if (std::system(unset.c_str())) {
+        std::cerr << "git init failed\n";
+        return 1;
+    }
+#endif
     {
         GitScope scope(mine);
         std::ofstream(global, std::ios::trunc) << "[user]\n\tname = b\n";

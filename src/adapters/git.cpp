@@ -248,7 +248,27 @@ bool has_include(const std::map<string, string>& settings) {
 
 // A file outside the project. Missing is distinct from one that cannot be read safely.
 enum class Outside { missing, bad, ok };
+
+#ifdef _WIN32
+// Git for Windows reads GIT_CONFIG_GLOBAL=nul and NUL as an empty config. The null
+// device is not a regular file, and opening it through the adapter does not yield one.
+bool windows_null_device(const string& path) {
+    string name = path;
+    for (char& c : name) {
+        if (c == '/') c = '\\';
+        else if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
+    }
+    return name == "nul" || name == "\\\\.\\nul" || name == "\\\\?\\nul";
+}
+#endif
+
 Outside read_outside(const string& path, string& out, size_t limit) {
+#ifdef _WIN32
+    if (windows_null_device(path)) {
+        out.clear();
+        return Outside::ok;
+    }
+#endif
     Fd file(lore_open(path.c_str(), O_RDONLY | O_NONBLOCK | O_CLOEXEC));
     if (file.fd < 0 && (errno == ENOENT || errno == ENOTDIR)) return Outside::missing;
     struct stat st{};
