@@ -81,10 +81,13 @@ class ArchitectureReport(unittest.TestCase):
                             for item in arch["documentation"]))
         kinds = {item.get("kind") for item in arch["constraints"]}
         self.assertTrue(CONSTRAINT_KINDS <= kinds)
+        names = {item["name"] for item in arch["subsystems"]}
         self.assertTrue(any(item.get("kind") == "cross_subsystem" and
                             item.get("path") == "cluster/a.cpp" and
                             item.get("target") == "other/b.cpp"
                             for item in arch["constraints"]))
+        self.assertTrue(all(item.get("from") in names and item.get("to") in names
+                            for item in arch["constraints"] if item.get("kind") == "cross_subsystem"))
         self.assertTrue(any(item.get("kind") == "undocumented_cross_subsystem" and
                             item.get("path") == "cluster/a.cpp" and
                             item.get("target") == "other/b.cpp"

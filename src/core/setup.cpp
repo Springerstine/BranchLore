@@ -38,6 +38,13 @@ bool regular_file(const fs::path& path) {
     return !path.empty() && lore_lstat(utf8_path(path).c_str(), &st) == 0 && S_ISREG(st.st_mode);
 }
 
+bool owner_can_search_and_write(const fs::path& path, bool directory) {
+    struct stat st{};
+    if (path.empty() || lore_lstat(utf8_path(path).c_str(), &st) != 0) return false;
+    if (directory) return S_ISDIR(st.st_mode) && (st.st_mode & 0300) == 0300;
+    return S_ISREG(st.st_mode) && (st.st_mode & 0200) != 0;
+}
+
 fs::path executable_dir() {
 #ifdef _WIN32
     wchar_t wide[MAX_PATH];
@@ -120,12 +127,14 @@ bool state_usable(const Project& project) {
     if (project.database.empty()) return false;
     const auto folder = project.database.parent_path();
     if (!real_directory(folder) || !directory_is_private(folder)) return false;
+    if (!owner_can_search_and_write(folder, true)) return false;
     const auto state = folder.parent_path();
     if (!state.empty() && state != folder && real_directory(state) && !directory_is_private(state))
         return false;
     struct stat st{};
-    if (lore_lstat(utf8_path(project.database).c_str(), &st) == 0 && !S_ISREG(st.st_mode))
-        return false;
+    if (lore_lstat(utf8_path(project.database).c_str(), &st) == 0) {
+        if (!S_ISREG(st.st_mode) || (st.st_mode & 0200) == 0) return false;
+    }
     return true;
 }
 

@@ -61,6 +61,16 @@ int main() {
     expect(!setup_status(project).state_ready, "a state directory open to the group is not ready");
     fs::permissions(folder, fs::perms::owner_all, fs::perm_options::replace);
 
+    fs::permissions(folder, fs::perms::owner_read | fs::perms::owner_exec, fs::perm_options::replace);
+    expect(!setup_status(project).state_ready, "a private directory that cannot be written is not ready");
+    fs::permissions(folder, fs::perms::owner_all, fs::perm_options::replace);
+
+    write_file(folder / "index.sqlite");
+    fs::permissions(folder / "index.sqlite", fs::perms::owner_read, fs::perm_options::replace);
+    expect(!setup_status(project).state_ready, "a database that cannot be written is not ready");
+    fs::permissions(folder / "index.sqlite", fs::perms::owner_read | fs::perms::owner_write, fs::perm_options::replace);
+    fs::remove(folder / "index.sqlite");
+
     const auto linked = base / "linked-state";
     fs::create_directory_symlink(folder, linked);
     expect(!setup_status(project_at(root, linked / "index.sqlite")).state_ready,

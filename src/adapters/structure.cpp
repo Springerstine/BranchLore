@@ -1647,8 +1647,8 @@ json::object architecture_report(const Inventory& inv, const Index& index, const
         // Community clustering unions call-connected files, so labels can match after a
         // prefix-crossing call. Those calls remain cross-subsystem observations.
         if (from_label == to_label && from_prefix == to_prefix) continue;
-        const string from = from_label != to_label ? from_label : string(from_prefix);
-        const string to = from_label != to_label ? to_label : string(to_prefix);
+        const string from = from_label;
+        const string to = to_label;
         json::object item{{"kind", "cross_subsystem"}, {"from", from}, {"to", to},
                           {"path", fact.source->path}, {"target", fact.target->path},
                           {"basis", fact.basis}};

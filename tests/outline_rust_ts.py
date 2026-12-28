@@ -1,8 +1,11 @@
 #!/usr/bin/env python3
 """Rust and TypeScript outlines, plus the task_context 64 MiB source-cap gap."""
+import os
 import unittest
 
 from support import ProjectTest
+
+EXPECT_GRAMMARS = os.environ.get("BRANCHLORE_EXPECT_GRAMMARS") == "1"
 
 RUST = """\
 use std::fmt;
@@ -97,13 +100,16 @@ class OutlineRustTs(ProjectTest):
             self.assertIn(item, found)
         bump = next(row for row in answer["symbols"] if row["name"] == "bump")
         self.assertEqual((bump["start_line"], bump["end_line"]), (9, 13))
-        self.assertIn(answer["basis"], ("textual", "syntactic"))
         detail = self.cli("slice", "--path", "src/lib.rs", "--symbol", "bump")
-        if detail["basis"] == "syntactic":
+        if EXPECT_GRAMMARS:
+            self.assertEqual(answer["basis"], "syntactic")
+            self.assertEqual(detail["basis"], "syntactic")
+            self.assertNotIn("gap", answer)
             self.assertNotIn("gap", detail)
             self.assertIn(("Bits", "struct"), found)
             self.assertIn(("FLAG", "variable"), found)
         else:
+            self.assertEqual(answer["basis"], "textual")
             self.assertEqual(detail.get("gap"), "grammar_unavailable")
 
     def test_typescript_family(self):
@@ -120,16 +126,28 @@ class OutlineRustTs(ProjectTest):
                              ("Flag", "enum")):
                     self.assertIn(item, found)
                 detail = self.cli("slice", "--path", path, "--symbol", "load")
-                if detail["basis"] == "syntactic":
+                if EXPECT_GRAMMARS:
+                    self.assertEqual(answer["basis"], "syntactic")
+                    self.assertEqual(detail["basis"], "syntactic")
+                    self.assertNotIn("gap", answer)
                     self.assertNotIn("gap", detail)
                     for item in (("helper", "function"), ("count", "variable"),
                                  ("Space", "module"), ("Holder", "class"), ("run", "function")):
                         self.assertIn(item, found)
                     self.assertNotIn(("Symbol", "function"), found)
                 else:
+                    self.assertEqual(answer["basis"], "textual")
                     self.assertEqual(detail.get("gap"), "grammar_unavailable")
-        tsx = names(self.outline("web/app.tsx"))
+        tsx_answer = self.outline("web/app.tsx")
+        tsx = names(tsx_answer)
         self.assertIn(("App", "function"), tsx)
+        if EXPECT_GRAMMARS:
+            self.assertEqual(tsx_answer["basis"], "syntactic")
+            self.assertNotIn("gap", tsx_answer)
+        else:
+            self.assertEqual(tsx_answer["basis"], "textual")
+            tsx_detail = self.cli("slice", "--path", "web/app.tsx", "--symbol", "App")
+            self.assertEqual(tsx_detail.get("gap"), "grammar_unavailable")
 
     def test_failed_parse_keeps_textual_outline(self):
         self.write("broken.rs", "fn ok() {}\nfn broken( {\n")

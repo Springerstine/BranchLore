@@ -4,6 +4,8 @@
 
 #include <array>
 #include <iostream>
+#include <set>
+#include <string>
 
 using namespace lore;
 
@@ -114,6 +116,17 @@ int main() {
     check(has_kind(report.at("constraints").as_array(), "documented_reference"), "documented_reference");
     check(has_kind(report.at("constraints").as_array(), "subsystem_membership"), "subsystem_membership");
     check(has_kind(report.at("constraints").as_array(), "cross_subsystem"), "cross_subsystem");
+    std::set<std::string> subsystem_names;
+    for (const auto& item : report.at("subsystems").as_array())
+        subsystem_names.insert(std::string(item.as_object().at("name").as_string()));
+    bool endpoints_exist = true;
+    for (const auto& item : report.at("constraints").as_array()) {
+        const auto& constraint = item.as_object();
+        if (!constraint.contains("kind") || constraint.at("kind").as_string() != "cross_subsystem") continue;
+        endpoints_exist = endpoints_exist && subsystem_names.contains(std::string(constraint.at("from").as_string())) &&
+                          subsystem_names.contains(std::string(constraint.at("to").as_string()));
+    }
+    check(endpoints_exist, "cross_subsystem endpoints name subsystems in the report");
     check(has_kind(report.at("violations").as_array(), "missing_documented_target"), "missing_documented_target");
     check(has_kind(report.at("violations").as_array(), "undocumented_cross_subsystem"),
           "undocumented_cross_subsystem");
