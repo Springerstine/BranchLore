@@ -17,12 +17,15 @@
 namespace lore {
 namespace {
 
-constexpr std::array<string_view, 5> grammar_archives{
+constexpr std::array<string_view, 8> grammar_archives{
     "c-v0.24.1.a",
     "cpp-v0.23.4.a",
     "ruby-v0.23.1-p1.a",
     "javascript-v0.25.0.a",
     "python-v0.25.0-p1.a",
+    "rust-v0.24.2.a",
+    "typescript-v0.23.2.a",
+    "tsx-v0.23.2.a",
 };
 
 bool real_directory(const fs::path& path) {

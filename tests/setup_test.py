@@ -29,6 +29,13 @@ class SetupSources(unittest.TestCase):
         self.assertIn("bool llama_ready = false;", text)
         self.assertIn("bool signing_tools = false;", text)
 
+    def test_grammars_ready_requires_the_rust_and_typescript_archives(self):
+        text = SETUP.read_text(encoding="utf-8")
+        for name in ("c-v0.24.1.a", "cpp-v0.23.4.a", "ruby-v0.23.1-p1.a",
+                     "javascript-v0.25.0.a", "python-v0.25.0-p1.a",
+                     "rust-v0.24.2.a", "typescript-v0.23.2.a", "tsx-v0.23.2.a"):
+            self.assertIn(name, text)
+
     def test_engine_does_not_download_sign_or_listen(self):
         text = SETUP.read_text(encoding="utf-8")
         for banned in ("https://", "http://", "download", "curl ", "wget ",

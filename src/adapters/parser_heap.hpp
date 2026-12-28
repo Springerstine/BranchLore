@@ -68,4 +68,10 @@ struct Heap {
 
     void clear() { while (all.after != &all) release(all.after + 1); }
 };
+
+// One bounded heap for every Tree-sitter parse on this thread, including Rust and TypeScript.
+inline Heap& parser_heap() {
+    thread_local Heap heap;
+    return heap;
+}
 }

@@ -78,7 +78,10 @@ int main() {
     for (auto name : {"c-v0.24.1.a", "cpp-v0.23.4.a", "ruby-v0.23.1-p1.a", "javascript-v0.25.0.a",
                       "python-v0.25.0-p1.a"})
         write_file(grammars / name);
-    expect(setup_status(project).grammars_ready, "the five pinned grammar archives are ready");
+    expect(!setup_status(project).grammars_ready, "the original five grammar archives alone stay not ready");
+    for (auto name : {"rust-v0.24.2.a", "typescript-v0.23.2.a", "tsx-v0.23.2.a"})
+        write_file(grammars / name);
+    expect(setup_status(project).grammars_ready, "the eight pinned grammar archives are ready");
 #ifndef _WIN32
     fs::remove(grammars / "python-v0.25.0-p1.a");
     fs::create_symlink(grammars / "c-v0.24.1.a", grammars / "python-v0.25.0-p1.a");

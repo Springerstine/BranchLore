@@ -7,6 +7,7 @@
 #include <vector>
 
 #ifdef BRANCHLORE_TREE_SITTER
+#include "adapters/parser_heap.hpp"
 #include <tree_sitter/api.h>
 #include <time.h>
 extern "C" {
@@ -84,6 +85,22 @@ const TSLanguage* grammar_of(string_view format) {
 }
 
 TSTree* parse_tree(const string& text, const TSLanguage* language, const char*& gap) {
+    static const bool counted = [] {
+        ts_set_allocator([](size_t n) { return parser_heap().take(nullptr, n); },
+                         [](size_t n, size_t each) { return parser_heap().zeroed(n, each); },
+                         [](void* old, size_t n) { return parser_heap().take(old, n); }, Heap::release);
+        return true;
+    }();
+    (void)counted;
+    std::jmp_buf escape;
+    parser_heap().left = (16u << 20) + 512 * uint64_t{text.size()};
+    parser_heap().escape = &escape;
+    if (setjmp(escape)) {
+        parser_heap().escape = nullptr;
+        parser_heap().clear();
+        gap = "parse_limit";
+        return nullptr;
+    }
     auto* parser = ts_parser_new();
     TSTree* tree = nullptr;
     if (!language || !ts_parser_set_language(parser, language)) {
@@ -94,6 +111,7 @@ TSTree* parse_tree(const string& text, const TSLanguage* language, const char*& 
         input.read = [](void* data, uint32_t offset, TSPoint, uint32_t* bytes) -> const char* {
             const auto& s = *static_cast<const string*>(data);
             *bytes = offset < s.size() ? static_cast<uint32_t>(std::min<size_t>(s.size() - offset, 256)) : 0;
+            parser_heap().spend(*bytes);
             return *bytes ? s.data() + offset : nullptr;
         };
         struct Progress {
@@ -111,6 +129,7 @@ TSTree* parse_tree(const string& text, const TSLanguage* language, const char*& 
         if (!tree) gap = progress.error ? "parse_error" : progress.late ? "parse_timeout" : "parse_limit";
     }
     ts_parser_delete(parser);
+    parser_heap().escape = nullptr;
     return tree;
 }
 

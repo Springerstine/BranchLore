@@ -363,7 +363,6 @@ void Extractor::python(TSNode node, string_view kind) {
     }
 }
 
-thread_local Heap heap;
 
 double cpu_seconds() {
     timespec now{};
@@ -377,19 +376,19 @@ double cpu_seconds() {
 // that there is a limit on time, far above what a file that parses needs. Everything here has to be safe to jump over.
 TSTree* parse_tree(const string& text, const TSLanguage* language, const char*& gap) {
     static const bool counted = [] {
-        ts_set_allocator([](size_t n) { return heap.take(nullptr, n); },
-                         [](size_t n, size_t each) { return heap.zeroed(n, each); },
-                         [](void* old, size_t n) { return heap.take(old, n); }, Heap::release);
+        ts_set_allocator([](size_t n) { return parser_heap().take(nullptr, n); },
+                         [](size_t n, size_t each) { return parser_heap().zeroed(n, each); },
+                         [](void* old, size_t n) { return parser_heap().take(old, n); }, Heap::release);
         return true;
     }();
     (void)counted;
     std::jmp_buf escape;
     // Real code takes about 100 bytes for each of its own.
-    heap.left = (16u << 20) + 512 * uint64_t{text.size()};
-    heap.escape = &escape;
+    parser_heap().left = (16u << 20) + 512 * uint64_t{text.size()};
+    parser_heap().escape = &escape;
     if (setjmp(escape)) {
-        heap.escape = nullptr;
-        heap.clear();
+        parser_heap().escape = nullptr;
+        parser_heap().clear();
         gap = "parse_limit";
         return nullptr;
     }
@@ -404,7 +403,7 @@ TSTree* parse_tree(const string& text, const TSLanguage* language, const char*& 
             const auto& s = *static_cast<const string*>(data);
             // In short pieces, because only asking for another one shows that text is read again.
             *bytes = offset < s.size() ? static_cast<uint32_t>(std::min<size_t>(s.size() - offset, 256)) : 0;
-            heap.spend(*bytes);
+            parser_heap().spend(*bytes);
             return *bytes ? s.data() + offset : nullptr;
         };
         struct Progress {
@@ -422,7 +421,7 @@ TSTree* parse_tree(const string& text, const TSLanguage* language, const char*& 
         if (!tree) gap = progress.error ? "parse_error" : progress.late ? "parse_timeout" : "parse_limit";
     }
     ts_parser_delete(parser);
-    heap.escape = nullptr;
+    parser_heap().escape = nullptr;
     return tree;
 }
 

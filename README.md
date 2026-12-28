@@ -99,7 +99,7 @@ and model weights are **not** bundled. Use installed packages, passing
 | JSON, text and hashing | Boost 1.78+ with Boost.JSON and Boost.Locale headers, OpenSSL Crypto 3+ |
 | Test harness | Python 3.9+, Git; Node.js 18+ for the second MCP client |
 | Embeddings | llama.cpp, required by default unless `BRANCHLORE_LLAMA=OFF` |
-| Syntax parsing | Optional Tree-sitter 0.25+, `pkg-config` and five pinned grammar archives |
+| Syntax parsing | Optional Tree-sitter 0.25+, `pkg-config` and eight pinned grammar archives |
 
 ### Optional native dependencies
 
@@ -123,7 +123,9 @@ must not carry the build host's library directories. Empty or relative
 RPATH entries are rejected at configure time.
 [Grammar setup](cmake/build-local-grammars.sh) builds C, C++, Ruby,
 JavaScript and Python parsers from pinned revisions with checked sources, and
-copies their MIT licenses next to them. It fixes an overflow in the Python and
+copies their MIT licenses next to them. It also builds the vendored Rust,
+TypeScript and TSX parsers into `rust-v0.24.2.a`, `typescript-v0.23.2.a` and
+`tsx-v0.23.2.a`. It fixes an overflow in the Python and
 Ruby scanners, and checks the source before and after. Run it again after
 updating a checkout: CMake does not use archives built before a fix. Install
 the Tree-sitter runtime separately. If the runtime or any archive is missing,
