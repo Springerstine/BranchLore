@@ -575,17 +575,23 @@ the root, model or state directory through a tool call. A request line longer
 than 65,536 bytes is refused with `request_too_large`, and the server keeps
 reading.
 
+The default server advertises five tools. Call `task_context` first.
+`--mcp-full` restores the earlier tools as well as `outline` and `architecture`.
+
 | Tool | Example arguments or contract |
 |---|---|
-| `context` | `{"task":"stale","budget":{"bytes":4096}}` |
-| `expand` | `{"handles":["HANDLE"],"budget":{"bytes":4096}}` |
-| `read_symbol` | `{"symbol":"Store.save","include":["callers"]}`, the same as [`slice`](#read-one-definition) |
+| `task_context` | `{"query":"get_user"}`, the same as [`task_context`](#task-context). Documented first call |
+| `outline` | `{"path":"src/app.py"}`, definitions or Markdown headings in one file |
 | `impact` | `{"symbol":"get_user","hops":3,"include":["tests"]}` |
-| `explore` | `{"task":"stale"}`, the same as CLI `explore` |
-| `task_context` | `{"query":"get_user"}`, the same as [`task_context`](#task-context) |
-| `stats` | `{}` |
-| `setup` | `{}`; reports `state_ready`, `grammars_ready`, `llama_ready` and `signing_tools`. `repomem mcp` initializes the state directory when the MCP server starts, before this tool runs |
-| `propose` | [Seven fields for a pending lesson](#test-a-decision-across-sessions); no approval tool |
+| `search` | `{"task":"stale"}`, compact `[path, line, text]` rows |
+| `architecture` | `{}`, call-connected subsystems and documented constraints |
+| `context` | `--mcp-full` only. `{"task":"stale","budget":{"bytes":4096}}` |
+| `expand` | `--mcp-full` only. `{"handles":["HANDLE"],"budget":{"bytes":4096}}` |
+| `read_symbol` | `--mcp-full` only. `{"symbol":"Store.save","include":["callers"]}`, the same as [`slice`](#read-one-definition) |
+| `explore` | `--mcp-full` only. `{"task":"stale"}`, the same as CLI `explore` |
+| `stats` | `--mcp-full` only. `{}` |
+| `setup` | `--mcp-full` only. `{}`; reports `state_ready`, `grammars_ready`, `llama_ready` and `signing_tools`. `repomem mcp` initializes the state directory when the MCP server starts, before this tool runs |
+| `propose` | `--mcp-full` only. [Seven fields for a pending lesson](#test-a-decision-across-sessions); no approval tool |
 
 `tools/list` describes every argument with its limits and default. `budget` is
 optional and is 4,096 bytes by default. `context` also takes `since`, `since_mode`,
@@ -604,7 +610,7 @@ It advertises and accepts only `search`, with arguments `{"task":"stale"}`
 or `{"task":"stale","around":1}`. It returns the same
 [compact source format](#compact-source-search) with a fixed 4,096-byte
 cap. Budget overrides and the other tools are rejected.
-Omit the flag for the normal tools.
+Omit the flag for the default five tools, or pass `--mcp-full` for the earlier list.
 
 Both compact formats accept a [directory scope](#search-one-directory)
 per call, for example `{"task":"First","scope":"entries"}`.

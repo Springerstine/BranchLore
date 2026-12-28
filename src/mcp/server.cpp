@@ -1,9 +1,11 @@
 #include "core/contract.hpp"
 #include "memory/stats.hpp"
 
+#include <chrono>
 #include <condition_variable>
 #include <deque>
 #include <exception>
+#include <fstream>
 #include <iostream>
 #include <mutex>
 #include <thread>
@@ -52,22 +54,86 @@ struct Call {
     bool cancelled = false;
 };
 
-const Operation* find_tool(const object& params, bool compact) {
+bool cloud_tool(string_view name) {
+    return name == "task_context" || name == "outline" || name == "impact" || name == "search" || name == "architecture";
+}
+
+const Operation* find_tool(const object& params, const Project& project) {
     auto* name = params.if_contains("name");
     auto* args = params.if_contains("arguments");
     if (!name || !name->is_string() || (args && !args->is_object())) return nullptr;
     const auto& wanted = name->as_string();
-    if (compact) return wanted == search_operation().tool ? &search_operation() : nullptr;
+    if (project.compact) return wanted == search_operation().tool ? &search_operation() : nullptr;
+    // Compact-only search stays off the --mcp-full list, which matches the earlier tools.
+    if (wanted == search_operation().tool) return project.mcp_full ? nullptr : &search_operation();
     auto* op = find_operation(wanted);
-    return op && op->tool == wanted ? op : nullptr;
+    if (!op || op->tool != wanted) return nullptr;
+    if (!project.mcp_full && !cloud_tool(wanted)) return nullptr;
+    return op;
 }
 
 array tool_list(const Project& project) {
     if (project.compact) return {tool_schema(search_operation(), project)};
     array tools;
+    if (!project.mcp_full) {
+        for (const auto& op : operations())
+            if (cloud_tool(op.tool)) tools.emplace_back(tool_schema(op, project));
+        tools.emplace_back(tool_schema(search_operation(), project));
+        return tools;
+    }
     for (const auto& op : operations())
         if (!op.tool.empty()) tools.emplace_back(tool_schema(op, project));
     return tools;
+}
+
+fs::path state_root(const Project& project) {
+    return project.database.parent_path().parent_path();
+}
+
+string index_status(const Project& project) {
+    const auto path = state_root(project) / "index.status";
+    std::ifstream in(path);
+    string line;
+    if (in && std::getline(in, line)) {
+        if (line == "in_progress" || line == "stale" || line == "ready") return line;
+    }
+    std::error_code ec;
+    if (!fs::exists(project.database, ec)) return "stale";
+    return "ready";
+}
+
+string server_instructions(const Project& project) {
+    string text = "Call task_context first. Then outline, impact, search or architecture. "
+                  "Answers reread file bytes. While index_status is in_progress or stale, do not treat a result as a finished index.";
+    const auto health = state_root(project) / "health.txt";
+    std::ifstream in(health);
+    string note;
+    if (in && std::getline(in, note) && !note.empty()) text += " " + note;
+    return text;
+}
+
+void rotate_usage(const fs::path& path) {
+    std::error_code ec;
+    const auto size = fs::file_size(path, ec);
+    if (ec || size < 1'000'000) return;
+    const auto bak = path.string() + ".1";
+    fs::remove(bak, ec);
+    fs::rename(path, bak, ec);
+}
+
+void log_usage(const Project& project, string_view tool, size_t bytes, double ms, string_view freshness) {
+    try {
+        const auto dir = state_root(project);
+        fs::create_directories(dir);
+        const auto path = dir / "mcp-usage.jsonl";
+        rotate_usage(path);
+        std::ofstream out(path, std::ios::app);
+        if (!out) return;
+        out << json::serialize(object{{"tool", string(tool)}, {"bytes", static_cast<int64_t>(bytes)},
+                                      {"duration_ms", ms}, {"freshness", string(freshness)}})
+            << '\n';
+    } catch (...) {
+    }
 }
 
 string joined(const value& names) {
@@ -92,12 +158,32 @@ object refusal(const Error& error, const Operation* op, const Project& project) 
 
 object invoke(const Project& project, Call& call, Quoted& quoted) {
     try {
-        const auto chosen = prepare(*call.op, call.args, project, true);
-        if (project.compact) call.args["budget"] = object{{"bytes", compact_budget}};
-        auto result = run(chosen, project.compact ? "context" : call.op->name, call.args, quoted);
+        auto chosen = prepare(*call.op, call.args, project, true);
+        string_view op = call.op->name;
+        if (project.compact || call.op->tool == "search") {
+            chosen.compact = true;
+            call.args["budget"] = object{{"bytes", compact_budget}};
+            if (!call.args.contains("task") && call.args.contains("query")) call.args["task"] = call.args["query"];
+            op = "context";
+        } else if (call.op->tool == "outline") {
+            op = "slice";
+        }
+        json::object result;
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(30);
+        for (;;) {
+            try {
+                result = run(chosen, op, call.args, quoted);
+                break;
+            } catch (const Error& e) {
+                if (string_view(e.what()) != "storage_unavailable" || std::chrono::steady_clock::now() >= deadline) throw;
+                std::this_thread::sleep_for(std::chrono::milliseconds(50));
+            }
+        }
+        const auto freshness = index_status(project);
         return {{"result", object{
             {"content", array{object{{"type", "text"}, {"text", json::serialize(result)}}}},
-            {"isError", result.contains("errors")}
+            {"isError", result.contains("errors")},
+            {"index_status", freshness}
         }}};
     } catch (const fs::filesystem_error&) {
         return refusal(Error("filesystem_unavailable"), call.op, project);
@@ -129,14 +215,19 @@ void serve(const Project& project) {
             if (!call.cancelled) {
                 lock.unlock();
                 Quoted quoted;
+                const auto started = std::chrono::steady_clock::now();
                 auto response = invoke(project, call, quoted);
+                const auto ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count();
                 const bool failed = response.contains("error") || response.at("result").at("isError").as_bool();
                 const auto name = call.op->name;
+                const auto freshness = response.contains("result") && response.at("result").as_object().contains("index_status")
+                    ? string(response.at("result").as_object().at("index_status").as_string()) : index_status(project);
                 lock.lock();
                 const auto sent = call.cancelled ? 0 : send(call.id, std::move(response));
                 if (sent) {
                     lock.unlock();
                     usage.add(name, sent, failed, quoted);
+                    log_usage(project, call.op->tool.empty() ? name : call.op->tool, sent, ms, failed ? "error" : freshness);
                     lock.lock();
                 }
             }
@@ -201,7 +292,8 @@ void serve(const Project& project) {
             state = State::negotiated;
             send(*id, {{"result", object{
                 {"protocolVersion", "2025-06-18"}, {"capabilities", object{{"tools", object{}}}},
-                {"serverInfo", object{{"name", "BranchLore"}, {"version", "0.1.0"}}}
+                {"serverInfo", object{{"name", "BranchLore"}, {"version", "0.1.0"}}},
+                {"instructions", server_instructions(project)}
             }}});
         } else if (method == "ping") {
             send(*id, {{"result", object{}}});
@@ -212,7 +304,7 @@ void serve(const Project& project) {
             lock.unlock();
             usage.add("tools/list", sent, false, {});
         } else if (method == "tools/call") {
-            auto* op = find_tool(params, project.compact);
+            auto* op = find_tool(params, project);
             if (!op) {
                 string names;
                 for (const auto& tool : tool_list(project))

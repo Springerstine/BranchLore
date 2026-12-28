@@ -30,7 +30,8 @@ class Memory(unittest.TestCase):
                          rejected_alternative="trust the prose")
 
     def cmd(self, operation, *args):
-        return [EXE, operation, "--root", str(self.root), "--state-dir", str(self.state), *args]
+        extra = ["--mcp-full"] if operation == "mcp" and "--compact" not in args and "--mcp-full" not in args else []
+        return [EXE, operation, "--root", str(self.root), "--state-dir", str(self.state), *extra, *args]
 
     def call(self, operation, *args, error=None):
         result = subprocess.run(self.cmd(operation, *args), capture_output=True, timeout=15)

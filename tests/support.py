@@ -53,7 +53,10 @@ class ProjectTest(unittest.TestCase):
         return path
 
     def command(self, op, *args):
-        return [str(self.exe), op, "--root", str(self.root), "--state-dir", str(self.state), *map(str, args)]
+        extra = []
+        if op == "mcp" and "--compact" not in args and "--grouped" not in args and "--mcp-full" not in args:
+            extra = ["--mcp-full"]
+        return [str(self.exe), op, "--root", str(self.root), "--state-dir", str(self.state), *extra, *map(str, args)]
 
     def run_cli(self, op, *args, **options):
         return subprocess.run(self.command(op, *args), capture_output=True, timeout=60, stdin=subprocess.DEVNULL, **options)

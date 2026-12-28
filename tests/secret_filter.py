@@ -317,7 +317,7 @@ class SecretFilter(unittest.TestCase):
                  {"jsonrpc": "2.0", "method": "notifications/initialized"},
                  {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {
                      "name": "context", "arguments": {"task": f"doorway {WORDS}", "budget": {"bytes": 8192}}}}]
-        command = [EXE, "mcp", "--root", str(self.root), "--state-dir", str(self.state)]
+        command = [EXE, "mcp", "--mcp-full", "--root", str(self.root), "--state-dir", str(self.state)]
         reply = json.loads(subprocess.run(command, input="".join(json.dumps(call) + "\n" for call in calls), text=True,
                                           capture_output=True, timeout=30).stdout.splitlines()[-1])
         answers = [reply["result"]["content"][0]["text"]]
@@ -688,7 +688,7 @@ class SecretFilter(unittest.TestCase):
                  {"jsonrpc": "2.0", "id": 2, "method": "tools/list"},
                  {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {
                      "name": "context", "arguments": {"task": "plain", "budget": {"bytes": 8192}}}}]
-        result = subprocess.run([EXE, "mcp", "--root", str(self.root), "--state-dir", str(self.state)], text=True,
+        result = subprocess.run([EXE, "mcp", "--mcp-full", "--root", str(self.root), "--state-dir", str(self.state)], text=True,
                                 input="".join(json.dumps(call) + "\n" for call in calls), capture_output=True, timeout=30)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("plain words", result.stdout)

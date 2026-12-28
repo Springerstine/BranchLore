@@ -58,7 +58,8 @@ class ContentChecks(unittest.TestCase):
         self.count = sum(p.is_file() for p in self.root.rglob("*"))
 
     def command(self, op, *args, state=None, exe=EXE):
-        return [exe, op, "--root", str(self.root), "--state-dir", str(state or self.state), *args]
+        extra = ["--mcp-full"] if op == "mcp" and "--compact" not in args and "--grouped" not in args and "--mcp-full" not in args else []
+        return [exe, op, "--root", str(self.root), "--state-dir", str(state or self.state), *extra, *args]
 
     def raw(self, op, *args, full=False, state=None, error=None):
         env = dict(os.environ, BRANCHLORE_PROFILE="1")

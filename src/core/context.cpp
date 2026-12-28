@@ -15,6 +15,7 @@
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
+#include <fstream>
 #include <initializer_list>
 #include <set>
 #include <sstream>
@@ -584,6 +585,20 @@ json::object run(const Project& project, string_view op, const json::object& arg
     // It does not need the index, so it answers even while that is locked.
     if (op == "stats") return usage_report(project);
     if (op == "setup") return setup_report(project);
+    if (op == "usage") {
+        json::object out{{"schema_version", 1}, {"log", utf8_path(project.database.parent_path().parent_path() / "mcp-usage.jsonl")}};
+        std::ifstream in(project.database.parent_path().parent_path() / "mcp-usage.jsonl");
+        json::array rows;
+        string line;
+        while (in && std::getline(in, line) && rows.size() < 50) {
+            boost::system::error_code ec;
+            auto parsed = json::parse(line, ec);
+            if (!ec && parsed.is_object()) rows.push_back(parsed);
+        }
+        out["recent"] = std::move(rows);
+        out["about"] = "Each row has tool, bytes, duration_ms and freshness. No file contents and no secrets.";
+        return out;
+    }
     using clock = std::chrono::steady_clock;
     const bool profile = std::getenv("BRANCHLORE_PROFILE") != nullptr;
     auto t0 = clock::now();
@@ -618,12 +633,28 @@ json::object run(const Project& project, string_view op, const json::object& arg
     };
     if (op == "propose" || op == "review" || op == "inspect" || op == "revoke" ||
         op == "import" || op == "purge") return publish(operate(db,inv,op,args));
-    if (op == "slice" || op == "impact" || op == "task_context") {
+    if (op == "slice" || op == "impact" || op == "task_context" || op == "outline" || op == "architecture") {
         db.store_passed(inv);
         if (op == "task_context") {
             Embeddings& model = Embeddings::shared({});
             refresh(db, inv, model, {}, {}, Spans::stored);
             return publish(task_context(db, inv, args));
+        }
+        if (op == "outline") return publish(slice(db, inv, args));
+        if (op == "architecture") {
+            Embeddings& model = Embeddings::shared({});
+            auto index = refresh(db, inv, model, {}, {}, Spans::stored);
+#ifdef BRANCHLORE_STRUCTURE
+            auto report = architecture_report(inv, index, load_bindings(db, inv, index.project), &db, snapshot_changes(db, inv));
+            const auto budget = args.contains("budget") && args.at("budget").is_object() && args.at("budget").as_object().contains("bytes")
+                ? static_cast<size_t>(args.at("budget").as_object().at("bytes").as_int64()) : 4096;
+            trim_architecture(report, budget > 256 ? budget - 256 : budget);
+#else
+            json::object report{{"gaps", json::array{"structure_unavailable"}}};
+#endif
+            report["schema_version"] = 1;
+            report["snapshot"] = inv.snapshot;
+            return publish(std::move(report));
         }
         return publish(op == "slice" ? slice(db, inv, args) : impact(db, inv, args));
     }
