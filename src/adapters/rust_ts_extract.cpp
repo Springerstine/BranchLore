@@ -54,7 +54,9 @@ bool identifier_text(string_view spelling) {
 string_view spelling(string_view text, TSNode node) {
     if (ts_node_is_null(node)) return {};
     const auto start = ts_node_start_byte(node);
-    return text.substr(start, ts_node_end_byte(node) - start);
+    const auto end = ts_node_end_byte(node);
+    if (start > end || end > text.size()) return {};
+    return text.substr(start, end - start);
 }
 
 TSNode named_type(TSNode node) {

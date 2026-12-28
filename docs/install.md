@@ -30,9 +30,13 @@ sh cmake/build-local-grammars.sh
 ```
 
 `build-local-libs.sh` pins libgit2 and the optional llama.cpp embeddings
-library. `build-local-grammars.sh` builds the five pinned Tree-sitter
-archives: C, C++, Ruby, JavaScript and Python. If a grammar archive is
-missing, or it is a link, parsing falls back to text analysis.
+library. `build-local-grammars.sh` builds the eight pinned Tree-sitter
+archives: C, C++, Ruby, JavaScript, Python, Rust, TypeScript and TSX. If a
+grammar archive is missing, or it is a link, parsing falls back to text
+analysis.
+
+`repomem setup` reports four booleans and does not create state:
+`state_ready`, `grammars_ready`, `llama_ready` and `signing_tools`.
 
 Then configure with the optional pieces you actually built:
 
