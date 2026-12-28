@@ -35,8 +35,9 @@ archives: C, C++, Ruby, JavaScript, Python, Rust, TypeScript and TSX. If a
 grammar archive is missing, or it is a link, parsing falls back to text
 analysis.
 
-`repomem setup` reports four booleans and does not create state:
+CLI `repomem setup` reports four booleans without creating state:
 `state_ready`, `grammars_ready`, `llama_ready` and `signing_tools`.
+`repomem mcp` initializes the state directory when the MCP server starts.
 
 Then configure with the optional pieces you actually built:
 

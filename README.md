@@ -211,7 +211,7 @@ build/repomem context --root "$repo" --task 'Where are retries configured?' \
 | Command | Purpose |
 |---|---|
 | `index`, `status` | Refresh local state and inspect source mode, coverage, generation and capabilities |
-| `setup` | Report `state_ready`, `grammars_ready`, `llama_ready` and `signing_tools` without creating state |
+| `setup` | Report `state_ready`, `grammars_ready`, `llama_ready` and `signing_tools`. CLI `repomem setup` does this without creating state; `repomem mcp` initializes the state directory when the MCP server starts |
 | `status --excluded` | Also list every excluded or partly indexed entry with the reason |
 | `context`, `expand` | Find evidence and reread selected lines by handle |
 | `slice` | Read one function, type or range of lines in full |
@@ -584,7 +584,7 @@ reading.
 | `explore` | `{"task":"stale"}`, the same as CLI `explore` |
 | `task_context` | `{"query":"get_user"}`, the same as [`task_context`](#task-context) |
 | `stats` | `{}` |
-| `setup` | `{}`; reports `state_ready`, `grammars_ready`, `llama_ready` and `signing_tools` |
+| `setup` | `{}`; reports `state_ready`, `grammars_ready`, `llama_ready` and `signing_tools`. `repomem mcp` initializes the state directory when the MCP server starts, before this tool runs |
 | `propose` | [Seven fields for a pending lesson](#test-a-decision-across-sessions); no approval tool |
 
 `tools/list` describes every argument with its limits and default. `budget` is
