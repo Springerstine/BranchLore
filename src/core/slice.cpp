@@ -2,6 +2,7 @@
 #include "core/contract.hpp"
 #include "core/fuzzy.hpp"
 #include "core/markdown.hpp"
+#include "core/related.hpp"
 #include "adapters/sqlite.hpp"
 #include "memory/memory.hpp"
 
@@ -329,7 +330,11 @@ object slice(Database& db, const Inventory& inv, const object& args) {
     std::set<string> include;
     if (auto* parts = args.if_contains("include"))
         for (const auto& part : parts->as_array()) include.emplace(part.as_string());
-    if (!include.empty() && symbol.empty() && !line)
+    const bool extras = include.contains("tests") || include.contains("importers");
+    if (!include.empty() && symbol.empty() && !line && !extras)
+        throw UsageError("invalid_arguments", "Context can only be included for a symbol or a line.");
+    if ((include.contains("header") || include.contains("callers") || include.contains("callees")) &&
+        symbol.empty() && !line)
         throw UsageError("invalid_arguments", "Context can only be included for a symbol or a line.");
     const bool relations = include.contains("callers") || include.contains("callees");
     // The same answer for a path that is missing, excluded or outside of the project.
@@ -341,8 +346,12 @@ object slice(Database& db, const Inventory& inv, const object& args) {
     CodeFile file;
     int chosen = -1;
     if (!path.empty()) file = {found->first, source_language(path), &found->second, parsed_outline(path, found->second)};
-    if (!path.empty() && markdown_path(path) && !end_line)
-        return slice_markdown(inv, path, found->second, symbol, line, outer, budget);
+    if (!path.empty() && markdown_path(path) && !end_line) {
+        auto outlined = slice_markdown(inv, path, found->second, symbol, line, outer, budget);
+        attach_related(outlined, inv, path, symbol, args, budget);
+        if (!fits(outlined, budget)) throw Error("budget_too_small");
+        return outlined;
+    }
     // Lists definitions instead of the text of one.
     auto list = [&](size_t count, auto get) {
         array rows;
@@ -422,7 +431,19 @@ object slice(Database& db, const Inventory& inv, const object& args) {
         packet["path"] = path;
         packet["lines"] = lines.count();
         packet["basis"] = file.language.empty() ? "none" : file.outline.basis;
-        return list(definitions.size(), [&](size_t i) { return Item{&file, &definitions[i]}; });
+        array rows;
+        for (size_t i = 0; i < std::min(definitions.size(), most_rows); ++i) {
+            const auto& item = definitions[i];
+            rows.push_back(object{{"name", string(item.name)}, {"kind", string(item.kind)},
+                                  {"start_line", item.first}, {"end_line", item.last}});
+        }
+        reserve(packet, "symbols", definitions.size());
+        fill(packet, "symbols", std::move(rows), definitions.size(), budget);
+        if ((definitions.size() && packet.at("symbols").as_array().empty()) || !fits(packet, budget))
+            throw Error("budget_too_small");
+        attach_related(packet, inv, path, {}, args, budget);
+        if (!fits(packet, budget)) throw Error("budget_too_small");
+        return packet;
     }
     if (line > lines.count()) {
         UsageError error("invalid_arguments", "The file has fewer lines.");
@@ -512,6 +533,8 @@ object slice(Database& db, const Inventory& inv, const object& args) {
     for (string key : {"header", "callers", "callees"})
         if (auto items = context.find(key); items != context.end())
             fill(packet, key, std::move(items->second.first), items->second.second, budget);
+    attach_related(packet, inv, file.path, chosen >= 0 ? definitions[static_cast<size_t>(chosen)].name : string_view{},
+                   args, budget);
     if (!fits(packet, budget)) throw Error("budget_too_small");
     return packet;
 }
