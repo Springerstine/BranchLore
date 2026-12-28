@@ -1,6 +1,7 @@
 #include "core/markdown.hpp"
 
 #include <iostream>
+#include <string>
 
 using namespace lore;
 
@@ -38,5 +39,23 @@ int main() {
            "later sibling starts its own section");
     const auto closed = markdown_sections("# One\ntext\n# Two\n");
     expect(closed.size() == 2 && closed[0].end_line == 2 && closed[1].start_line == 3, "same-level heading closes the previous");
+    const auto hashes = markdown_sections("# C#\ncode\n# Title ###\nmore\n# ###\nempty\n# foo#\nkeep\n");
+    expect(hashes.size() == 4 && hashes[0].heading == "C#", "trailing hash without a space stays in the heading");
+    expect(hashes[1].heading == "Title", "closing hashes after a space are stripped");
+    expect(hashes[2].heading.empty(), "a heading of only hashes is empty");
+    expect(hashes[3].heading == "foo#", "a hash glued to the last word is kept");
+    const auto tabbed = markdown_sections("\t# hidden\n\t```\n# Visible\nbody\n   \t## also hidden\n");
+    expect(tabbed.size() == 1 && tabbed[0].heading == "Visible" && tabbed[0].start_line == 3,
+           "a leading tab is indented code, not a heading or fence");
+    string many;
+    many.reserve(40000);
+    for (int i = 0; i < 10000; ++i) many += "# a\n";
+    const auto flat = markdown_sections(many);
+    bool linear = flat.size() == 10000;
+    for (size_t i = 0; linear && i < flat.size(); ++i) {
+        linear = flat[i].heading == "a" && flat[i].parent == -1 && flat[i].start_line == static_cast<int>(i) + 1 &&
+                 flat[i].end_line == (i + 1 < flat.size() ? static_cast<int>(i) + 1 : 10000);
+    }
+    expect(linear, "ten thousand same-level headings form independent sections");
     return failures ? 1 : 0;
 }

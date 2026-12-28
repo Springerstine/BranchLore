@@ -144,6 +144,35 @@ class FuzzyMarkdown(ProjectTest):
         self.write("secret.md", "token = '" + ("a1B2c3D4" * 4) + "'\n# Hidden\n")
         self.cli("slice", "--path", "secret.md", error="blocked_path")
 
+    def test_markdown_closing_hashes_and_tab_indent(self):
+        self.write("lang.md", "# C#\ncode\n# Title ###\nmore\n\t# hidden\n\t```\n# Visible\nend\n")
+        outline = self.cli("slice", "--path", "lang.md")
+        self.assertEqual([h["heading"] for h in outline["headings"]], ["C#", "Title", "Visible"])
+        csharp = self.cli("slice", "--path", "lang.md", "--symbol", "C#")
+        self.assertEqual(csharp["text"].splitlines()[0], "# C#")
+        self.assertNotIn("match", csharp)
+        title = self.cli("slice", "--path", "lang.md", "--symbol", "Title")
+        self.assertEqual(title["text"].splitlines()[0], "# Title ###")
+        self.assertEqual(self.call("read_symbol", path="lang.md", symbol="C#"), csharp)
+
+    def test_path_and_explain_note_omitted_fuzzy_candidates(self):
+        self.write("many.py", "".join(f"def item_{i:02d}():\n    return {i}\n\n" for i in range(70)))
+        explained = self.cli("explain", "--symbol", "item", "--budget-bytes", "16384")
+        self.assertEqual(explained["structure"]["match"], "fuzzy")
+        self.assertEqual(len(explained["structure"]["candidates"]), 64)
+        self.assertEqual(explained["structure"]["candidates_omitted"], 6)
+        mcp = self.call("context", task="item", view="explain", budget={"bytes": 16384})
+        self.assertEqual(mcp["structure"]["candidates"], explained["structure"]["candidates"])
+        self.assertEqual(mcp["structure"]["candidates_omitted"], 6)
+        path = self.cli("path", "--from", "item", "--to", "item_00", "--budget-bytes", "16384")
+        self.assertEqual(len(path["structure"]["candidates"]), 64)
+        self.assertEqual(path["structure"]["candidates_omitted"], 6)
+        mcp_path = self.call("context", task="item", view="path", to="item_00", budget={"bytes": 16384})
+        self.assertEqual(mcp_path["structure"]["candidates_omitted"], 6)
+        toward = self.cli("path", "--from", "item_00", "--to", "item", "--budget-bytes", "16384")
+        self.assertEqual(len(toward["structure"]["to_candidates"]), 64)
+        self.assertEqual(toward["structure"]["to_candidates_omitted"], 6)
+
 
 if __name__ == "__main__":
     unittest.main()

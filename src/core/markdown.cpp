@@ -44,9 +44,18 @@ std::vector<MarkdownSection> markdown_sections(string_view text) {
         auto line = text.substr(begin, end - begin);
         if (line.ends_with('\n')) line.remove_suffix(1);
         if (line.ends_with('\r')) line.remove_suffix(1);
-        size_t indent = 0;
-        while (indent < line.size() && indent < 4 && line[indent] == ' ') ++indent;
-        if (indent >= 4) continue;
+        size_t indent = 0, column = 0;
+        while (indent < line.size() && column < 4) {
+            if (line[indent] == ' ') {
+                ++column;
+                ++indent;
+            } else if (line[indent] == '\t') {
+                column = 4;
+                ++indent;
+                break;
+            } else break;
+        }
+        if (column >= 4) continue;
         const auto body = line.substr(indent);
         if (body.empty()) continue;
         if (body[0] == '`' || body[0] == '~') {
@@ -71,8 +80,10 @@ std::vector<MarkdownSection> markdown_sections(string_view text) {
         if (hashes < 1 || hashes > 6) continue;
         if (hashes < body.size() && body[hashes] != ' ' && body[hashes] != '\t') continue;
         auto title = trim(body.substr(hashes));
-        while (!title.empty() && title.back() == '#') title.remove_suffix(1);
-        title = trim(title);
+        size_t close = title.size();
+        while (close && title[close - 1] == '#') --close;
+        if (close < title.size() && (close == 0 || title[close - 1] == ' ' || title[close - 1] == '\t'))
+            title = trim(title.substr(0, close));
         MarkdownSection section;
         section.heading = string(title);
         section.level = static_cast<int>(hashes);
@@ -80,19 +91,14 @@ std::vector<MarkdownSection> markdown_sections(string_view text) {
         section.end_line = lines;
         out.push_back(std::move(section));
     }
+    std::vector<int> open;
     for (size_t i = 0; i < out.size(); ++i) {
-        for (size_t j = i + 1; j < out.size(); ++j) {
-            if (out[j].level <= out[i].level) {
-                out[i].end_line = out[j].start_line - 1;
-                break;
-            }
+        while (!open.empty() && out[static_cast<size_t>(open.back())].level >= out[i].level) {
+            out[static_cast<size_t>(open.back())].end_line = out[i].start_line - 1;
+            open.pop_back();
         }
-        for (int up = static_cast<int>(i) - 1; up >= 0; --up) {
-            if (out[static_cast<size_t>(up)].level < out[i].level) {
-                out[i].parent = up;
-                break;
-            }
-        }
+        out[i].parent = open.empty() ? -1 : open.back();
+        open.push_back(static_cast<int>(i));
     }
     return out;
 }

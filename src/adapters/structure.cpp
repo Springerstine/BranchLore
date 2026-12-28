@@ -1226,12 +1226,14 @@ json::object structure(const Inventory& inv, const Index& index, string_view vie
                 auto hits = fuzzy_symbols(map, name);
                 if (hits.empty()) return;
                 json::array rows;
-                for (size_t i = 0; i < hits.size() && i < 64; ++i) {
+                const size_t shown = std::min(hits.size(), size_t{64});
+                for (size_t i = 0; i < shown; ++i) {
                     const auto& hit = hits[i];
                     rows.push_back(json::object{{"path", hit.path}, {"line", hit.line}, {"end_line", hit.end_line},
                                                 {"symbol", hit.name}, {"kind", hit.kind}, {"match", "fuzzy"}});
                 }
                 data[key] = std::move(rows);
+                if (hits.size() > shown) data[string(key) + "_omitted"] = hits.size() - shown;
                 data["match"] = "fuzzy";
             };
             attach(task, "candidates");

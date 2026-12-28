@@ -252,7 +252,9 @@ definitions have the name, they are listed instead of one being chosen. When no
 exact name exists, `slice`, `impact`, `path` and `explain` return ranked
 candidates labeled `"match": "fuzzy"`: case-insensitive exact, then prefix, then
 camelCase or snake_case tokens, then substring, with ties broken by name, path
-and start line. A single fuzzy guess is never treated as an exact match. When the
+and start line. A single fuzzy guess is never treated as an exact match. `path`
+and `explain` list at most 64 of those candidates and set `candidates_omitted`
+or `to_candidates_omitted` when more match. When the
 text does not fit the budget, `complete` is false and `next` has the lines to ask
 for. `basis` is `syntactic` when a parser found the definition, and `textual` when
 it comes from brackets and indentation, which also covers Rust, TypeScript, Go,
@@ -262,7 +264,9 @@ a file whose name is stored with decomposed accents (NFD) is not found by the co
 one.
 
 Markdown files (`.md`, `.markdown`) are sliced by ATX headings. `#` lines inside
-fenced code blocks are ignored. `slice --path FILE.md` alone returns a heading
+fenced code blocks are ignored, and a leading tab counts as indented code.
+A closing `#` sequence is stripped only when a space or tab precedes it, so
+`# C#` stays `C#`. `slice --path FILE.md` alone returns a heading
 outline. `--line N` returns the enclosing section, and `--symbol` reads one
 heading, or ranked fuzzy heading candidates. Sections are tagged `document`, not
 as code symbols. Each query rereads and hashes the file, so an edit replaces the
