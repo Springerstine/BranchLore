@@ -1,6 +1,8 @@
 #include "adapters/structure.hpp"
 #include "adapters/outline.hpp"
 #include "adapters/sqlite.hpp"
+#include "core/code_map.hpp"
+#include "core/fuzzy.hpp"
 #include "core/parallel.hpp"
 
 #include <algorithm>
@@ -1209,7 +1211,35 @@ json::object structure(const Inventory& inv, const Index& index, string_view vie
     if (view == "path" || view == "explain") {
         Report report(graph,bindings,selected);
         auto result = trace(report,task,to);
-        return report.finish(std::move(coverage),to.empty() ? 1 : 6,{{"view",view},{"result",result}});
+        auto data = report.finish(std::move(coverage),to.empty() ? 1 : 6,{{"view",view},{"result",result}});
+        if (cache && result == "unknown") {
+            CodeMap map(inv, *cache, bindings);
+            auto exact = [&](const string& name) {
+                if (name.empty()) return true;
+                for (const auto& file : map.files())
+                    for (const auto& item : file.outline.definitions)
+                        if (item.name == name) return true;
+                return false;
+            };
+            auto attach = [&](const string& name, const char* key) {
+                if (exact(name)) return;
+                auto hits = fuzzy_symbols(map, name);
+                if (hits.empty()) return;
+                json::array rows;
+                const size_t shown = std::min(hits.size(), size_t{64});
+                for (size_t i = 0; i < shown; ++i) {
+                    const auto& hit = hits[i];
+                    rows.push_back(json::object{{"path", hit.path}, {"line", hit.line}, {"end_line", hit.end_line},
+                                                {"symbol", hit.name}, {"kind", hit.kind}, {"match", "fuzzy"}});
+                }
+                data[key] = std::move(rows);
+                if (hits.size() > shown) data[string(key) + "_omitted"] = hits.size() - shown;
+                data["match"] = "fuzzy";
+            };
+            attach(task, "candidates");
+            if (!to.empty()) attach(to, "to_candidates");
+        }
+        return data;
     }
     bool overview = view == "repo_map", history = view == "symbol_history";
     std::set<string, std::less<>> seeds, terms, symbols;

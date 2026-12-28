@@ -10,6 +10,8 @@ add_executable(repomem
   src/core/contract.cpp
   src/core/context.cpp
   src/core/code_map.cpp
+  src/core/fuzzy.cpp
+  src/core/markdown.cpp
   src/core/slice.cpp
   src/core/boundary.cpp
   src/core/impact.cpp
@@ -165,6 +167,22 @@ if(BUILD_TESTING)
     target_link_options(snapshot_test PRIVATE "-Wl,-rpath,${_repomem_build_rpath_text}")
   endif()
   add_test(NAME snapshot COMMAND snapshot_test)
+  add_executable(fuzzy_test tests/fuzzy.cpp src/core/fuzzy.cpp src/adapters/outline.cpp src/core/snapshot.cpp
+    src/adapters/git.cpp src/adapters/posix.cpp)
+  target_compile_features(fuzzy_test PRIVATE cxx_std_20)
+  target_include_directories(fuzzy_test PRIVATE src "${PROJECT_BINARY_DIR}/generated")
+  target_link_libraries(fuzzy_test PRIVATE SQLite3::SQLite3 Boost::json OpenSSL::Crypto libgit2::libgit2package)
+  add_executable(markdown_test tests/markdown.cpp src/core/markdown.cpp src/adapters/outline.cpp src/core/snapshot.cpp
+    src/adapters/git.cpp src/adapters/posix.cpp)
+  target_compile_features(markdown_test PRIVATE cxx_std_20)
+  target_include_directories(markdown_test PRIVATE src "${PROJECT_BINARY_DIR}/generated")
+  target_link_libraries(markdown_test PRIVATE SQLite3::SQLite3 Boost::json OpenSSL::Crypto libgit2::libgit2package)
+  if(APPLE)
+    target_link_libraries(fuzzy_test PRIVATE iconv)
+    target_link_libraries(markdown_test PRIVATE iconv)
+  endif()
+  add_test(NAME fuzzy COMMAND fuzzy_test)
+  add_test(NAME markdown COMMAND markdown_test)
   if(archives AND TARGET PkgConfig::TREE_SITTER)
     add_executable(parser_memory_test tests/parser_memory.cpp)
     target_compile_features(parser_memory_test PRIVATE cxx_std_20)
@@ -188,7 +206,7 @@ if(BUILD_TESTING)
   add_test(NAME structure COMMAND Python3::Interpreter
     "${CMAKE_CURRENT_SOURCE_DIR}/tests/structure.py" $<TARGET_FILE:repomem>)
   # Each needs only the program and the helpers in support.py.
-  foreach(_name IN ITEMS contract slice since records impact stats options)
+  foreach(_name IN ITEMS contract slice since records impact stats options fuzzy_markdown)
     add_test(NAME ${_name} COMMAND Python3::Interpreter -B
       "${CMAKE_CURRENT_SOURCE_DIR}/tests/${_name}.py" $<TARGET_FILE:repomem> -v)
     set_tests_properties(${_name} PROPERTIES TIMEOUT 120)
@@ -235,7 +253,7 @@ if(BUILD_TESTING)
       "${CMAKE_CURRENT_SOURCE_DIR}/tests/junction_race.py" $<TARGET_FILE:repomem> -v)
     set_tests_properties(junction_race PROPERTIES TIMEOUT 60)
   endif()
-  set_tests_properties(snapshot first_slice content_checks memory structure evaluation changes change_aware roadmap PROPERTIES TIMEOUT 60)
+  set_tests_properties(snapshot first_slice content_checks memory structure evaluation changes change_aware roadmap fuzzy markdown PROPERTIES TIMEOUT 60)
   set_tests_properties(secret_filter PROPERTIES TIMEOUT 180)
   if("${CMAKE_CXX_FLAGS}" MATCHES "-fsanitize=")
     # Sanitizers make the program many times slower. Only then do the timed tests get at least three times as long.
@@ -253,7 +271,8 @@ if(BUILD_TESTING)
   if(WIN32)
     # Python on Windows otherwise uses the process code page for text files and pipes.
     set(_python_tests snapshot first_slice content_checks secret_filter memory structure contract slice since
-      records impact stats options hybrid evaluation packaging changes change_aware roadmap junction_race)
+      records impact stats options hybrid evaluation packaging changes change_aware roadmap junction_race
+      fuzzy_markdown)
     if(NODE_EXECUTABLE)
       list(APPEND _python_tests node_client)
     endif()

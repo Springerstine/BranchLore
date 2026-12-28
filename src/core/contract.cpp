@@ -170,7 +170,7 @@ const std::vector<Operation> table{
      join({{{&task, in_cli | required}}, limit, {{&view, in_cli}}, branch, ordinary, toggles, place, written})},
     {"expand", "expand", "Read the current text of lines by handle.",
      join({{{&handles, both | required}}, limit, place, written})},
-    {"slice", "read_symbol", "Read a whole function, type or range of lines. Give `symbol`, `path` or both.",
+    {"slice", "read_symbol", "Read a whole function, type, Markdown section or range of lines. Give `symbol`, `path` or both.",
      join({{{&sliced, both}, {&file_path, both}, {&line, both}, {&end_line, both}, {&outer, both}, {&include, both}},
            limit, place, written})},
     {"impact", "impact", "List what a change reaches: callers, callees, and users of a command, event or route. Found by name or key, so others can exist, even if `complete` is true.",
@@ -701,7 +701,7 @@ object problem(const Error& failure, const Operation* op, const Project& project
             {"state_inside_root", "The state directory must be outside the project."},
             {"state_not_private", "The state directory must belong to you, with mode 0700."},
             {"storage_unavailable", "The index is in use or cannot be written. Try again."},
-            {"symbol_not_found", "No indexed source file defines this name. Search for it with context, or give a path alone "
+            {"symbol_not_found", "No indexed source file defines this name, and no fuzzy candidate matched. Search for it with context, or give a path alone "
                                  "to list what a file defines."},
             {"too_many_terms", "Use at most 128 different words."},
             {"unknown_ref", "The repository has no commit with this name. Fetch it first if it is on a remote."},
