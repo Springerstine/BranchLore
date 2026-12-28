@@ -20,4 +20,10 @@ int score_code(string_view query, string_view name, string_view path, string_vie
 int score_section(string_view query, string_view heading, string_view path, string_view body, bool planning,
                   const std::vector<string>& words);
 json::object task_context(Database&, const Inventory&, const json::object& args);
+
+// Source scan cap for one task_context query. Wave 1 reports a skip of later files
+// as gaps ["extraction_limit"], coverage.complete false, and a coverage.note that
+// names this 64 MiB cap. The current scan already stops at the same byte count.
+inline constexpr size_t task_context_source_cap = 64 * 1024 * 1024;
 }
+

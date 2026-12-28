@@ -1,4 +1,5 @@
 #include "adapters/outline.hpp"
+#include "adapters/rust_ts_extract.hpp"
 
 #include <algorithm>
 #include <array>

@@ -48,6 +48,8 @@ bool same_family(string_view one, string_view other);
 Outline outline(string_view path, const string& text);
 Outline outline(string_view path, const string&& text) = delete;
 // The same, but with the definitions from a parser if this build has one for the language and the file parses.
+// Rust and TypeScript parsers, when Wave 1 adds them, fill this same Outline through
+// adapters/rust_ts_extract.hpp. `.ts`, `.tsx`, `.mts` and `.cts` stay in the JavaScript family.
 Outline parsed_outline(string_view path, const string& text);
 Outline parsed_outline(string_view path, const string&& text) = delete;
 // Orders the definitions, and works out their lines and what is inside what.

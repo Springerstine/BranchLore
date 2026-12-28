@@ -1,4 +1,5 @@
 #include "adapters/structure.hpp"
+#include "adapters/arch_report.hpp"
 #include "adapters/outline.hpp"
 #include "adapters/sqlite.hpp"
 #include "core/code_map.hpp"
