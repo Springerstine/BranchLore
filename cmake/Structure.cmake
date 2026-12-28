@@ -12,7 +12,9 @@ if(BRANCHLORE_TREE_SITTER)
   set(archives
     "${grammars}/c-v0.24.1.a" "${grammars}/cpp-v0.23.4.a"
     "${grammars}/ruby-v0.23.1-p1.a" "${grammars}/javascript-v0.25.0.a"
-    "${grammars}/python-v0.25.0-p1.a")
+    "${grammars}/python-v0.25.0-p1.a"
+    "${grammars}/rust-v0.24.2.a" "${grammars}/typescript-v0.23.2.a"
+    "${grammars}/tsx-v0.23.2.a")
   foreach(archive IN LISTS archives)
     if(NOT EXISTS "${archive}")
       message(STATUS "Missing ${archive}: run cmake/build-local-grammars.sh")

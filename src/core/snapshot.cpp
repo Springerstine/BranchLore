@@ -1573,6 +1573,29 @@ Project bind(fs::path root, fs::path state, fs::path model) {
     return {root, db, model};
 }
 
+Project locate(fs::path root, fs::path state, fs::path model) {
+    if (root.empty() || !fs::is_directory(root)) throw Error("invalid_root");
+    root = fs::canonical(root);
+    if (!model.empty() && !model.is_absolute()) throw Error("invalid_model_path");
+    if (state.empty()) {
+        const char* home = home_directory();
+        if (!home || !fs::path(home).is_absolute()) throw Error("state_unavailable");
+#ifdef __APPLE__
+        state = fs::path(home) / "Library/Application Support/BranchLore";
+#elif defined(_WIN32)
+        state = fs::path(home) / "AppData/Local/BranchLore";
+#else
+        state = fs::path(home) / ".local/share/branchlore";
+#endif
+    }
+    state = fs::weakly_canonical(fs::absolute(state));
+    auto relative = state.lexically_relative(root);
+    if (relative.empty() || *relative.begin() != "..") throw Error("state_inside_root");
+    auto folder = state / digest(utf8_path(root));
+    if (folder == root) throw Error("state_inside_root");
+    return {root, folder / "index.sqlite", model};
+}
+
 std::optional<string> read_local(const fs::path& root, const fs::path& relative, size_t limit) {
     Descriptor current(lore_open(utf8_path(root).c_str(), O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC));
     if (current.fd < 0 || relative.is_absolute()) throw Error("blocked_path");

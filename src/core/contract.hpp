@@ -1,5 +1,6 @@
 #pragma once
 #include "core/project.hpp"
+#include "core/setup.hpp"
 
 // The one definition of every command, tool and option. The command line, the MCP schemas, --help, the
 // argument checks and the details in error messages are all made from it.

@@ -1041,7 +1041,7 @@ class Slice(unittest.TestCase):
             self.assertEqual(response["result"]["protocolVersion"], VERSION)
             self.send("notifications/initialized", {}, False)
             tools = self.send("tools/list", {})["result"]["tools"]
-            self.assertEqual({t["name"] for t in tools}, {"context", "expand", "explore", "propose", "read_symbol", "impact", "stats", "task_context"})
+            self.assertEqual({t["name"] for t in tools}, {"context", "expand", "explore", "propose", "read_symbol", "impact", "setup", "stats", "task_context"})
             for tool in tools:
                 self.assertFalse(tool["inputSchema"]["additionalProperties"])
             proposal = dict(lesson="pending-marker", rationale="demo", scope="registry", anchors=["check.txt"],

@@ -99,7 +99,7 @@ and model weights are **not** bundled. Use installed packages, passing
 | JSON, text and hashing | Boost 1.78+ with Boost.JSON and Boost.Locale headers, OpenSSL Crypto 3+ |
 | Test harness | Python 3.9+, Git; Node.js 18+ for the second MCP client |
 | Embeddings | llama.cpp, required by default unless `BRANCHLORE_LLAMA=OFF` |
-| Syntax parsing | Optional Tree-sitter 0.25+, `pkg-config` and five pinned grammar archives |
+| Syntax parsing | Optional Tree-sitter 0.25+, `pkg-config` and eight pinned grammar archives |
 
 ### Optional native dependencies
 
@@ -123,7 +123,9 @@ must not carry the build host's library directories. Empty or relative
 RPATH entries are rejected at configure time.
 [Grammar setup](cmake/build-local-grammars.sh) builds C, C++, Ruby,
 JavaScript and Python parsers from pinned revisions with checked sources, and
-copies their MIT licenses next to them. It fixes an overflow in the Python and
+copies their MIT licenses next to them. It also builds the vendored Rust,
+TypeScript and TSX parsers into `rust-v0.24.2.a`, `typescript-v0.23.2.a` and
+`tsx-v0.23.2.a`. It fixes an overflow in the Python and
 Ruby scanners, and checks the source before and after. Run it again after
 updating a checkout: CMake does not use archives built before a fix. Install
 the Tree-sitter runtime separately. If the runtime or any archive is missing,
@@ -209,6 +211,7 @@ build/repomem context --root "$repo" --task 'Where are retries configured?' \
 | Command | Purpose |
 |---|---|
 | `index`, `status` | Refresh local state and inspect source mode, coverage, generation and capabilities |
+| `setup` | Report `state_ready`, `grammars_ready`, `llama_ready` and `signing_tools`. CLI `repomem setup` does this without creating state; `repomem mcp` initializes the state directory when the MCP server starts |
 | `status --excluded` | Also list every excluded or partly indexed entry with the reason |
 | `context`, `expand` | Find evidence and reread selected lines by handle |
 | `slice` | Read one function, type or range of lines in full |
@@ -581,6 +584,7 @@ reading.
 | `explore` | `{"task":"stale"}`, the same as CLI `explore` |
 | `task_context` | `{"query":"get_user"}`, the same as [`task_context`](#task-context) |
 | `stats` | `{}` |
+| `setup` | `{}`; reports `state_ready`, `grammars_ready`, `llama_ready` and `signing_tools`. `repomem mcp` initializes the state directory when the MCP server starts, before this tool runs |
 | `propose` | [Seven fields for a pending lesson](#test-a-decision-across-sessions); no approval tool |
 
 `tools/list` describes every argument with its limits and default. `budget` is

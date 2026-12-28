@@ -17,7 +17,7 @@ using json::object;
 namespace {
 constexpr size_t most_hits = 32;
 constexpr size_t most_related = 64;
-constexpr size_t most_source = 64 * 1024 * 1024;
+constexpr size_t most_source = task_context_source_cap;
 constexpr int slice_lines = 12;
 
 string folded(string_view text) { return lower(string(text)); }
@@ -118,8 +118,12 @@ object task_context(Database& db, const Inventory& inv, const object& args) {
     const auto terms = query_terms(query);
     std::vector<RankedHit> code, docs;
     size_t definition_total = 0, section_total = 0, scanned = 0;
+    bool skipped_for_cap = false;
     for (const auto& [path, text] : inv.files) {
-        if (text.size() > most_source - scanned) continue;
+        if (text.size() > most_source - scanned) {
+            skipped_for_cap = true;
+            continue;
+        }
         scanned += text.size();
         const auto starts = line_starts(text);
         if (markdown_path(path)) {
@@ -169,6 +173,13 @@ object task_context(Database& db, const Inventory& inv, const object& args) {
 
     auto packet = begin_packet(inv, budget);
     packet["query_kind"] = planning ? "planning" : ident_query(query) ? "code" : "mixed";
+    if (skipped_for_cap) {
+        packet["gaps"] = array{"extraction_limit"};
+        auto& coverage = packet.at("coverage").as_object();
+        coverage["complete"] = false;
+        coverage["note"] = "task_context stopped at the 64 MiB source cap and skipped later files.";
+    }
+    if (!fits(packet, budget)) throw Error("budget_too_small");
 
     array definitions, sections, callers, tests;
     for (const auto& hit : code) definitions.push_back(hit_row(db, hit));

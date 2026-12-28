@@ -583,6 +583,7 @@ json::object run(const Project& project, string_view op, const json::object& arg
 json::object run(const Project& project, string_view op, const json::object& args, Quoted& quoted) {
     // It does not need the index, so it answers even while that is locked.
     if (op == "stats") return usage_report(project);
+    if (op == "setup") return setup_report(project);
     using clock = std::chrono::steady_clock;
     const bool profile = std::getenv("BRANCHLORE_PROFILE") != nullptr;
     auto t0 = clock::now();

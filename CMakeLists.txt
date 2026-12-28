@@ -20,6 +20,7 @@ add_executable(repomem
   src/core/impact.cpp
   src/core/select.cpp
   src/core/refresh.cpp
+  src/core/setup.cpp
   src/memory/facts.cpp
   src/memory/decisions.cpp
   src/memory/contrast.cpp
@@ -33,9 +34,11 @@ add_executable(repomem
   src/adapters/git.cpp
   src/adapters/branch.cpp
   src/adapters/outline.cpp
+  src/adapters/rust_ts_extract.cpp
   src/adapters/sqlite.cpp
   src/adapters/embeddings.cpp)
 include(cmake/Structure.cmake)
+set_source_files_properties(src/adapters/structure.cpp PROPERTIES COMPILE_DEFINITIONS "parsed_outline=parsed_outline_structure")
 # A stored pass is honoured only by the exact source that decides which content is eligible.
 set(_rule_sources "${PROJECT_SOURCE_DIR}/src/core/snapshot.cpp" "${PROJECT_SOURCE_DIR}/src/core/project.hpp")
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${_rule_sources})
@@ -170,12 +173,12 @@ if(BUILD_TESTING)
     target_link_options(snapshot_test PRIVATE "-Wl,-rpath,${_repomem_build_rpath_text}")
   endif()
   add_test(NAME snapshot COMMAND snapshot_test)
-  add_executable(fuzzy_test tests/fuzzy.cpp src/core/fuzzy.cpp src/adapters/outline.cpp src/core/snapshot.cpp
+  add_executable(fuzzy_test tests/fuzzy.cpp src/core/fuzzy.cpp src/adapters/outline.cpp src/adapters/rust_ts_extract.cpp src/core/snapshot.cpp
     src/adapters/git.cpp src/adapters/posix.cpp)
   target_compile_features(fuzzy_test PRIVATE cxx_std_20)
   target_include_directories(fuzzy_test PRIVATE src "${PROJECT_BINARY_DIR}/generated")
   target_link_libraries(fuzzy_test PRIVATE SQLite3::SQLite3 Boost::json OpenSSL::Crypto libgit2::libgit2package)
-  add_executable(markdown_test tests/markdown.cpp src/core/markdown.cpp src/adapters/outline.cpp src/core/snapshot.cpp
+  add_executable(markdown_test tests/markdown.cpp src/core/markdown.cpp src/adapters/outline.cpp src/adapters/rust_ts_extract.cpp src/core/snapshot.cpp
     src/adapters/git.cpp src/adapters/posix.cpp)
   target_compile_features(markdown_test PRIVATE cxx_std_20)
   target_include_directories(markdown_test PRIVATE src "${PROJECT_BINARY_DIR}/generated")
@@ -184,7 +187,7 @@ if(BUILD_TESTING)
     target_link_libraries(fuzzy_test PRIVATE iconv)
     target_link_libraries(markdown_test PRIVATE iconv)
   endif()
-  add_executable(rank_test tests/rank.cpp src/core/rank.cpp src/core/fuzzy.cpp src/adapters/outline.cpp
+  add_executable(rank_test tests/rank.cpp src/core/rank.cpp src/core/fuzzy.cpp src/adapters/outline.cpp src/adapters/rust_ts_extract.cpp
     src/core/snapshot.cpp src/adapters/git.cpp src/adapters/posix.cpp)
   target_compile_features(rank_test PRIVATE cxx_std_20)
   target_include_directories(rank_test PRIVATE src "${PROJECT_BINARY_DIR}/generated")
@@ -192,6 +195,20 @@ if(BUILD_TESTING)
   add_test(NAME fuzzy COMMAND fuzzy_test)
   add_test(NAME markdown COMMAND markdown_test)
   add_test(NAME rank COMMAND rank_test)
+  add_executable(setup_test tests/setup_test.cpp src/core/setup.cpp src/adapters/posix.cpp)
+  target_compile_features(setup_test PRIVATE cxx_std_20)
+  target_include_directories(setup_test PRIVATE src)
+  target_link_libraries(setup_test PRIVATE Boost::json OpenSSL::Crypto)
+  if(MSVC)
+    target_compile_options(setup_test PRIVATE /utf-8 /W3)
+    target_compile_definitions(setup_test PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS)
+  endif()
+  if(WIN32)
+    target_link_libraries(setup_test PRIVATE advapi32)
+  endif()
+  add_test(NAME setup_native COMMAND setup_test)
+  add_test(NAME setup COMMAND Python3::Interpreter -B
+    "${CMAKE_CURRENT_SOURCE_DIR}/tests/setup_test.py" $<TARGET_FILE:repomem> -v)
   if(archives AND TARGET PkgConfig::TREE_SITTER)
     add_executable(parser_memory_test tests/parser_memory.cpp)
     target_compile_features(parser_memory_test PRIVATE cxx_std_20)
@@ -215,11 +232,16 @@ if(BUILD_TESTING)
   add_test(NAME structure COMMAND Python3::Interpreter
     "${CMAKE_CURRENT_SOURCE_DIR}/tests/structure.py" $<TARGET_FILE:repomem>)
   # Each needs only the program and the helpers in support.py.
-  foreach(_name IN ITEMS contract slice since records impact stats options fuzzy_markdown task_context)
+  foreach(_name IN ITEMS contract slice since records impact stats options fuzzy_markdown task_context outline_rust_ts)
     add_test(NAME ${_name} COMMAND Python3::Interpreter -B
       "${CMAKE_CURRENT_SOURCE_DIR}/tests/${_name}.py" $<TARGET_FILE:repomem> -v)
     set_tests_properties(${_name} PROPERTIES TIMEOUT 120)
   endforeach()
+  if(archives AND TARGET PkgConfig::TREE_SITTER)
+    set_tests_properties(outline_rust_ts PROPERTIES ENVIRONMENT "BRANCHLORE_EXPECT_GRAMMARS=1")
+  endif()
+  add_test(NAME grammars COMMAND Python3::Interpreter -B
+    "${CMAKE_CURRENT_SOURCE_DIR}/tests/grammars.py")
   if(WIN32)
     # The options suite sends every slice and impact call again for each file. On this
     # Windows build that took about 207 seconds, past the 120 second limit used elsewhere.
@@ -257,12 +279,36 @@ if(BUILD_TESTING)
   set_tests_properties(change_aware PROPERTIES SKIP_RETURN_CODE 77)
   add_test(NAME roadmap COMMAND Python3::Interpreter
     "${CMAKE_CURRENT_SOURCE_DIR}/tests/roadmap.py" $<TARGET_FILE:repomem> -v)
+  add_executable(arch_report_test tests/arch_report.cpp src/adapters/structure.cpp
+    src/adapters/outline.cpp src/adapters/rust_ts_extract.cpp src/adapters/sqlite.cpp src/core/snapshot.cpp src/core/fuzzy.cpp
+    src/core/code_map.cpp src/adapters/posix.cpp src/adapters/git.cpp)
+  target_compile_features(arch_report_test PRIVATE cxx_std_20)
+  target_include_directories(arch_report_test PRIVATE src "${PROJECT_BINARY_DIR}/generated")
+  target_link_libraries(arch_report_test PRIVATE SQLite3::SQLite3 Boost::json OpenSSL::Crypto
+    libgit2::libgit2package)
+  if(APPLE)
+    target_link_libraries(arch_report_test PRIVATE iconv)
+  endif()
+  if(_repomem_checked AND NOT APPLE AND NOT WIN32)
+    set_target_properties(arch_report_test PROPERTIES SKIP_BUILD_RPATH TRUE)
+    target_link_options(arch_report_test PRIVATE "-Wl,-rpath,${_repomem_build_rpath_text}")
+  endif()
+  if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
+    target_compile_options(arch_report_test PRIVATE -ffunction-sections -fdata-sections)
+  endif()
+  if(NOT APPLE AND NOT WIN32 AND NOT MSVC)
+    target_link_options(arch_report_test PRIVATE -Wl,--gc-sections)
+  endif()
+  target_compile_definitions(arch_report_test PRIVATE BRANCHLORE_STRUCTURE=1)
+  add_test(NAME arch_report_cpp COMMAND arch_report_test)
+  add_test(NAME arch_report COMMAND Python3::Interpreter -B
+    "${CMAKE_CURRENT_SOURCE_DIR}/tests/arch_report.py" $<TARGET_FILE:repomem> -v)
   if(WIN32)
     add_test(NAME junction_race COMMAND Python3::Interpreter
       "${CMAKE_CURRENT_SOURCE_DIR}/tests/junction_race.py" $<TARGET_FILE:repomem> -v)
     set_tests_properties(junction_race PROPERTIES TIMEOUT 60)
   endif()
-  set_tests_properties(snapshot first_slice content_checks memory structure evaluation changes change_aware roadmap fuzzy markdown PROPERTIES TIMEOUT 60)
+  set_tests_properties(snapshot first_slice content_checks memory structure evaluation changes change_aware roadmap fuzzy markdown grammars setup setup_native arch_report arch_report_cpp PROPERTIES TIMEOUT 60)
   set_tests_properties(secret_filter PROPERTIES TIMEOUT 180)
   if("${CMAKE_CXX_FLAGS}" MATCHES "-fsanitize=")
     # Sanitizers make the program many times slower. Only then do the timed tests get at least three times as long.
@@ -281,7 +327,7 @@ if(BUILD_TESTING)
     # Python on Windows otherwise uses the process code page for text files and pipes.
     set(_python_tests snapshot first_slice content_checks secret_filter memory structure contract slice since
       records impact stats options hybrid evaluation packaging changes change_aware roadmap junction_race
-      fuzzy_markdown task_context)
+      fuzzy_markdown task_context outline_rust_ts grammars arch_report setup)
     if(NODE_EXECUTABLE)
       list(APPEND _python_tests node_client)
     endif()

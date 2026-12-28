@@ -25,7 +25,7 @@ try {
     const replies = result.stdout.trim().split('\n').map(line => JSON.parse(line));
     assert.deepEqual(replies.map(r => r.id), ['start', 'tools', 'test']);
     assert.deepEqual(replies[1].result.tools.map(t => t.name).sort(),
-      compact ? ['search'] : ['context', 'expand', 'explore', 'impact', 'propose', 'read_symbol', 'stats', 'task_context']);
+      compact ? ['search'] : ['context', 'expand', 'explore', 'impact', 'propose', 'read_symbol', 'setup', 'stats', 'task_context']);
     return replies[2];
   }
   const budget = { bytes: 4096 };

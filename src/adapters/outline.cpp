@@ -1,4 +1,5 @@
 #include "adapters/outline.hpp"
+#include "adapters/rust_ts_extract.hpp"
 
 #include <algorithm>
 #include <array>
@@ -860,5 +861,23 @@ Outline outline(string_view path, const string& text) {
     find_calls(text, lang, out);
     settle(text, out);
     return out;
+}
+
+// The C, C++, JavaScript, Python and Ruby parser stays in structure.cpp. Tests that
+// link outline.cpp without structure.cpp keep the textual outline.
+Outline parsed_outline_structure(string_view path, const string& text);
+#ifndef BRANCHLORE_STRUCTURE
+Outline parsed_outline_structure(string_view path, const string& text) {
+    return outline(path, text);
+}
+#endif
+
+Outline parsed_outline(string_view path, const string& text) {
+    if (rust_ts_path(path)) {
+        auto out = outline(path, text);
+        rust_ts_extract(path, text, out);
+        return out;
+    }
+    return parsed_outline_structure(path, text);
 }
 }
