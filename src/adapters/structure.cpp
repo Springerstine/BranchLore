@@ -1641,9 +1641,15 @@ json::object architecture_report(const Inventory& inv, const Index& index, const
                                               {"basis", "path_prefix"}});
     for (const auto& fact : graph.facts) {
         if (!relates(fact)) continue;
-        const auto& from = label_of(fact.source->path);
-        const auto& to = label_of(fact.target->path);
-        if (from == to) continue;
+        const auto& from_label = label_of(fact.source->path);
+        const auto& to_label = label_of(fact.target->path);
+        const auto from_prefix = prefix(fact.source->path);
+        const auto to_prefix = prefix(fact.target->path);
+        // Community clustering unions call-connected files, so labels can match after a
+        // prefix-crossing call. Those calls remain cross-subsystem observations.
+        if (from_label == to_label && from_prefix == to_prefix) continue;
+        const string from = from_label != to_label ? from_label : string(from_prefix);
+        const string to = from_label != to_label ? to_label : string(to_prefix);
         json::object item{{"kind", "cross_subsystem"}, {"from", from}, {"to", to},
                           {"path", fact.source->path}, {"target", fact.target->path},
                           {"basis", fact.basis}};
