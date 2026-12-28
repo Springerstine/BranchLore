@@ -75,3 +75,57 @@ grammar python v0.25.0 293fdc02038ee2bf0e2e206711b69c90ac0d413f \
     e7de05a6f433e2d997c5b8e9f31caf310c50cbf3fd46bae131f89aaa81581a73 \
     's/size < TREE_SITTER_SERIALIZATION_BUFFER_SIZE; ++iter/size + 2 <= TREE_SITTER_SERIALIZATION_BUFFER_SIZE; ++iter/' \
     7a0c6bb9e0c121ff3e25f9180dd6625526725c2ddb62321ccc2cf35adaf488eb
+
+# Vendored grammars. No clone and no floating ref: tag, commit and SHA-256 are pinned, and the
+# sources live in third_party. cmake with BRANCHLORE_TREE_SITTER=OFF never runs this script.
+# vendored NAME TAG COMMIT SHA256 PARSER SCANNER [INCLUDE]
+vendored() {
+    name="$1-$2"
+    archive="$out/$name.a"
+    rm -f "$archive"
+    parser_src="$5"
+    scanner_src="$6"
+    include="$7"
+    case "$1" in
+        typescript|tsx) pin_dir="$PWD/third_party/tree-sitter-typescript" ;;
+        *) pin_dir="$PWD/third_party/tree-sitter-rust" ;;
+    esac
+    if [ ! -f "$parser_src" ] || [ ! -f "$scanner_src" ]; then
+        echo "Missing vendored grammar sources for $1" >&2
+        exit 1
+    fi
+    if [ "$(sed -n '1p' "$pin_dir/PIN")" != "$2" ] ||
+       [ "$(sed -n '2p' "$pin_dir/PIN")" != "$3" ]; then
+        echo "Unexpected pin for $1 in $pin_dir/PIN" >&2
+        exit 1
+    fi
+    sum=$(cat "$parser_src" "$scanner_src" | digest)
+    if [ "$sum" != "$4" ]; then
+        echo "Unexpected checksum of the parser sources for $1: $sum" >&2
+        exit 1
+    fi
+    cp "$pin_dir/LICENSE" "$out/$name.LICENSE"
+    parser="$out/$1-parser.o"
+    scanner="$out/$1-scanner.o"
+    # shellcheck disable=SC2086 # Several flags.
+    "${CC:-cc}" -std=c11 -O2 ${GRAMMAR_CFLAGS:-} -I"$include" -c "$parser_src" -o "$parser"
+    # shellcheck disable=SC2086
+    "${CC:-cc}" -std=c11 -O2 ${GRAMMAR_CFLAGS:-} -I"$include" -c "$scanner_src" -o "$scanner"
+    "${AR:-ar}" rcs "$archive" "$parser" "$scanner"
+}
+
+vendored rust v0.24.2 77a3747266f4d621d0757825e6b11edcbf991ca5 \
+    d75fc9e348c8e6ba1a40ffb23ae693a0a6e32aa1780a2f322a04bf59f7456440 \
+    "$PWD/third_party/tree-sitter-rust/src/parser.c" \
+    "$PWD/third_party/tree-sitter-rust/src/scanner.c" \
+    "$PWD/third_party/tree-sitter-rust/src"
+vendored typescript v0.23.2 f975a621f4e7f532fe322e13c4f79495e0a7b2e7 \
+    427439218d30bbe6414825e095872d071323b4c78909ad637c326e60b51209ca \
+    "$PWD/third_party/tree-sitter-typescript/typescript/src/parser.c" \
+    "$PWD/third_party/tree-sitter-typescript/typescript/src/scanner.c" \
+    "$PWD/third_party/tree-sitter-typescript/typescript/src"
+vendored tsx v0.23.2 f975a621f4e7f532fe322e13c4f79495e0a7b2e7 \
+    c4eb2be76d6a31f53dbc38d3f67dd50c003ba9dc5cccf31107469c3b0113f6ef \
+    "$PWD/third_party/tree-sitter-typescript/tsx/src/parser.c" \
+    "$PWD/third_party/tree-sitter-typescript/tsx/src/scanner.c" \
+    "$PWD/third_party/tree-sitter-typescript/tsx/src"
