@@ -124,9 +124,14 @@ const Parameter end_line{.key = "end_line", .flag = "--end-line", .kind = Kind::
 const Parameter outer{.key = "outer", .flag = "--outer", .kind = Kind::integer, .least = 0, .most = 16, .fallback = "0",
     .value = "N", .about = "Definitions to go outward: 1 for the class of a method."};
 const Parameter include{.key = "include", .flag = "--include", .kind = Kind::texts, .most = 16,
-    .choices = {"header", "callers", "callees"}, .value = "PART",
-    .about = "Added if it fits. header: imports, enclosing signatures and the comment above.",
-    .items = 3};
+    .choices = {"header", "callers", "callees", "tests", "importers"}, .value = "PART",
+    .about = "Added if it fits. header: imports, enclosing signatures and the comment above. tests and importers are inferred unless an import path is unique.",
+    .items = 5};
+const Parameter reached{.key = "include", .flag = "--include", .kind = Kind::texts, .most = 16,
+    .choices = {"tests", "importers"}, .value = "PART",
+    .about = "Added if it fits. tests: related tests, labeled inferred. importers: files that import this one.",
+    .items = 2};
+const Parameter query = text("query", "--query", max_line, "Words or names to look for.", "invalid_task");
 const Parameter decision_anchors{.key = "anchors", .flag = {}, .kind = Kind::paths, .most = 2048,
     .about = "Project-relative files it depends on. A change to them withholds it.", .items = 16};
 const Parameter lesson = text("lesson", {}, 1024, "What to do.");
@@ -166,15 +171,17 @@ const std::vector<Operation> table{
     {"context", "context", "Find cited source lines for a question or a name.",
      join({{{&task, both | required}}, limit, {{&view, both | without_compact}, {&to, both | without_compact}}, ordinary,
            {{&retrieval, both | without_compact}, {&records, both | without_compact}}, branch, layout, compact_only, toggles, place, written})},
-    {"explore", {}, "Find source lines, and add the next steps and an explanation of the symbol.",
-     join({{{&task, in_cli | required}}, limit, {{&view, in_cli}}, branch, ordinary, toggles, place, written})},
+    {"explore", "explore", "Find source lines, and add the next steps and an explanation of the symbol.",
+     join({{{&task, both | required}}, limit, {{&view, both}}, branch, ordinary, toggles, place, written})},
+    {"task_context", "task_context", "Return one bounded packet of matching definitions, Markdown sections, callers and tests.",
+     join({{{&query, both | required}}, limit, place, written})},
     {"expand", "expand", "Read the current text of lines by handle.",
      join({{{&handles, both | required}}, limit, place, written})},
     {"slice", "read_symbol", "Read a whole function, type, Markdown section or range of lines. Give `symbol`, `path` or both.",
      join({{{&sliced, both}, {&file_path, both}, {&line, both}, {&end_line, both}, {&outer, both}, {&include, both}},
            limit, place, written})},
     {"impact", "impact", "List what a change reaches: callers, callees, and users of a command, event or route. Found by name or key, so others can exist, even if `complete` is true.",
-     join({{{&affected, both | required}, {&affected_path, both}, {&hops, both}}, limit, place, written})},
+     join({{{&affected, both | required}, {&affected_path, both}, {&hops, both}, {&reached, both}}, limit, place, written})},
     {"path", {}, "Follow calls from one symbol to another.",
      join({{{&from, in_cli | required}, {&destination, in_cli | required}}, large, {{&phase, in_cli}}, place, written})},
     {"explain", {}, "Show the direct callers and callees of a symbol.",

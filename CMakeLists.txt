@@ -13,6 +13,9 @@ add_executable(repomem
   src/core/fuzzy.cpp
   src/core/markdown.cpp
   src/core/slice.cpp
+  src/core/related.cpp
+  src/core/rank.cpp
+  src/core/task_context.cpp
   src/core/boundary.cpp
   src/core/impact.cpp
   src/core/select.cpp
@@ -181,8 +184,14 @@ if(BUILD_TESTING)
     target_link_libraries(fuzzy_test PRIVATE iconv)
     target_link_libraries(markdown_test PRIVATE iconv)
   endif()
+  add_executable(rank_test tests/rank.cpp src/core/rank.cpp src/core/fuzzy.cpp src/adapters/outline.cpp
+    src/core/snapshot.cpp src/adapters/git.cpp src/adapters/posix.cpp)
+  target_compile_features(rank_test PRIVATE cxx_std_20)
+  target_include_directories(rank_test PRIVATE src "${PROJECT_BINARY_DIR}/generated")
+  target_link_libraries(rank_test PRIVATE SQLite3::SQLite3 Boost::json OpenSSL::Crypto libgit2::libgit2package)
   add_test(NAME fuzzy COMMAND fuzzy_test)
   add_test(NAME markdown COMMAND markdown_test)
+  add_test(NAME rank COMMAND rank_test)
   if(archives AND TARGET PkgConfig::TREE_SITTER)
     add_executable(parser_memory_test tests/parser_memory.cpp)
     target_compile_features(parser_memory_test PRIVATE cxx_std_20)
@@ -206,7 +215,7 @@ if(BUILD_TESTING)
   add_test(NAME structure COMMAND Python3::Interpreter
     "${CMAKE_CURRENT_SOURCE_DIR}/tests/structure.py" $<TARGET_FILE:repomem>)
   # Each needs only the program and the helpers in support.py.
-  foreach(_name IN ITEMS contract slice since records impact stats options fuzzy_markdown)
+  foreach(_name IN ITEMS contract slice since records impact stats options fuzzy_markdown task_context)
     add_test(NAME ${_name} COMMAND Python3::Interpreter -B
       "${CMAKE_CURRENT_SOURCE_DIR}/tests/${_name}.py" $<TARGET_FILE:repomem> -v)
     set_tests_properties(${_name} PROPERTIES TIMEOUT 120)
@@ -272,7 +281,7 @@ if(BUILD_TESTING)
     # Python on Windows otherwise uses the process code page for text files and pipes.
     set(_python_tests snapshot first_slice content_checks secret_filter memory structure contract slice since
       records impact stats options hybrid evaluation packaging changes change_aware roadmap junction_race
-      fuzzy_markdown)
+      fuzzy_markdown task_context)
     if(NODE_EXECUTABLE)
       list(APPEND _python_tests node_client)
     endif()

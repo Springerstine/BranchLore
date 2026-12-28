@@ -89,6 +89,7 @@ class ContractTest(ProjectTest):
     def test_every_number_is_refused_outside_its_limits(self):
         needs = {"context": ["--task", "needle"], "explore": ["--task", "needle"], "expand": ["--handle", "x"],
                  "path": ["--from", "a", "--to", "b"], "explain": ["--symbol", "a"], "slice": ["--path", "app.py"], "impact": ["--symbol", "needle"],
+                 "task_context": ["--query", "needle"],
                  "report": ["--kind", "changes", "--output", str(self.base / "o.html"), "--task", "needle"]}
         seen = set()
         for name, entry in COMMANDS.items():

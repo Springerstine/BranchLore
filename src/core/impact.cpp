@@ -2,6 +2,7 @@
 #include "core/code_map.hpp"
 #include "core/contract.hpp"
 #include "core/fuzzy.hpp"
+#include "core/related.hpp"
 #include "adapters/sqlite.hpp"
 #include "memory/memory.hpp"
 
@@ -320,6 +321,8 @@ object impact(Database& db, const Inventory& inv, const object& args) {
     bool all = gaps.empty();
     for (const auto& [key, total] : totals) all &= used[key] == total;
     packet["complete"] = all;
+    const string_view file = packet.contains("path") ? string_view(packet.at("path").as_string()) : string_view(path);
+    attach_related(packet, inv, file, symbol, args, budget);
     if (!fits(packet, budget)) throw Error("budget_too_small");
     return packet;
 }

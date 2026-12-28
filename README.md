@@ -213,6 +213,7 @@ build/repomem context --root "$repo" --task 'Where are retries configured?' \
 | `context`, `expand` | Find evidence and reread selected lines by handle |
 | `slice` | Read one function, type or range of lines in full |
 | `impact` | List what a change reaches: callers, callees, and links by command, event or route name |
+| `task_context` | One packet of matching definitions, Markdown sections, callers and tests |
 | `path`, `explain` | Follow calls between two symbols, or show the direct callers and callees of one |
 | `stats` | Compare the bytes that answers used with the size of the files they quote |
 | `explore`, `report` | Guided next steps, or a local HTML graph, architecture, change, or review report |
@@ -240,14 +241,15 @@ The help, the parser and the MCP schemas come from one table.
 ### Read one definition
 
 ```sh
-build/repomem slice --root "$repo" --symbol Store.save --include header --include callers
+build/repomem slice --root "$repo" --symbol Store.save --include header --include callers --include tests --include importers
 build/repomem slice --root "$repo" --path src/store.py --line 120
 build/repomem slice --root "$repo" --path src/store.py --line 100 --end-line 140
 ```
 
 `slice` returns the exact text of a function, type, trait or `impl` block, or of
 the lines you name. `--line` alone reads the innermost definition around it, and
-`--outer N` goes outward. A `--path` alone lists what the file defines. If several
+`--outer N` goes outward. A `--path` alone lists a compact outline: Markdown
+headings, or code symbols with `name`, `kind`, `start_line` and `end_line`. If several
 definitions have the name, they are listed instead of one being chosen. When no
 exact name exists, `slice`, `impact`, `path` and `explain` return ranked
 candidates labeled `"match": "fuzzy"`: case-insensitive exact, then prefix, then
@@ -271,6 +273,26 @@ outline. `--line N` returns the enclosing section, and `--symbol` reads one
 heading, or ranked fuzzy heading candidates. Sections are tagged `document`, not
 as code symbols. Each query rereads and hashes the file, so an edit replaces the
 outline.
+
+`--include tests` adds related tests, labeled `inferred` when they match by test
+path, name or import. `--include importers` adds files that import this one, with
+`certain` when the import names the file path on identifier boundaries and
+`inferred` otherwise. The same flags work on `impact`.
+
+### Task context
+
+```sh
+build/repomem task_context --root "$repo" --query 'get_user'
+build/repomem task_context --root "$repo" --query 'ADR slice design' --budget-bytes 4096
+```
+
+`task_context` returns one byte-verified packet: top matching code definition
+slices, Markdown or ADR heading sections, direct callers of the top code symbol,
+related tests, a short `why` on each entry, and `*_omitted` counts. Planning
+words such as plan, design, slice, PR, ADR and spec raise Markdown sections.
+A pure code query still prefers definitions. When the packet is cut to the
+budget, `next` holds continuation handles. The CLI and the MCP tool share this
+contract. `--budget-bytes` includes the trailing newline and defaults to 4,096.
 
 ### Find what a change reaches
 
@@ -555,7 +577,9 @@ reading.
 | `context` | `{"task":"stale","budget":{"bytes":4096}}` |
 | `expand` | `{"handles":["HANDLE"],"budget":{"bytes":4096}}` |
 | `read_symbol` | `{"symbol":"Store.save","include":["callers"]}`, the same as [`slice`](#read-one-definition) |
-| `impact` | `{"symbol":"get_user","hops":3}` |
+| `impact` | `{"symbol":"get_user","hops":3,"include":["tests"]}` |
+| `explore` | `{"task":"stale"}`, the same as CLI `explore` |
+| `task_context` | `{"query":"get_user"}`, the same as [`task_context`](#task-context) |
 | `stats` | `{}` |
 | `propose` | [Seven fields for a pending lesson](#test-a-decision-across-sessions); no approval tool |
 
@@ -979,7 +1003,7 @@ The following flags are local CLI options or fixed at MCP launch, off by default
   omitted subsystem, documentation, constraint, or violation counts are
   reported on the architecture object. On this repository the measured floor
   is 2,048 bytes; 1,024 bytes still returns `budget_too_small`.
-- `explore --task ...`: return citations, a next step, and a symbol
+- `explore --task ...`, or the MCP `explore` tool: return citations, a next step, and a symbol
   explanation for the task. It does not approve decisions. The output,
   including the trailing newline, never exceeds `--budget-bytes`. Matching
   lines come first. When space is short, `explore` drops repeated citations

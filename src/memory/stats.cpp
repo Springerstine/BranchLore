@@ -105,7 +105,7 @@ object counts(const Row& row, int at) {
 }
 
 bool answers(string_view operation) {
-    static constexpr std::array<string_view, 8> names{"context", "search", "explore", "expand", "slice", "impact", "path", "explain"};
+    static constexpr std::array<string_view, 9> names{"context", "search", "explore", "expand", "slice", "impact", "path", "explain", "task_context"};
     return std::ranges::find(names, operation) != names.end();
 }
 

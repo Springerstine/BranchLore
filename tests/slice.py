@@ -146,10 +146,12 @@ class SliceTest(ProjectTest):
     def test_a_path_alone_lists_definitions(self):
         self.write("src/lib.rs", RUST)
         answer = self.slice("--path", "src/lib.rs")
-        self.assertEqual([d["symbol"] for d in answer["definitions"]],
+        self.assertEqual([d["name"] for d in answer["symbols"]],
                          ["Counter", "Counter", "bump", "Shape", "area", "main"])
-        self.assertIn("fn bump(&mut self) -> u32", answer["definitions"][2]["signature"])
+        self.assertEqual([(d["kind"], d["start_line"], d["end_line"]) for d in answer["symbols"]][2],
+                         ("function", 9, 15))
         self.assertNotIn("text", answer)
+        self.assertNotIn("definitions", answer)
 
     def test_context(self):
         self.write("src/lib.rs", RUST)

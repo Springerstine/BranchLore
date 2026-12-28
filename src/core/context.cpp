@@ -1,4 +1,5 @@
 #include "core/contract.hpp"
+#include "core/task_context.hpp"
 #include "memory/memory.hpp"
 #include "memory/stats.hpp"
 #include "core/boundary.hpp"
@@ -616,8 +617,13 @@ json::object run(const Project& project, string_view op, const json::object& arg
     };
     if (op == "propose" || op == "review" || op == "inspect" || op == "revoke" ||
         op == "import" || op == "purge") return publish(operate(db,inv,op,args));
-    if (op == "slice" || op == "impact") {
+    if (op == "slice" || op == "impact" || op == "task_context") {
         db.store_passed(inv);
+        if (op == "task_context") {
+            Embeddings& model = Embeddings::shared({});
+            refresh(db, inv, model, {}, {}, Spans::stored);
+            return publish(task_context(db, inv, args));
+        }
         return publish(op == "slice" ? slice(db, inv, args) : impact(db, inv, args));
     }
     auto req = validate(op, args);

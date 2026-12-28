@@ -116,15 +116,15 @@ class Options(ProjectTest):
 
     def impacts(self):
         for symbol, path in [*self.symbols(), ("/users/:id", None), ("/", None)]:
-            for hops in (None, 1, 6):
-                options = {"symbol": symbol, "path": path, "hops": hops}
+            for hops, include in itertools.product((None, 1, 6), (None, ["tests"], ["importers"], ["tests", "importers"])):
+                options = {"symbol": symbol, "path": path, "hops": hops, "include": include}
                 yield {key: value for key, value in options.items() if value}
 
     def test_every_option_on_every_file(self):
         """Fails when there is a new option, so that it gets its place here."""
         tools = {name: set(tool["inputSchema"]["properties"]) - {"budget", "budget_tokens"} for name, tool in self.tools().items()}
         self.assertEqual(tools["read_symbol"], {"symbol", "path", "line", "end_line", "outer", "include"})
-        self.assertEqual(tools["impact"], {"symbol", "path", "hops"})
+        self.assertEqual(tools["impact"], {"symbol", "path", "hops", "include"})
         content = {path: text.encode().split(b"\n") for path, text in self.files.items()}
         for bound in (False, True):
             if bound:
