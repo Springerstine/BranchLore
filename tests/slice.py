@@ -137,7 +137,10 @@ class SliceTest(ProjectTest):
         self.assertEqual([(d["path"], d["line"]) for d in answer["definitions"]], [("a.py", 1), ("b.py", 2)])
         self.assertEqual(self.slice("--symbol", "B.run")["path"], "b.py")
         self.assertEqual(self.slice("--symbol", "run", "--path", "a.py")["path"], "a.py")
-        self.slice("--symbol", "C.run", error="symbol_not_found")
+        fuzzy = self.slice("--symbol", "C.run")
+        self.assertEqual(fuzzy["match"], "fuzzy")
+        self.assertEqual([d["symbol"] for d in fuzzy["definitions"]], ["run", "run"])
+        self.assertNotIn("text", fuzzy)
         self.slice("--symbol", "...", error="symbol_not_found")
 
     def test_a_path_alone_lists_definitions(self):

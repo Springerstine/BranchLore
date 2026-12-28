@@ -1,5 +1,7 @@
 #include "core/code_map.hpp"
 #include "core/contract.hpp"
+#include "core/fuzzy.hpp"
+#include "core/markdown.hpp"
 #include "adapters/sqlite.hpp"
 #include "memory/memory.hpp"
 
@@ -154,6 +156,156 @@ object describe(const CodeFile& file, const Definition& item) {
     return out;
 }
 
+std::vector<FuzzyHit> fuzzy_symbols(const CodeMap& map, string_view query, string_view path) {
+    std::vector<FuzzyHit> hits;
+    for (const auto& file : map.files()) {
+        if (!path.empty() && file.path != path) continue;
+        for (const auto& item : file.outline.definitions) {
+            const auto rank = fuzzy_symbol_rank(query, item.name);
+            if (rank == FuzzyRank::none) continue;
+            hits.push_back({string(item.name), string(file.path), item.first, item.last, string(item.kind), rank});
+        }
+    }
+    sort_fuzzy(hits);
+    return hits;
+}
+
+std::vector<FuzzyHit> fuzzy_outline(const CodeFile& file, string_view query) {
+    std::vector<FuzzyHit> hits;
+    for (const auto& item : file.outline.definitions) {
+        const auto rank = fuzzy_symbol_rank(query, item.name);
+        if (rank == FuzzyRank::none) continue;
+        hits.push_back({string(item.name), string(file.path), item.first, item.last, string(item.kind), rank});
+    }
+    sort_fuzzy(hits);
+    return hits;
+}
+
+object heading_row(const MarkdownSection& section) {
+    return {{"heading", section.heading}, {"level", section.level}, {"start_line", section.start_line},
+            {"end_line", section.end_line}, {"kind", "document"}};
+}
+
+std::vector<FuzzyHit> fuzzy_headings(string_view path, const std::vector<MarkdownSection>& sections, string_view query) {
+    std::vector<FuzzyHit> hits;
+    for (const auto& section : sections) {
+        const auto rank = fuzzy_rank(query, section.heading);
+        if (rank == FuzzyRank::none) continue;
+        hits.push_back({section.heading, string(path), section.start_line, section.end_line, "document", rank});
+    }
+    sort_fuzzy(hits);
+    return hits;
+}
+
+object ranked_fuzzy(object packet, string_view symbol, const std::vector<FuzzyHit>& hits, int64_t budget, bool headings) {
+    packet["symbol"] = string(symbol);
+    packet["match"] = "fuzzy";
+    array rows;
+    for (size_t i = 0; i < std::min(hits.size(), most_rows); ++i) {
+        const auto& hit = hits[i];
+        object row{{"path", hit.path}, {"line", hit.line}, {"end_line", hit.end_line},
+                   {headings ? "heading" : "symbol", hit.name}, {"kind", hit.kind}, {"match", "fuzzy"}};
+        if (headings) row["start_line"] = hit.line;
+        rows.push_back(std::move(row));
+    }
+    const auto key = headings ? "headings" : "definitions";
+    reserve(packet, key, hits.size());
+    fill(packet, key, std::move(rows), hits.size(), budget);
+    if ((hits.size() && packet.at(key).as_array().empty()) || !fits(packet, budget)) throw Error("budget_too_small");
+    return packet;
+}
+
+object pack_lines(object packet, const Lines& lines, int first, int last, int64_t budget) {
+    auto with = [&](int count) {
+        auto trial = packet;
+        const int rest = last - first + 1 - count;
+        trial["complete"] = !rest;
+        if (rest) {
+            trial["end"] = first + count - 1;
+            trial["omitted_lines"] = rest;
+            trial["next"] = object{{"line", first + count}, {"end_line", last}};
+        }
+        trial["text"] = lines.get(first, first + count - 1);
+        return trial;
+    };
+    auto possible = [&](int count) {
+        return static_cast<int64_t>(lines.get(first, first + count - 1).size()) < budget && fits(with(count), budget);
+    };
+    int low = 0, high = last - first + 1;
+    if (possible(high)) low = high;
+    else
+        while (high - low > 1) {
+            const int middle = low + (high - low) / 2;
+            (possible(middle) ? low : high) = middle;
+        }
+    if (!low) throw Error("budget_too_small");
+    packet = with(low);
+    if (!fits(packet, budget)) throw Error("budget_too_small");
+    return packet;
+}
+
+object slice_markdown(const Inventory& inv, string_view path, string_view text, string_view symbol, int line, int outer,
+                      int64_t budget) {
+    auto packet = begin_packet(inv, budget);
+    const Lines lines(text);
+    const auto sections = markdown_sections(text);
+    packet["path"] = string(path);
+    packet["kind"] = "document";
+    packet["basis"] = "textual";
+    packet["lines"] = lines.count();
+    if (symbol.empty() && !line) {
+        array rows;
+        for (size_t i = 0; i < std::min(sections.size(), most_rows); ++i) rows.push_back(heading_row(sections[i]));
+        reserve(packet, "headings", sections.size());
+        fill(packet, "headings", std::move(rows), sections.size(), budget);
+        if ((sections.size() && packet.at("headings").as_array().empty()) || !fits(packet, budget))
+            throw Error("budget_too_small");
+        return packet;
+    }
+    int chosen = -1;
+    if (!symbol.empty()) {
+        std::vector<int> exact;
+        for (size_t i = 0; i < sections.size(); ++i)
+            if (sections[i].heading == symbol) exact.push_back(static_cast<int>(i));
+        if (exact.empty()) {
+            auto hits = fuzzy_headings(path, sections, symbol);
+            if (hits.empty()) throw Error("symbol_not_found");
+            return ranked_fuzzy(std::move(packet), symbol, hits, budget, true);
+        }
+        if (exact.size() > 1) {
+            packet["symbol"] = string(symbol);
+            packet["ambiguous"] = true;
+            array rows;
+            for (size_t i = 0; i < std::min(exact.size(), most_rows); ++i)
+                rows.push_back(heading_row(sections[static_cast<size_t>(exact[i])]));
+            reserve(packet, "headings", exact.size());
+            fill(packet, "headings", std::move(rows), exact.size(), budget);
+            if ((exact.size() && packet.at("headings").as_array().empty()) || !fits(packet, budget))
+                throw Error("budget_too_small");
+            return packet;
+        }
+        chosen = exact[0];
+    }
+    if (line > lines.count()) {
+        UsageError error("invalid_arguments", "The file has fewer lines.");
+        error.detail["lines"] = lines.count();
+        throw error;
+    }
+    if (line) {
+        for (size_t i = 0; i < sections.size(); ++i)
+            if (sections[i].start_line <= line && line <= sections[i].end_line) chosen = static_cast<int>(i);
+        if (chosen < 0) throw Error("no_definition");
+    }
+    for (int up = 0; up < outer && chosen >= 0 && sections[static_cast<size_t>(chosen)].parent >= 0; ++up)
+        chosen = sections[static_cast<size_t>(chosen)].parent;
+    const auto& section = sections[static_cast<size_t>(chosen)];
+    packet["symbol"] = section.heading;
+    packet["level"] = section.level;
+    packet["start"] = section.start_line;
+    packet["end"] = section.end_line;
+    return pack_lines(std::move(packet), lines, section.start_line, section.end_line, budget);
+}
+
 object slice(Database& db, const Inventory& inv, const object& args) {
     auto text = [&](const char* key) {
         auto* value = args.if_contains(key);
@@ -189,6 +341,8 @@ object slice(Database& db, const Inventory& inv, const object& args) {
     CodeFile file;
     int chosen = -1;
     if (!path.empty()) file = {found->first, source_language(path), &found->second, parsed_outline(path, found->second)};
+    if (!path.empty() && markdown_path(path) && !end_line)
+        return slice_markdown(inv, path, found->second, symbol, line, outer, budget);
     // Lists definitions instead of the text of one.
     auto list = [&](size_t count, auto get) {
         array rows;
@@ -214,8 +368,17 @@ object slice(Database& db, const Inventory& inv, const object& args) {
             while (begin && name_character(symbol[begin - 1])) --begin;
             if (begin == end) throw Error("symbol_not_found");
             map.emplace(inv, db, Bindings{}, string_view(symbol).substr(begin, end - begin));
-            const auto places = map->find(symbol);
-            if (places.empty()) throw Error(map->unread() ? "extraction_limit" : "symbol_not_found");
+            auto places = map->find(symbol);
+            if (places.empty()) {
+                map.emplace(inv, db, Bindings{});
+                places = map->find(symbol);
+            }
+            if (places.empty()) {
+                if (map->unread()) throw Error("extraction_limit");
+                auto hits = fuzzy_symbols(*map, symbol, {});
+                if (hits.empty()) throw Error("symbol_not_found");
+                return ranked_fuzzy(std::move(packet), symbol, hits, budget, false);
+            }
             // Another definition can be in what was not read.
             if (map->unread()) packet["lookup_gaps"] = array{"extraction_limit"};
             if (places.size() > 1) {
@@ -235,7 +398,13 @@ object slice(Database& db, const Inventory& inv, const object& args) {
             }
         } else {
             const auto items = matching(file.outline, symbol);
-            if (items.empty()) throw Error(file.outline.complete ? "symbol_not_found" : "extraction_limit");
+            if (items.empty()) {
+                if (!file.outline.complete) throw Error("extraction_limit");
+                auto hits = fuzzy_outline(file, symbol);
+                if (hits.empty()) throw Error("symbol_not_found");
+                packet["path"] = path;
+                return ranked_fuzzy(std::move(packet), symbol, hits, budget, false);
+            }
             if (items.size() > 1) {
                 packet["path"] = path;
                 packet["symbol"] = symbol;

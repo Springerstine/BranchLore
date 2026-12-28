@@ -1,5 +1,7 @@
 #include "core/boundary.hpp"
+#include "core/code_map.hpp"
 #include "core/contract.hpp"
+#include "core/fuzzy.hpp"
 #include "adapters/sqlite.hpp"
 #include "memory/memory.hpp"
 
@@ -190,7 +192,23 @@ object impact(Database& db, const Inventory& inv, const object& args) {
     auto places = symbol.starts_with('/') ? std::vector<Place>{} : map.find(symbol, path);
     if (places.empty()) {
         if (path.empty()) keyed = boundaries.keyed(symbol, alone);
-        if (keyed.empty() && alone.empty()) throw Error(map.unread(path) ? "extraction_limit" : "symbol_not_found");
+        if (keyed.empty() && alone.empty()) {
+            if (map.unread(path) || symbol.starts_with('/'))
+                throw Error(map.unread(path) ? "extraction_limit" : "symbol_not_found");
+            auto hits = fuzzy_symbols(map, symbol, path);
+            if (hits.empty()) throw Error("symbol_not_found");
+            packet["match"] = "fuzzy";
+            array rows;
+            for (size_t i = 0; i < std::min(hits.size(), most_listed); ++i) {
+                const auto& hit = hits[i];
+                rows.push_back(object{{"path", hit.path}, {"line", hit.line}, {"end_line", hit.end_line},
+                                      {"symbol", hit.name}, {"kind", hit.kind}, {"match", "fuzzy"}});
+            }
+            reserve(packet, "definitions", hits.size());
+            fill(packet, "definitions", std::move(rows), hits.size(), budget);
+            if (packet.at("definitions").as_array().empty() || !fits(packet, budget)) throw Error("budget_too_small");
+            return packet;
+        }
     }
     std::map<string_view, array> lists;
     auto tell = [&](const std::set<string_view>& gaps) {

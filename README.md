@@ -248,7 +248,11 @@ build/repomem slice --root "$repo" --path src/store.py --line 100 --end-line 140
 `slice` returns the exact text of a function, type, trait or `impl` block, or of
 the lines you name. `--line` alone reads the innermost definition around it, and
 `--outer N` goes outward. A `--path` alone lists what the file defines. If several
-definitions have the name, they are listed instead of one being chosen. When the
+definitions have the name, they are listed instead of one being chosen. When no
+exact name exists, `slice`, `impact`, `path` and `explain` return ranked
+candidates labeled `"match": "fuzzy"`: case-insensitive exact, then prefix, then
+camelCase or snake_case tokens, then substring, with ties broken by name, path
+and start line. A single fuzzy guess is never treated as an exact match. When the
 text does not fit the budget, `complete` is false and `next` has the lines to ask
 for. `basis` is `syntactic` when a parser found the definition, and `textual` when
 it comes from brackets and indentation, which also covers Rust, TypeScript, Go,
@@ -256,6 +260,13 @@ Java, Kotlin, C#, Swift, Scala and PHP. A path that is missing, excluded or outs
 the root gives the same `blocked_path`. So does another spelling of a name: on macOS,
 a file whose name is stored with decomposed accents (NFD) is not found by the composed
 one.
+
+Markdown files (`.md`, `.markdown`) are sliced by ATX headings. `#` lines inside
+fenced code blocks are ignored. `slice --path FILE.md` alone returns a heading
+outline. `--line N` returns the enclosing section, and `--symbol` reads one
+heading, or ranked fuzzy heading candidates. Sections are tagged `document`, not
+as code symbols. Each query rereads and hashes the file, so an edit replaces the
+outline.
 
 ### Find what a change reaches
 
