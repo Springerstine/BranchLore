@@ -51,6 +51,7 @@ a patch; a failed check needs a reproducer, not a broader rewrite.
 | Record an architecture decision or draft an RFC | [bl-adr](../bl-adr/SKILL.md) | Alternatives, status and consequences |
 | Author GitHub guides, templates or release notes | [bl-github-docs](../bl-github-docs/SKILL.md) | Destination-specific Markdown or forms |
 | Decide local readiness versus release | [bl-release](../bl-release/SKILL.md) | Scope-specific verdict and blockers |
+| Quote a soft reminder without treating it as approval | [bl-soft-reminder](../bl-soft-reminder/SKILL.md) | Quoted guidance and interactive terminal |
 | Prevent a skill-induced error from recurring | [bl-skill-evolution](../bl-skill-evolution/SKILL.md) | Causal step, corrected owner and replay |
 | Add a workflow or maintain the catalog | [bl-skills](../bl-skills/SKILL.md) | Discovery, links and behavior checks |
 
