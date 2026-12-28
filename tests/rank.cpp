@@ -22,7 +22,12 @@ int main() {
     check(score_section("ADR slice design", "Decision", "docs/adr.md", "bounded retry", true) >
               score_code("ADR slice design", "retry", "app.py", "retry", true),
           "planning query prefers the ADR section");
+    check(score_code("get_user", "unrelated", "other.py", "return 0", false) == 0,
+          "zero-match code stays below the keep threshold");
+    check(score_section("slice design", "Unrelated", "notes.md", "hello", true) == 0,
+          "zero-match planning section stays below the keep threshold");
+    check(query_terms("Get_User get_user GET_USER").size() == 1, "query terms are folded and deduplicated");
     if (failed) return 1;
-    std::cout << "4 ok\n";
+    std::cout << "7 ok\n";
     return 0;
 }

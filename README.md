@@ -276,8 +276,8 @@ outline.
 
 `--include tests` adds related tests, labeled `inferred` when they match by test
 path, name or import. `--include importers` adds files that import this one, with
-`certain` when the import names a unique path and `inferred` otherwise. The same
-flags work on `impact`.
+`certain` when the import names the file path on identifier boundaries and
+`inferred` otherwise. The same flags work on `impact`.
 
 ### Task context
 

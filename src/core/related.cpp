@@ -50,6 +50,17 @@ bool has_ident(string_view text, string_view name) {
     return false;
 }
 
+bool has_path(string_view text, string_view path) {
+    if (path.empty() || text.size() < path.size()) return false;
+    for (size_t i = 0; i + path.size() <= text.size(); ++i) {
+        if (text.substr(i, path.size()) != path) continue;
+        if (i && ident_char(text[i - 1])) continue;
+        if (i + path.size() < text.size() && ident_char(text[i + path.size()])) continue;
+        return true;
+    }
+    return false;
+}
+
 string_view trim_line(string_view line) {
     while (!line.empty() && (line.front() == ' ' || line.front() == '\t')) line.remove_prefix(1);
     if (line.ends_with('\r')) line.remove_suffix(1);
@@ -63,23 +74,17 @@ bool import_line(string_view line) {
     return line.find("require(") != string_view::npos || line.find("import(") != string_view::npos;
 }
 
-size_t stem_count(const Inventory& inv, string_view stem) {
-    size_t count = 0;
-    for (const auto& [path, _] : inv.files)
-        if (stem_of(path) == stem) ++count;
-    return count;
-}
-
 bool names_module(string_view line, string_view path) {
+    if (path.empty()) return false;
     const auto stem = stem_of(path);
-    if (line.find(path) != string_view::npos) return true;
+    if (has_path(line, path)) return true;
     if (has_ident(line, stem)) return true;
     string dotted(path);
     for (char& c : dotted) if (c == '/') c = '.';
     if (dotted.size() > 3) {
         const auto cut = dotted.rfind('.');
         if (cut != string::npos) dotted.resize(cut);
-        if (line.find(dotted) != string_view::npos) return true;
+        if (has_path(line, dotted) || has_ident(line, dotted)) return true;
     }
     return false;
 }
@@ -116,25 +121,26 @@ bool test_path(string_view path) {
 array related_tests(const Inventory& inv, string_view path, string_view symbol, size_t& total) {
     array items;
     total = 0;
-    const auto stem = stem_of(path);
+    const auto stem = path.empty() ? string_view{} : stem_of(path);
     const string named = folded(symbol);
     for (const auto& [other, text] : inv.files) {
-        if (other == path || !test_path(other)) continue;
+        if ((!path.empty() && other == path) || !test_path(other)) continue;
         string why;
         const auto file = folded(file_name(other));
         if (!named.empty() && (file.find("test_" + named) != string::npos || file.find(named + "_test") != string::npos ||
                                file.find(named + "test") != string::npos || file.find("test" + named) != string::npos))
             why = "test_name";
-        if (why.empty()) {
+        if (why.empty() && !path.empty()) {
             bool imported = false;
             each_source_line(text, [&](int, string_view line) {
                 if (!imported && import_line(line) && names_module(line, path)) imported = true;
             });
             if (imported) why = "test_import";
         }
-        if (why.empty() && (has_ident(text, stem) || (!symbol.empty() && has_ident(text, symbol))))
+        if (why.empty() && ((!stem.empty() && has_ident(text, stem)) || (!symbol.empty() && has_ident(text, symbol))))
             why = "test_path";
-        if (why.empty() && test_path(other) && (component(other, stem) || file.find(folded(stem)) != string::npos))
+        if (why.empty() && !stem.empty() && test_path(other) &&
+            (component(other, stem) || file.find(folded(stem)) != string::npos))
             why = "test_path";
         if (why.empty()) continue;
         if (++total > most_related) continue;
@@ -159,8 +165,7 @@ array related_tests(const Inventory& inv, string_view path, string_view symbol, 
 array related_importers(const Inventory& inv, string_view path, size_t& total) {
     array items;
     total = 0;
-    const auto stem = stem_of(path);
-    const bool unique = stem_count(inv, stem) == 1;
+    if (path.empty()) return items;
     for (const auto& [other, text] : inv.files) {
         if (other == path) continue;
         int found = 0;
@@ -169,7 +174,7 @@ array related_importers(const Inventory& inv, string_view path, size_t& total) {
             if (found) return;
             if (!import_line(raw) || !names_module(raw, path)) return;
             found = line;
-            exact = raw.find(path) != string_view::npos || (unique && has_ident(raw, stem));
+            exact = has_path(raw, path);
         });
         if (!found) continue;
         if (++total > most_related) continue;

@@ -116,6 +116,57 @@ class TaskContext(ProjectTest):
         self.assertEqual(headings["kind"], "document")
         self.assertIn("headings", headings)
 
+    def test_zero_match_query_returns_no_hits(self):
+        self.write("app.py", CODE)
+        self.write("docs/adr.md", ADR)
+        packet = self.cli("task_context", "--query", "zzqx_absent_token")
+        self.assertEqual(packet["definitions"], [])
+        self.assertEqual(packet["sections"], [])
+        self.assertNotIn("definitions_omitted", packet)
+        self.assertNotIn("sections_omitted", packet)
+        self.assertEqual(self.call("task_context", query="zzqx_absent_token")["definitions"], [])
+
+    def test_importer_path_boundary_and_certainty(self):
+        self.write("app.py", CODE)
+        self.write("myapp.py", "def other():\n    return 0\n")
+        self.write("client.py", "from app import get_user\n")
+        self.write("path_user.js", "import app from './app.py';\n")
+        self.write("user.py", "from myapp import other\n")
+        self.write("user.js", "import other from './myapp.py';\n")
+        sliced = self.cli("slice", "--symbol", "get_user", "--path", "app.py", "--include", "importers")
+        by_path = {row["path"]: row for row in sliced["importers"]}
+        self.assertNotIn("user.py", by_path)
+        self.assertNotIn("user.js", by_path)
+        self.assertEqual(by_path["client.py"]["certainty"], "inferred")
+        self.assertEqual(by_path["path_user.js"]["certainty"], "certain")
+        self.assertEqual(self.call("read_symbol", symbol="get_user", path="app.py", include=["importers"]), sliced)
+
+    def test_true_omitted_counts_before_caps(self):
+        body = "".join(f"def item_{i:02d}():\n    return {i}\n\n" for i in range(40))
+        self.write("many.py", body)
+        packet = self.cli("task_context", "--query", "item", "--budget-bytes", "16384")
+        self.assertEqual(len(packet["definitions"]), 32)
+        self.assertEqual(packet["definitions_omitted"], 8)
+        self.assertEqual(self.call("task_context", query="item", budget={"bytes": 16384})["definitions_omitted"], 8)
+        headings = "".join(f"# Head {i:02d}\nshared heading text\n\n" for i in range(40))
+        self.write("docs/heads.md", headings)
+        sections = self.cli("task_context", "--query", "Head", "--budget-bytes", "16384")
+        self.assertEqual(len(sections["sections"]), 32)
+        self.assertEqual(sections["sections_omitted"], 8)
+
+    def test_tight_budget_keeps_first_hit(self):
+        text = "def wide():\n    return '" + ("x" * 1200) + "'\n"
+        self.write("wide.py", text)
+        full = self.run_cli("task_context", "--query", "wide")
+        packet = self.packet_bytes(full)
+        self.assertEqual(packet["definitions"][0]["name"], "wide")
+        tight = len(full.stdout) + 16
+        result = self.run_cli("task_context", "--query", "wide", "--budget-bytes", str(tight))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        kept = json.loads(result.stdout)
+        self.assertEqual(kept["definitions"][0]["name"], "wide")
+        self.assertLessEqual(len(result.stdout), tight)
+
 
 if __name__ == "__main__":
     unittest.main()

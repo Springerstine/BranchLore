@@ -1,26 +1,11 @@
 #include "core/task_context.hpp"
 #include "core/fuzzy.hpp"
 
+#include <algorithm>
+
 namespace lore {
 namespace {
 string folded(string_view text) { return lower(string(text)); }
-
-std::vector<string> words_of(string_view query) {
-    std::vector<string> words;
-    string current;
-    auto flush = [&] {
-        if (!current.empty()) {
-            words.push_back(folded(current));
-            current.clear();
-        }
-    };
-    for (char c : query) {
-        if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_') current.push_back(c);
-        else flush();
-    }
-    flush();
-    return words;
-}
 
 bool planning_word(string_view word) {
     return word == "plan" || word == "design" || word == "slice" || word == "pr" || word == "adr" ||
@@ -46,16 +31,56 @@ int term_hits(string_view hay, const std::vector<string>& words) {
         if (text.find(word) != string::npos) ++hits;
     return hits;
 }
+
+bool code_matched(string_view query, string_view name, string_view path, string_view body,
+                  const std::vector<string>& words) {
+    if (query == name || folded(query) == folded(name)) return true;
+    if (fuzzy_symbol_rank(query, name) != FuzzyRank::none) return true;
+    return term_hits(name, words) || term_hits(path, words) || term_hits(body, words);
+}
+
+bool section_matched(string_view query, string_view heading, string_view path, string_view body,
+                     const std::vector<string>& words) {
+    if (folded(query) == folded(heading)) return true;
+    if (fuzzy_rank(query, heading) != FuzzyRank::none) return true;
+    return term_hits(heading, words) || term_hits(path, words) || term_hits(body, words);
+}
+}
+
+std::vector<string> query_terms(string_view query) {
+    std::vector<string> words;
+    string current;
+    auto flush = [&] {
+        if (current.empty()) return;
+        auto word = folded(current);
+        current.clear();
+        if (std::ranges::find(words, word) == words.end() && words.size() < 128) words.push_back(std::move(word));
+    };
+    for (char c : query) {
+        if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_') current.push_back(c);
+        else flush();
+    }
+    flush();
+    return words;
 }
 
 bool planning_query(string_view query) {
-    for (const auto& word : words_of(query))
+    for (const auto& word : query_terms(query))
         if (planning_word(word)) return true;
     return false;
 }
 
 int score_code(string_view query, string_view name, string_view path, string_view body, bool planning) {
-    const auto words = words_of(query);
+    return score_code(query, name, path, body, planning, query_terms(query));
+}
+
+int score_section(string_view query, string_view heading, string_view path, string_view body, bool planning) {
+    return score_section(query, heading, path, body, planning, query_terms(query));
+}
+
+int score_code(string_view query, string_view name, string_view path, string_view body, bool planning,
+               const std::vector<string>& words) {
+    if (!code_matched(query, name, path, body, words)) return 0;
     int score = 0;
     if (query == name) score += 120;
     else if (folded(query) == folded(name)) score += 100;
@@ -74,8 +99,9 @@ int score_code(string_view query, string_view name, string_view path, string_vie
     return score;
 }
 
-int score_section(string_view query, string_view heading, string_view path, string_view body, bool planning) {
-    const auto words = words_of(query);
+int score_section(string_view query, string_view heading, string_view path, string_view body, bool planning,
+                  const std::vector<string>& words) {
+    if (!section_matched(query, heading, path, body, words)) return 0;
     int score = 0;
     if (folded(query) == folded(heading)) score += 110;
     else {
