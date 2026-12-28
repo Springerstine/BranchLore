@@ -173,6 +173,13 @@ object task_context(Database& db, const Inventory& inv, const object& args) {
 
     auto packet = begin_packet(inv, budget);
     packet["query_kind"] = planning ? "planning" : ident_query(query) ? "code" : "mixed";
+    if (skipped_for_cap) {
+        packet["gaps"] = array{"extraction_limit"};
+        auto& coverage = packet.at("coverage").as_object();
+        coverage["complete"] = false;
+        coverage["note"] = "task_context stopped at the 64 MiB source cap and skipped later files.";
+    }
+    if (!fits(packet, budget)) throw Error("budget_too_small");
 
     array definitions, sections, callers, tests;
     for (const auto& hit : code) definitions.push_back(hit_row(db, hit));
@@ -237,12 +244,6 @@ object task_context(Database& db, const Inventory& inv, const object& args) {
     }
     const bool any = !packet.at("definitions").as_array().empty() || !packet.at("sections").as_array().empty();
     if (!any && (definition_total || section_total)) throw Error("budget_too_small");
-    if (skipped_for_cap) {
-        packet["gaps"] = array{"extraction_limit"};
-        auto& coverage = packet.at("coverage").as_object();
-        coverage["complete"] = false;
-        coverage["note"] = "task_context stopped at the 64 MiB source cap and skipped later files.";
-    }
     if (!fits(packet, budget)) throw Error("budget_too_small");
     return packet;
 }

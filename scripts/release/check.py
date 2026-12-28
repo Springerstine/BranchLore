@@ -25,6 +25,9 @@ def main():
     parser.add_argument("--mldsa65-public", required=True, metavar="FILE")
     parser.add_argument("--openssl", default="openssl", help="OpenSSL program, 3.5 or later")
     args = parser.parse_args()
+    if not args.ed25519_public or not args.mldsa65_public:
+        print("check.py: give both public keys. One signature alone is never accepted", file=sys.stderr)
+        return 1
     command = [sys.executable, "-B", str(PACKAGER), "verify", args.archive,
                "--openssl", args.openssl,
                "--ed25519-public", args.ed25519_public,

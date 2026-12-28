@@ -8,6 +8,7 @@
 
 #ifdef BRANCHLORE_TREE_SITTER
 #include "adapters/parser_heap.hpp"
+#include "adapters/posix.hpp"
 #include <tree_sitter/api.h>
 #include <time.h>
 extern "C" {
@@ -71,7 +72,7 @@ TSNode named_type(TSNode node) {
             continue;
         }
         auto inner = field(node, "name");
-        if (ts_node_is_null(inner)) inner = ts_node_named_child(node, 0);
+        if (ts_node_is_null(inner) || node_type(inner) == "computed_property_name") return {};
         node = inner;
     }
     return {};
@@ -185,13 +186,13 @@ struct Walk {
         if (format == "rust") {
             if (t == "function_item" || t == "function_signature_item")
                 add(node, field(node, "name"), "function", t == "function_item");
-            else if (t == "struct_item") add(node, field(node, "name"), "struct", true);
+            else if (t == "struct_item" || t == "union_item") add(node, field(node, "name"), "struct", true);
             else if (t == "enum_item") add(node, field(node, "name"), "enum", true);
             else if (t == "trait_item") add(node, field(node, "name"), "trait", true);
             else if (t == "impl_item") add(node, field(node, "type"), "impl", true);
             else if (t == "mod_item") add(node, field(node, "name"), "module", !ts_node_is_null(field(node, "body")));
             else if (t == "type_item") add(node, field(node, "name"), "type", true);
-            else if (t == "const_item") add(node, field(node, "name"), "variable", true);
+            else if (t == "const_item" || t == "static_item") add(node, field(node, "name"), "variable", true);
             else if (t == "macro_definition") add(node, field(node, "name"), "function", true);
             return;
         }
@@ -204,7 +205,15 @@ struct Walk {
         else if (t == "enum_declaration") add(node, field(node, "name"), "enum", true);
         else if (t == "method_definition" || t == "method_signature" || t == "abstract_method_signature")
             add(node, field(node, "name"), "function", t == "method_definition");
-        else if (t == "variable_declarator" && exported() && function_value(field(node, "value")))
+        else if (t == "internal_module" || t == "module")
+            add(node, field(node, "name"), "module", true);
+        else if (t == "variable_declarator") {
+            if (function_value(field(node, "value")))
+                add(node, field(node, "name"), "function", true);
+            else
+                add(node, field(node, "name"), "variable", true);
+        } else if ((t == "public_field_definition" || t == "field_definition") &&
+                   function_value(field(node, "value")))
             add(node, field(node, "name"), "function", true);
     }
 };

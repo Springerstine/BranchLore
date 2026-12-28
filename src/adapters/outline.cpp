@@ -865,12 +865,12 @@ Outline outline(string_view path, const string& text) {
 
 // The C, C++, JavaScript, Python and Ruby parser stays in structure.cpp. Tests that
 // link outline.cpp without structure.cpp keep the textual outline.
-#if defined(__GNUC__)
-__attribute__((weak))
-#endif
+Outline parsed_outline_structure(string_view path, const string& text);
+#ifndef BRANCHLORE_STRUCTURE
 Outline parsed_outline_structure(string_view path, const string& text) {
     return outline(path, text);
 }
+#endif
 
 Outline parsed_outline(string_view path, const string& text) {
     if (rust_ts_path(path)) {

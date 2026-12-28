@@ -99,7 +99,16 @@ vendored() {
         echo "Unexpected pin for $1 in $pin_dir/PIN" >&2
         exit 1
     fi
-    sum=$(cat "$parser_src" "$scanner_src" | digest)
+    extra=""
+    case "$1" in
+        typescript|tsx) extra="$PWD/third_party/tree-sitter-typescript/common/scanner.h" ;;
+    esac
+    headers=""
+    for header in "$include"/tree_sitter/*.h; do
+        headers="$headers $header"
+    done
+    # Hash every compiled input: parser, scanner, shared scanner header, and grammar headers.
+    sum=$(cat "$parser_src" "$scanner_src" $extra $headers | digest)
     if [ "$sum" != "$4" ]; then
         echo "Unexpected checksum of the parser sources for $1: $sum" >&2
         exit 1
@@ -115,17 +124,17 @@ vendored() {
 }
 
 vendored rust v0.24.2 77a3747266f4d621d0757825e6b11edcbf991ca5 \
-    d75fc9e348c8e6ba1a40ffb23ae693a0a6e32aa1780a2f322a04bf59f7456440 \
+    bee5d39ce6f02bcb35f5ae36f679cbb4c4d4a4158b05598612340dd0022833c5 \
     "$PWD/third_party/tree-sitter-rust/src/parser.c" \
     "$PWD/third_party/tree-sitter-rust/src/scanner.c" \
     "$PWD/third_party/tree-sitter-rust/src"
 vendored typescript v0.23.2 f975a621f4e7f532fe322e13c4f79495e0a7b2e7 \
-    427439218d30bbe6414825e095872d071323b4c78909ad637c326e60b51209ca \
+    4cbcd1e5d76495c6c96f8e05db7e6ddd871b9bde84d0c56ddb881c5d253839bf \
     "$PWD/third_party/tree-sitter-typescript/typescript/src/parser.c" \
     "$PWD/third_party/tree-sitter-typescript/typescript/src/scanner.c" \
     "$PWD/third_party/tree-sitter-typescript/typescript/src"
 vendored tsx v0.23.2 f975a621f4e7f532fe322e13c4f79495e0a7b2e7 \
-    c4eb2be76d6a31f53dbc38d3f67dd50c003ba9dc5cccf31107469c3b0113f6ef \
+    2aa11a5f213e6442efe88797e94672c3f9ecdb95fede2ef84a777b4a6e190857 \
     "$PWD/third_party/tree-sitter-typescript/tsx/src/parser.c" \
     "$PWD/third_party/tree-sitter-typescript/tsx/src/scanner.c" \
     "$PWD/third_party/tree-sitter-typescript/tsx/src"

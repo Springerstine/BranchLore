@@ -54,7 +54,9 @@ int cli(int argc, char** argv, const Operation*& op, std::optional<Usage>& usage
         auto* value = command.settings.if_contains(key);
         return value ? fs::path(string(value->as_string())) : fs::path{};
     };
-    auto project = configure(bind(path_of("root"), path_of("state_dir"), path_of("model")), command.settings);
+    auto root = path_of("root"), state_dir = path_of("state_dir"), model = path_of("model");
+    auto project = configure(op->name == "setup" ? locate(root, state_dir, model) : bind(root, state_dir, model),
+                             command.settings);
     if (op->name == "mcp") {
         serve(project);
         return 0;

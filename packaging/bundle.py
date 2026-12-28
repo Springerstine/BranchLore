@@ -561,7 +561,7 @@ def collect(source, build, bundle, env):
         crypto = next(Path(libraries[name]) for name, kind in kinds.items() if kind == "libcrypto")
         shutil.copyfile(crypto.parent.parent / "LICENSE.txt", licenses / "openssl.LICENSE")
     grammars = sorted((deps / "grammars").glob("*.LICENSE"))
-    if len(grammars) != 5:
+    if len(grammars) != 8:
         raise Failure("a grammar license is missing")
     for path in grammars:
         shutil.copyfile(path, licenses / path.name)

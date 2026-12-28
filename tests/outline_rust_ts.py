@@ -36,6 +36,10 @@ macro_rules! ping {
 }
 
 fn main() {}
+
+union Bits { value: u32 }
+
+static FLAG: u32 = 1;
 """
 
 TS = """\
@@ -56,6 +60,15 @@ export function ping(): void {}
 type Pair = { a: string };
 
 enum Flag { On }
+
+const helper = () => 1;
+let count = 0;
+namespace Space { export const inner = 1; }
+
+class Holder {
+  run = () => 2;
+  [Symbol.iterator]() { return this; }
+}
 """
 
 TSX = """\
@@ -88,6 +101,8 @@ class OutlineRustTs(ProjectTest):
         detail = self.cli("slice", "--path", "src/lib.rs", "--symbol", "bump")
         if detail["basis"] == "syntactic":
             self.assertNotIn("gap", detail)
+            self.assertIn(("Bits", "struct"), found)
+            self.assertIn(("FLAG", "variable"), found)
         else:
             self.assertEqual(detail.get("gap"), "grammar_unavailable")
 
@@ -104,6 +119,15 @@ class OutlineRustTs(ProjectTest):
                              ("fetchUser", "function"), ("ping", "function"), ("Pair", "type"),
                              ("Flag", "enum")):
                     self.assertIn(item, found)
+                detail = self.cli("slice", "--path", path, "--symbol", "load")
+                if detail["basis"] == "syntactic":
+                    self.assertNotIn("gap", detail)
+                    for item in (("helper", "function"), ("count", "variable"),
+                                 ("Space", "module"), ("Holder", "class"), ("run", "function")):
+                        self.assertIn(item, found)
+                    self.assertNotIn(("Symbol", "function"), found)
+                else:
+                    self.assertEqual(detail.get("gap"), "grammar_unavailable")
         tsx = names(self.outline("web/app.tsx"))
         self.assertIn(("App", "function"), tsx)
 

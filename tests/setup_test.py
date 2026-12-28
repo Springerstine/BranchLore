@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
 """Setup facts, the soft reminder contract, and the local release check."""
 import ast
+import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -16,6 +18,7 @@ PACKAGER = ROOT / "packaging/bundle.py"
 SKILL = ROOT / ".github/skills/bl-soft-reminder/SKILL.md"
 INSTALL = ROOT / "docs/install.md"
 OPENSSL = os.environ.get("BRANCHLORE_OPENSSL", "openssl")
+EXE = Path(sys.argv.pop(1)).resolve() if len(sys.argv) > 1 and not sys.argv[1].startswith("-") else None
 
 
 class SetupSources(unittest.TestCase):
@@ -59,6 +62,12 @@ class SetupSources(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("--ed25519-public", result.stderr)
         self.assertIn("--mldsa65-public", result.stderr)
+        empty = subprocess.run(
+            [sys.executable, "-B", str(CHECK), "missing.tar.gz",
+             "--ed25519-public", "", "--mldsa65-public", ""],
+            capture_output=True, text=True)
+        self.assertNotEqual(empty.returncode, 0)
+        self.assertIn("give both public keys", empty.stderr)
 
     def test_release_check_calls_the_packager_and_refuses_one_key(self):
         source = CHECK.read_text(encoding="utf-8")
@@ -95,6 +104,54 @@ class SetupSources(unittest.TestCase):
                 capture_output=True, text=True)
             self.assertEqual(refused.returncode, 1)
             self.assertIn("OpenSSL 3.5 or later is needed", refused.stderr)
+
+
+@unittest.skipUnless(EXE, "the setup command needs the built program")
+class SetupCli(unittest.TestCase):
+    def setUp(self):
+        self.base = Path(tempfile.mkdtemp(prefix="branchlore-setup-"))
+        self.addCleanup(shutil.rmtree, self.base, ignore_errors=True)
+        self.root = self.base / "root"
+        self.root.mkdir()
+        home = self.base / "git-home"
+        home.mkdir()
+        self._saved = {key: os.environ.get(key) for key in
+                       ("HOME", "XDG_CONFIG_HOME", "GIT_CONFIG_NOSYSTEM", "GIT_CONFIG_GLOBAL")}
+        os.environ.update(HOME=str(home), XDG_CONFIG_HOME=str(home / ".config"),
+                          GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull)
+        self.addCleanup(self._restore)
+
+    def _restore(self):
+        for key, value in self._saved.items():
+            if value is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = value
+
+    def setup(self, state):
+        return subprocess.run(
+            [str(EXE), "setup", "--root", str(self.root), "--state-dir", str(state)],
+            capture_output=True, timeout=60, stdin=subprocess.DEVNULL)
+
+    def test_setup_does_not_create_a_missing_state_directory(self):
+        state = self.base / "missing-state"
+        result = self.setup(state)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        packet = json.loads(result.stdout)
+        self.assertFalse(packet["state_ready"])
+        self.assertFalse(state.exists())
+
+    def test_setup_reports_a_non_private_state_directory(self):
+        if os.name == "nt":
+            self.skipTest("directory privacy uses POSIX modes here")
+        state = self.base / "open-state"
+        state.mkdir()
+        os.chmod(state, 0o755)
+        result = self.setup(state)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        packet = json.loads(result.stdout)
+        self.assertFalse(packet["state_ready"])
+        self.assertEqual(state.stat().st_mode & 0o777, 0o755)
 
 
 if __name__ == "__main__":

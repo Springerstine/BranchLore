@@ -13,37 +13,44 @@ PINS = {
     "rust": {
         "tag": "v0.24.2",
         "commit": "77a3747266f4d621d0757825e6b11edcbf991ca5",
-        "sha256": "d75fc9e348c8e6ba1a40ffb23ae693a0a6e32aa1780a2f322a04bf59f7456440",
+        "sha256": "bee5d39ce6f02bcb35f5ae36f679cbb4c4d4a4158b05598612340dd0022833c5",
         "parser": ROOT / "third_party/tree-sitter-rust/src/parser.c",
         "scanner": ROOT / "third_party/tree-sitter-rust/src/scanner.c",
+        "extra": sorted((ROOT / "third_party/tree-sitter-rust/src/tree_sitter").glob("*.h")),
         "pin": ROOT / "third_party/tree-sitter-rust/PIN",
         "archive": "rust-v0.24.2.a",
     },
     "typescript": {
         "tag": "v0.23.2",
         "commit": "f975a621f4e7f532fe322e13c4f79495e0a7b2e7",
-        "sha256": "427439218d30bbe6414825e095872d071323b4c78909ad637c326e60b51209ca",
+        "sha256": "4cbcd1e5d76495c6c96f8e05db7e6ddd871b9bde84d0c56ddb881c5d253839bf",
         "parser": ROOT / "third_party/tree-sitter-typescript/typescript/src/parser.c",
         "scanner": ROOT / "third_party/tree-sitter-typescript/typescript/src/scanner.c",
+        "extra": [ROOT / "third_party/tree-sitter-typescript/common/scanner.h",
+                  *sorted((ROOT / "third_party/tree-sitter-typescript/typescript/src/tree_sitter").glob("*.h"))],
         "pin": ROOT / "third_party/tree-sitter-typescript/PIN",
         "archive": "typescript-v0.23.2.a",
     },
     "tsx": {
         "tag": "v0.23.2",
         "commit": "f975a621f4e7f532fe322e13c4f79495e0a7b2e7",
-        "sha256": "c4eb2be76d6a31f53dbc38d3f67dd50c003ba9dc5cccf31107469c3b0113f6ef",
+        "sha256": "2aa11a5f213e6442efe88797e94672c3f9ecdb95fede2ef84a777b4a6e190857",
         "parser": ROOT / "third_party/tree-sitter-typescript/tsx/src/parser.c",
         "scanner": ROOT / "third_party/tree-sitter-typescript/tsx/src/scanner.c",
+        "extra": [ROOT / "third_party/tree-sitter-typescript/common/scanner.h",
+                  *sorted((ROOT / "third_party/tree-sitter-typescript/tsx/src/tree_sitter").glob("*.h"))],
         "pin": ROOT / "third_party/tree-sitter-typescript/PIN",
         "archive": "tsx-v0.23.2.a",
     },
 }
 
 
-def digest(parser, scanner):
+def digest(parser, scanner, extra=()):
     hashed = hashlib.sha256()
     hashed.update(parser.read_bytes())
     hashed.update(scanner.read_bytes())
+    for path in extra:
+        hashed.update(path.read_bytes())
     return hashed.hexdigest()
 
 
@@ -55,7 +62,7 @@ class Grammars(unittest.TestCase):
                 self.assertTrue(pin["scanner"].is_file(), pin["scanner"])
                 self.assertEqual(pin["pin"].read_text(encoding="utf-8").splitlines()[:2],
                                  [pin["tag"], pin["commit"]])
-                self.assertEqual(digest(pin["parser"], pin["scanner"]), pin["sha256"])
+                self.assertEqual(digest(pin["parser"], pin["scanner"], pin.get("extra", ())), pin["sha256"])
                 self.assertIn(pin["tag"], SCRIPT)
                 self.assertIn(pin["commit"], SCRIPT)
                 self.assertIn(pin["sha256"], SCRIPT)

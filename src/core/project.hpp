@@ -118,6 +118,8 @@ void each_line(string_view text, Visit visit) {
 }
 
 Project bind(fs::path root, fs::path state, fs::path model);
+// Same paths as bind(), without creating or requiring a private state directory.
+Project locate(fs::path root, fs::path state, fs::path model);
 bool utf8(string_view text);
 string digest(string_view data);
 string digest_file(const fs::path& path);
