@@ -11,7 +11,7 @@
         "id": "branchlore-orientation",
         "WITHOUT": {
           "arm": "WITHOUT",
-          "tokens": null,
+          "tokens": 25570,
           "bytes": 100197,
           "payload_sha256": "dc1afbabf282cc9278fb757a3905b2c871c12d942d36f8dcdaf119c96fdedf3e",
           "followup": false,
@@ -27,13 +27,13 @@
             "cmake",
             "task_context_tool"
           ],
-          "payload_path": "/tmp/completeness-prG-run2/branchlore-orientation-WITHOUT.txt"
+          "payload_path": "/tmp/completeness-prG-tok2/branchlore-orientation-WITHOUT.txt"
         },
         "WITH": {
           "arm": "WITH",
-          "tokens": null,
+          "tokens": 2152,
           "bytes": 7769,
-          "payload_sha256": "2d72734dbfe6a2a9f51d1ddda8907b0b797d229fc23241dfdc68d3fbcc3cb262",
+          "payload_sha256": "53e000a38ccbad574d707192d01c77b4dab0001b3dd4a8ca72a512a8a18e8a18",
           "followup": false,
           "mcp_calls": 2,
           "hits": 5,
@@ -48,14 +48,14 @@
             "cmake",
             "task_context_tool"
           ],
-          "payload_path": "/tmp/completeness-prG-run2/branchlore-orientation-WITH.txt"
+          "payload_path": "/tmp/completeness-prG-tok2/branchlore-orientation-WITH.txt"
         }
       },
       "symbol": {
         "id": "branchlore-symbol",
         "WITHOUT": {
           "arm": "WITHOUT",
-          "tokens": null,
+          "tokens": 12989,
           "bytes": 52765,
           "payload_sha256": "9e7f216ab7e809e388e8c660ce9bb54383f93dd0fed58d8cd6a3d0c1f0139c3a",
           "followup": false,
@@ -71,13 +71,13 @@
             "caller_file",
             "caller_invoke"
           ],
-          "payload_path": "/tmp/completeness-prG-run2/branchlore-symbol-WITHOUT.txt"
+          "payload_path": "/tmp/completeness-prG-tok2/branchlore-symbol-WITHOUT.txt"
         },
         "WITH": {
           "arm": "WITH",
-          "tokens": null,
+          "tokens": 2523,
           "bytes": 8821,
-          "payload_sha256": "990c66496187fdebf28992814a882e4a5f58560a53d0ea9f10d74302925b8249",
+          "payload_sha256": "bb918920f83b678b8320dfa5aa758096cecaa89cae5d5ee5143cadd9477e5b43",
           "followup": false,
           "mcp_calls": 3,
           "hits": 5,
@@ -92,16 +92,16 @@
             "caller_file",
             "caller_invoke"
           ],
-          "payload_path": "/tmp/completeness-prG-run2/branchlore-symbol-WITH.txt"
+          "payload_path": "/tmp/completeness-prG-tok2/branchlore-symbol-WITH.txt"
         }
       },
       "impact": {
         "id": "branchlore-impact",
         "WITHOUT": {
           "arm": "WITHOUT",
-          "tokens": null,
+          "tokens": 29958,
           "bytes": 121002,
-          "payload_sha256": "e8263d3e21f32174d204204bfd805c91dec842ac3063d8530f277968c89dbebb",
+          "payload_sha256": "d160703f080a707a1c9c89c4c4b339f428fd76d8dc73465db6d71f46171c02d9",
           "followup": false,
           "hits": 6,
           "total": 6,
@@ -116,11 +116,11 @@
             "contract",
             "mcp"
           ],
-          "payload_path": "/tmp/completeness-prG-run2/branchlore-impact-WITHOUT.txt"
+          "payload_path": "/tmp/completeness-prG-tok2/branchlore-impact-WITHOUT.txt"
         },
         "WITH": {
           "arm": "WITH",
-          "tokens": null,
+          "tokens": 1070,
           "bytes": 4066,
           "payload_sha256": "e942b7a28bd35060186a839c8b0447dca1bdd0188b982cc04885e1b540af8b65",
           "followup": false,
@@ -138,14 +138,14 @@
             "contract",
             "mcp"
           ],
-          "payload_path": "/tmp/completeness-prG-run2/branchlore-impact-WITH.txt"
+          "payload_path": "/tmp/completeness-prG-tok2/branchlore-impact-WITH.txt"
         }
       },
       "entrypoint": {
         "id": "branchlore-entrypoint",
         "WITHOUT": {
           "arm": "WITHOUT",
-          "tokens": null,
+          "tokens": 7906,
           "bytes": 29580,
           "payload_sha256": "6cfd49c7020745a69bac2f2031d826ca938eea2982595688c0c1398da8a92d68",
           "followup": false,
@@ -162,11 +162,11 @@
             "baked_bin",
             "install"
           ],
-          "payload_path": "/tmp/completeness-prG-run2/branchlore-entrypoint-WITHOUT.txt"
+          "payload_path": "/tmp/completeness-prG-tok2/branchlore-entrypoint-WITHOUT.txt"
         },
         "WITH": {
           "arm": "WITH",
-          "tokens": null,
+          "tokens": 42594,
           "bytes": 168951,
           "payload_sha256": "3d7c9751bf136d53c4c5aab91549684426d20fe525d546c94e5266e96fe5c0de",
           "followup": true,
@@ -184,7 +184,7 @@
             "baked_bin",
             "install"
           ],
-          "payload_path": "/tmp/completeness-prG-run2/branchlore-entrypoint-WITH.txt"
+          "payload_path": "/tmp/completeness-prG-tok2/branchlore-entrypoint-WITH.txt"
         }
       }
     },
@@ -193,7 +193,7 @@
         "id": "meldilorn-orientation",
         "WITHOUT": {
           "arm": "WITHOUT",
-          "tokens": null,
+          "tokens": 4410,
           "bytes": 14115,
           "payload_sha256": "07b46c59febda9b53ef3b6226bc3c967a708ceb28c3089bc5878f1937d28df9b",
           "followup": false,
@@ -209,13 +209,13 @@
             "docs",
             "spikes"
           ],
-          "payload_path": "/tmp/completeness-prG-run2/meldilorn-orientation-WITHOUT.txt"
+          "payload_path": "/tmp/completeness-prG-tok2/meldilorn-orientation-WITHOUT.txt"
         },
         "WITH": {
           "arm": "WITH",
-          "tokens": null,
+          "tokens": 2183,
           "bytes": 7679,
-          "payload_sha256": "23f70b547be3725ec7cbe0bf67654591ee1a000e3644ca0f63b03d4890c5c913",
+          "payload_sha256": "d0c3bd7fa21c2ef86f3b33b506f11e5070a21831bc94e87df2b02ad7f55e7e34",
           "followup": false,
           "mcp_calls": 2,
           "hits": 5,
@@ -230,16 +230,16 @@
             "docs",
             "spikes"
           ],
-          "payload_path": "/tmp/completeness-prG-run2/meldilorn-orientation-WITH.txt"
+          "payload_path": "/tmp/completeness-prG-tok2/meldilorn-orientation-WITH.txt"
         }
       },
       "symbol": {
         "id": "meldilorn-symbol",
         "WITHOUT": {
           "arm": "WITHOUT",
-          "tokens": null,
+          "tokens": 5101,
           "bytes": 20992,
-          "payload_sha256": "bec6ab806759d2f683d443891cd8528c485d96720dcfae30b83371c2ace07c4b",
+          "payload_sha256": "ac516e3b3794ad25b054c00d542f86dff9d71d58afee8095167364df5efb0e22",
           "followup": false,
           "hits": 5,
           "total": 5,
@@ -253,13 +253,13 @@
             "lib",
             "grant_id"
           ],
-          "payload_path": "/tmp/completeness-prG-run2/meldilorn-symbol-WITHOUT.txt"
+          "payload_path": "/tmp/completeness-prG-tok2/meldilorn-symbol-WITHOUT.txt"
         },
         "WITH": {
           "arm": "WITH",
-          "tokens": null,
+          "tokens": 2886,
           "bytes": 10298,
-          "payload_sha256": "9f944b73d1a3519e83393856998240c893a0ca115d4fc17a36e45545589d6d59",
+          "payload_sha256": "6ebc469a7ecb66f7588fe9b39e02e272c7bd82c5dee7041e5932ccc543ce6529",
           "followup": false,
           "mcp_calls": 3,
           "hits": 5,
@@ -274,16 +274,16 @@
             "lib",
             "grant_id"
           ],
-          "payload_path": "/tmp/completeness-prG-run2/meldilorn-symbol-WITH.txt"
+          "payload_path": "/tmp/completeness-prG-tok2/meldilorn-symbol-WITH.txt"
         }
       },
       "impact": {
         "id": "meldilorn-impact",
         "WITHOUT": {
           "arm": "WITHOUT",
-          "tokens": null,
+          "tokens": 15692,
           "bytes": 60452,
-          "payload_sha256": "4d102adbbcdbc6470186d2877bf9139644ff66c2c1b43d8302aee7cadeece9ff",
+          "payload_sha256": "8c736075f3d400210b738f6c1ffcdcb066f5ef016d2cce58ea622e9ef8ef3f51",
           "followup": false,
           "hits": 5,
           "total": 5,
@@ -297,11 +297,11 @@
             "callee_bind",
             "tests"
           ],
-          "payload_path": "/tmp/completeness-prG-run2/meldilorn-impact-WITHOUT.txt"
+          "payload_path": "/tmp/completeness-prG-tok2/meldilorn-impact-WITHOUT.txt"
         },
         "WITH": {
           "arm": "WITH",
-          "tokens": null,
+          "tokens": 983,
           "bytes": 3927,
           "payload_sha256": "819cf0f538f6ad26ada2a890f84d4781de763c53f7530ddd40f45c04a1e9c078",
           "followup": false,
@@ -318,14 +318,14 @@
             "callee_bind",
             "tests"
           ],
-          "payload_path": "/tmp/completeness-prG-run2/meldilorn-impact-WITH.txt"
+          "payload_path": "/tmp/completeness-prG-tok2/meldilorn-impact-WITH.txt"
         }
       },
       "entrypoint": {
         "id": "meldilorn-entrypoint",
         "WITHOUT": {
           "arm": "WITHOUT",
-          "tokens": null,
+          "tokens": 11325,
           "bytes": 48680,
           "payload_sha256": "a3c92f17ea68688bbd1812f7f4f4f3eec1a2da93343a7e6f837d697bcaf7fc16",
           "followup": false,
@@ -341,11 +341,11 @@
             "shell_pkg",
             "app_workspace"
           ],
-          "payload_path": "/tmp/completeness-prG-run2/meldilorn-entrypoint-WITHOUT.txt"
+          "payload_path": "/tmp/completeness-prG-tok2/meldilorn-entrypoint-WITHOUT.txt"
         },
         "WITH": {
           "arm": "WITH",
-          "tokens": null,
+          "tokens": 2464,
           "bytes": 8190,
           "payload_sha256": "4dbf376100ab44de7e78ba3bf0af6819b18d9a6bc64c1dce694db2d650817d72",
           "followup": false,
@@ -362,7 +362,7 @@
             "shell_pkg",
             "app_workspace"
           ],
-          "payload_path": "/tmp/completeness-prG-run2/meldilorn-entrypoint-WITH.txt"
+          "payload_path": "/tmp/completeness-prG-tok2/meldilorn-entrypoint-WITH.txt"
         }
       }
     },
@@ -371,7 +371,7 @@
         "id": "perelandra-orientation",
         "WITHOUT": {
           "arm": "WITHOUT",
-          "tokens": null,
+          "tokens": 3542,
           "bytes": 9443,
           "payload_sha256": "a0500dd17f1c74b4c353a796e56545f1baf4b3266fc11551f0a1b775b64b5a3f",
           "followup": false,
@@ -387,13 +387,13 @@
             "nostd",
             "boot_conf"
           ],
-          "payload_path": "/tmp/completeness-prG-run2/perelandra-orientation-WITHOUT.txt"
+          "payload_path": "/tmp/completeness-prG-tok2/perelandra-orientation-WITHOUT.txt"
         },
         "WITH": {
           "arm": "WITH",
-          "tokens": null,
+          "tokens": 2428,
           "bytes": 7915,
-          "payload_sha256": "b2191aa6bda672ccc18c8ac60f76a634d154d2a53ebc0f1f0c344ca34b4ff163",
+          "payload_sha256": "4501d2423cf90757499266706bbd9932bae0de98d4297bd3fc9da2603c5efcf0",
           "followup": false,
           "mcp_calls": 2,
           "hits": 5,
@@ -408,14 +408,14 @@
             "nostd",
             "boot_conf"
           ],
-          "payload_path": "/tmp/completeness-prG-run2/perelandra-orientation-WITH.txt"
+          "payload_path": "/tmp/completeness-prG-tok2/perelandra-orientation-WITH.txt"
         }
       },
       "symbol": {
         "id": "perelandra-symbol",
         "WITHOUT": {
           "arm": "WITHOUT",
-          "tokens": null,
+          "tokens": 3327,
           "bytes": 11518,
           "payload_sha256": "65b2110bb1d1dd939c7f443999a912d995debb372f564bb478348d2680f51a0e",
           "followup": false,
@@ -430,13 +430,13 @@
             "start",
             "asm_call"
           ],
-          "payload_path": "/tmp/completeness-prG-run2/perelandra-symbol-WITHOUT.txt"
+          "payload_path": "/tmp/completeness-prG-tok2/perelandra-symbol-WITHOUT.txt"
         },
         "WITH": {
           "arm": "WITH",
-          "tokens": null,
+          "tokens": 2741,
           "bytes": 8770,
-          "payload_sha256": "a758bdce3ac009f4cac0fb9f0929c0c2df92d4e3d77b6676c0ec396aaa8a8423",
+          "payload_sha256": "9c3768f1afb50ab9fce658d581ecece6f6894a75392ac3df9144091bdb482c9b",
           "followup": false,
           "mcp_calls": 3,
           "hits": 4,
@@ -450,16 +450,16 @@
             "start",
             "asm_call"
           ],
-          "payload_path": "/tmp/completeness-prG-run2/perelandra-symbol-WITH.txt"
+          "payload_path": "/tmp/completeness-prG-tok2/perelandra-symbol-WITH.txt"
         }
       },
       "impact": {
         "id": "perelandra-impact",
         "WITHOUT": {
           "arm": "WITHOUT",
-          "tokens": null,
+          "tokens": 12827,
           "bytes": 45496,
-          "payload_sha256": "a2537ba9d0796fe08195f11977df6ad8f6f46ed245099f12b879f5fd694ef5c7",
+          "payload_sha256": "da72e3404da128a187402bb798bcc9e04cba68677a01c21369a313858a9e2c24",
           "followup": false,
           "hits": 6,
           "total": 6,
@@ -474,11 +474,11 @@
             "xsave",
             "start"
           ],
-          "payload_path": "/tmp/completeness-prG-run2/perelandra-impact-WITHOUT.txt"
+          "payload_path": "/tmp/completeness-prG-tok2/perelandra-impact-WITHOUT.txt"
         },
         "WITH": {
           "arm": "WITH",
-          "tokens": null,
+          "tokens": 1171,
           "bytes": 4084,
           "payload_sha256": "69b42be3f02c1cf3444605879196a5a64efde3a0c03deaa2a05b8e50d4d7aeb9",
           "followup": false,
@@ -496,14 +496,14 @@
             "xsave",
             "start"
           ],
-          "payload_path": "/tmp/completeness-prG-run2/perelandra-impact-WITH.txt"
+          "payload_path": "/tmp/completeness-prG-tok2/perelandra-impact-WITH.txt"
         }
       },
       "entrypoint": {
         "id": "perelandra-entrypoint",
         "WITHOUT": {
           "arm": "WITHOUT",
-          "tokens": null,
+          "tokens": 7875,
           "bytes": 24165,
           "payload_sha256": "91bff851f9e01fcb9c9bf8a11ee37e78cea9ec8893f86d46892109eadf606355",
           "followup": false,
@@ -520,11 +520,11 @@
             "run_sh",
             "toolchain"
           ],
-          "payload_path": "/tmp/completeness-prG-run2/perelandra-entrypoint-WITHOUT.txt"
+          "payload_path": "/tmp/completeness-prG-tok2/perelandra-entrypoint-WITHOUT.txt"
         },
         "WITH": {
           "arm": "WITH",
-          "tokens": null,
+          "tokens": 2276,
           "bytes": 7241,
           "payload_sha256": "687b826f5147f273052bfeed5ecc399ed8cea7b85c0afb2b27009f71802837bb",
           "followup": false,
@@ -542,7 +542,7 @@
             "run_sh",
             "toolchain"
           ],
-          "payload_path": "/tmp/completeness-prG-run2/perelandra-entrypoint-WITH.txt"
+          "payload_path": "/tmp/completeness-prG-tok2/perelandra-entrypoint-WITH.txt"
         }
       }
     },
@@ -551,7 +551,7 @@
         "id": "ufo-orientation",
         "WITHOUT": {
           "arm": "WITHOUT",
-          "tokens": null,
+          "tokens": 8925,
           "bytes": 30544,
           "payload_sha256": "337c110897b844bb5bc592e50a7f3dfefae27b19dc9a606d5a3f8f627006de3f",
           "followup": true,
@@ -567,13 +567,13 @@
             "index",
             "pkg"
           ],
-          "payload_path": "/tmp/completeness-prG-run2/ufo-orientation-WITHOUT.txt"
+          "payload_path": "/tmp/completeness-prG-tok2/ufo-orientation-WITHOUT.txt"
         },
         "WITH": {
           "arm": "WITH",
-          "tokens": null,
+          "tokens": 26099,
           "bytes": 82206,
-          "payload_sha256": "a69d3fac21d2f491f339e0862993121a4781706d8f2ec1a424fe3b7ab80da3ab",
+          "payload_sha256": "45469966b7347b5042ae8829d72fe66d05c366f79d4689da68d20bdb4691cc08",
           "followup": true,
           "mcp_calls": 2,
           "hits": 5,
@@ -588,14 +588,14 @@
             "index",
             "pkg"
           ],
-          "payload_path": "/tmp/completeness-prG-run2/ufo-orientation-WITH.txt"
+          "payload_path": "/tmp/completeness-prG-tok2/ufo-orientation-WITH.txt"
         }
       },
       "symbol": {
         "id": "ufo-symbol",
         "WITHOUT": {
           "arm": "WITHOUT",
-          "tokens": null,
+          "tokens": 2953,
           "bytes": 11182,
           "payload_sha256": "5908c6d381e4007f04953b94c21d7097c4d02538fec83d9543b5724134ddfba8",
           "followup": false,
@@ -610,13 +610,13 @@
             "index",
             "caller"
           ],
-          "payload_path": "/tmp/completeness-prG-run2/ufo-symbol-WITHOUT.txt"
+          "payload_path": "/tmp/completeness-prG-tok2/ufo-symbol-WITHOUT.txt"
         },
         "WITH": {
           "arm": "WITH",
-          "tokens": null,
+          "tokens": 27579,
           "bytes": 90425,
-          "payload_sha256": "24cf44af2f0db1249475cb5204c842f26e95723ea514d4124fd69b82b1c2e9a3",
+          "payload_sha256": "58049c477d3575c430c032a77f64c5a4990270241381f01bfbd7c20352c1c471",
           "followup": true,
           "mcp_calls": 3,
           "hits": 4,
@@ -630,14 +630,14 @@
             "index",
             "caller"
           ],
-          "payload_path": "/tmp/completeness-prG-run2/ufo-symbol-WITH.txt"
+          "payload_path": "/tmp/completeness-prG-tok2/ufo-symbol-WITH.txt"
         }
       },
       "impact": {
         "id": "ufo-impact",
         "WITHOUT": {
           "arm": "WITHOUT",
-          "tokens": null,
+          "tokens": 7676,
           "bytes": 29134,
           "payload_sha256": "ccb394887fdc1a62fbb86cb17e0fc89453e3dd853847dc3fcf61a8e5284e10e4",
           "followup": false,
@@ -653,11 +653,11 @@
             "url_caller",
             "utils_caller"
           ],
-          "payload_path": "/tmp/completeness-prG-run2/ufo-impact-WITHOUT.txt"
+          "payload_path": "/tmp/completeness-prG-tok2/ufo-impact-WITHOUT.txt"
         },
         "WITH": {
           "arm": "WITH",
-          "tokens": null,
+          "tokens": 1039,
           "bytes": 3996,
           "payload_sha256": "b89ad3d9e70037c10d6e47bced0bafb2967f7a50f3bde61a7a6919e72f6f35f5",
           "followup": false,
@@ -674,14 +674,14 @@
             "url_caller",
             "utils_caller"
           ],
-          "payload_path": "/tmp/completeness-prG-run2/ufo-impact-WITH.txt"
+          "payload_path": "/tmp/completeness-prG-tok2/ufo-impact-WITH.txt"
         }
       },
       "entrypoint": {
         "id": "ufo-entrypoint",
         "WITHOUT": {
           "arm": "WITHOUT",
-          "tokens": null,
+          "tokens": 538,
           "bytes": 1571,
           "payload_sha256": "0fe51027a23876386253182c8d655e2092a080d7dfda15b4a195f26b24c0fe4e",
           "followup": false,
@@ -697,11 +697,11 @@
             "dist",
             "unbuild"
           ],
-          "payload_path": "/tmp/completeness-prG-run2/ufo-entrypoint-WITHOUT.txt"
+          "payload_path": "/tmp/completeness-prG-tok2/ufo-entrypoint-WITHOUT.txt"
         },
         "WITH": {
           "arm": "WITH",
-          "tokens": null,
+          "tokens": 82516,
           "bytes": 194607,
           "payload_sha256": "84f822fc43257ab62637a9edcb291ff8b35d6f41a3174e2bb3557452391bf399",
           "followup": true,
@@ -718,7 +718,7 @@
             "dist",
             "unbuild"
           ],
-          "payload_path": "/tmp/completeness-prG-run2/ufo-entrypoint-WITH.txt"
+          "payload_path": "/tmp/completeness-prG-tok2/ufo-entrypoint-WITH.txt"
         }
       }
     },
@@ -727,7 +727,7 @@
         "id": "tomli-orientation",
         "WITHOUT": {
           "arm": "WITHOUT",
-          "tokens": null,
+          "tokens": 8905,
           "bytes": 31900,
           "payload_sha256": "cf8bbdf44779ccd786c2b1ce59677c0d38c8ce2a81555555d99288010a3dcdeb",
           "followup": true,
@@ -743,13 +743,13 @@
             "pyproject",
             "toml"
           ],
-          "payload_path": "/tmp/completeness-prG-run2/tomli-orientation-WITHOUT.txt"
+          "payload_path": "/tmp/completeness-prG-tok2/tomli-orientation-WITHOUT.txt"
         },
         "WITH": {
           "arm": "WITH",
-          "tokens": null,
+          "tokens": 2328,
           "bytes": 7934,
-          "payload_sha256": "cdecf9af8425baa7d07e2c037cc87ec1c2f2c209cadd3637c6a844f952f99a8f",
+          "payload_sha256": "8f6a2067417182a3d6664ead5fb00fc79b3d1df162501fc2314c5878bfbe299e",
           "followup": false,
           "mcp_calls": 2,
           "hits": 5,
@@ -764,14 +764,14 @@
             "pyproject",
             "toml"
           ],
-          "payload_path": "/tmp/completeness-prG-run2/tomli-orientation-WITH.txt"
+          "payload_path": "/tmp/completeness-prG-tok2/tomli-orientation-WITH.txt"
         }
       },
       "symbol": {
         "id": "tomli-symbol",
         "WITHOUT": {
           "arm": "WITHOUT",
-          "tokens": null,
+          "tokens": 6964,
           "bytes": 27218,
           "payload_sha256": "9a2e497f35b2748c708302c71f1532ceee071c99e830500b6005bf49c3a357f0",
           "followup": false,
@@ -786,13 +786,13 @@
             "init",
             "export"
           ],
-          "payload_path": "/tmp/completeness-prG-run2/tomli-symbol-WITHOUT.txt"
+          "payload_path": "/tmp/completeness-prG-tok2/tomli-symbol-WITHOUT.txt"
         },
         "WITH": {
           "arm": "WITH",
-          "tokens": null,
+          "tokens": 3548,
           "bytes": 12257,
-          "payload_sha256": "2bd60fa1cde1e6df47181dc9b7cf17471885aeb448fc7a382540f25e04bb37f5",
+          "payload_sha256": "36477a229faa447ab7645c52c1297bf3a4698304f957354bb5091b99096a5114",
           "followup": false,
           "mcp_calls": 3,
           "hits": 4,
@@ -806,14 +806,14 @@
             "init",
             "export"
           ],
-          "payload_path": "/tmp/completeness-prG-run2/tomli-symbol-WITH.txt"
+          "payload_path": "/tmp/completeness-prG-tok2/tomli-symbol-WITH.txt"
         }
       },
       "impact": {
         "id": "tomli-impact",
         "WITHOUT": {
           "arm": "WITHOUT",
-          "tokens": null,
+          "tokens": 8814,
           "bytes": 34896,
           "payload_sha256": "9a651995f4859746a7208b4e9de286d5bca44039ec64c6f5ee039ad0170748e3",
           "followup": false,
@@ -829,11 +829,11 @@
             "skip",
             "tests"
           ],
-          "payload_path": "/tmp/completeness-prG-run2/tomli-impact-WITHOUT.txt"
+          "payload_path": "/tmp/completeness-prG-tok2/tomli-impact-WITHOUT.txt"
         },
         "WITH": {
           "arm": "WITH",
-          "tokens": null,
+          "tokens": 12220,
           "bytes": 48315,
           "payload_sha256": "5e27ef551bbde6f5f35455fb5d32c57867b5309ceef5f426c53e892cef3facda",
           "followup": true,
@@ -850,14 +850,14 @@
             "skip",
             "tests"
           ],
-          "payload_path": "/tmp/completeness-prG-run2/tomli-impact-WITH.txt"
+          "payload_path": "/tmp/completeness-prG-tok2/tomli-impact-WITH.txt"
         }
       },
       "entrypoint": {
         "id": "tomli-entrypoint",
         "WITHOUT": {
           "arm": "WITHOUT",
-          "tokens": null,
+          "tokens": 3997,
           "bytes": 14950,
           "payload_sha256": "41fe2c8f728d713a5336db9f3742f47b3a569a58cb9dece4d48ac6ea5aae04db",
           "followup": false,
@@ -872,11 +872,11 @@
             "init",
             "all"
           ],
-          "payload_path": "/tmp/completeness-prG-run2/tomli-entrypoint-WITHOUT.txt"
+          "payload_path": "/tmp/completeness-prG-tok2/tomli-entrypoint-WITHOUT.txt"
         },
         "WITH": {
           "arm": "WITH",
-          "tokens": null,
+          "tokens": 14552,
           "bytes": 54551,
           "payload_sha256": "8bfd6af3589ed0040bd517cb2cd6ed5d1c2f5a92376197740cdacc693e27c287",
           "followup": true,
@@ -892,10 +892,13 @@
             "init",
             "all"
           ],
-          "payload_path": "/tmp/completeness-prG-run2/tomli-entrypoint-WITH.txt"
+          "payload_path": "/tmp/completeness-prG-tok2/tomli-entrypoint-WITH.txt"
         }
       }
     }
   },
-  "tokenizer_skipped": true
+  "tokenizer_package": "gpt-tokenizer",
+  "tokenizer_version": "4.1.2",
+  "tokenizer_encoding": "o200k_base",
+  "tokenizer_skipped": false
 }
