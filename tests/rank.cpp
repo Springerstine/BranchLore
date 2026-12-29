@@ -27,7 +27,14 @@ int main() {
     check(score_section("slice design", "Unrelated", "notes.md", "hello", true) == 0,
           "zero-match planning section stays below the keep threshold");
     check(query_terms("Get_User get_user GET_USER").size() == 1, "query terms are folded and deduplicated");
+    check(mixed_query("main subsystems architecture CLI MCP index"), "orientation query is mixed");
+    check(!mixed_query("get_user"), "ident query is not mixed");
+    check(!mixed_query("ADR slice design"), "planning query is not mixed");
+    check(entrypoint_query("CMakeLists mcp.json install-branchlore entry point"), "entry point query");
+    check(!entrypoint_query("get_user"), "code query is not an entry point");
+    check(!entrypoint_query("entry_count"), "entry_count is not an entry point");
+    check(entrypoint_query("entry point"), "entry as a word is an entry point");
     if (failed) return 1;
-    std::cout << "7 ok\n";
+    std::cout << "14 ok\n";
     return 0;
 }

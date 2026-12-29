@@ -111,7 +111,7 @@ bool identifier(string_view name) {
     return true;
 }
 
-string clean_text(string_view text, size_t cap = call_graph_most_text) {
+string clean_text_impl(string_view text, size_t cap = call_graph_most_text) {
     string out;
     size_t i = 0;
     while (i < text.size() && out.size() < cap) {
@@ -735,8 +735,19 @@ string meta_value(Database& db, string_view key) {
     return row.row() ? row.text(0) : string{};
 }
 
+string module_symbol(string_view path, string_view name) {
+    if (!path.ends_with(".rs") || name.empty()) return string(name);
+    const auto slash = path.rfind('/');
+    auto stem = slash == string_view::npos ? path : path.substr(slash + 1);
+    if (stem.ends_with(".rs")) stem.remove_suffix(3);
+    if (stem == "lib" || stem == "main" || stem == "mod" || stem == name) return string(name);
+    return string(stem) + "::" + string(name);
+}
+
 json::object edge_row(const Edge& edge, bool callers) {
-    const string symbol = clean_text(callers ? (edge.caller.empty() ? edge.callee : edge.caller) : edge.callee, 192);
+    const string raw = callers ? (edge.caller.empty() ? edge.callee : edge.caller) : edge.callee;
+    const string symbol = clean_text(raw, 192);
+    const string qualified = clean_text(module_symbol(callers ? edge.caller_path : edge.callee_path, raw), 192);
     json::object row{{"path", callers ? edge.caller_path : edge.callee_path},
                      {"line", callers ? edge.call_line : edge.callee_line},
                      {"symbol", symbol},
@@ -744,6 +755,7 @@ json::object edge_row(const Edge& edge, bool callers) {
                      {"confidence", edge.confidence},
                      {"certainty", "inferred"},
                      {"reason", edge.confidence == "exact" ? "exact" : "name_only"}};
+    if (qualified != symbol) row["qualified"] = qualified;
     if (auto text = clean_text(edge.text); !text.empty()) row["text"] = std::move(text);
     return row;
 }
@@ -991,6 +1003,8 @@ void fit_graph_packet(json::object& packet, int64_t budget, size_t keep_callers,
 }
 
 }  // namespace
+
+string clean_text(string_view text, size_t cap) { return clean_text_impl(text, cap); }
 
 void ensure_call_graph(Database& db, const Inventory& inv) {
     create_tables(db);

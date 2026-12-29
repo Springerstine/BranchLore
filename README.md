@@ -296,11 +296,37 @@ always a list, including `[]` when none were found. Optional lists such as
 `callees` appear when the stored call graph has them. Callers already in the
 packet keep their order, and new graph callers are appended after them. Planning words such as plan,
 design, slice, PR, ADR and spec raise Markdown sections. A pure code query still
-prefers definitions. When the packet is cut to the budget, `next` holds
-continuation handles, new graph fields are dropped first, and any remaining cut
-sets `complete` false with the matching `*_omitted` count. The CLI and the MCP
-tool share this contract. `--budget-bytes` includes the trailing newline and
-defaults to 4,096. Repository text in the packet is untrusted data.
+prefers definitions. A mixed or orientation query also returns architecture
+subsystem names plus README module and crate names, ranked ahead of unrelated
+body matches. Body-only matches stay in the list at a lower rank. Unmatched
+definitions stay out. Callers and tests stay after those lists. Mixed and
+entry-point routes omit definitions under `test/`, `tests/`, `eval/`,
+`benchmark/`, `fuzzer/`, and `profiler/` paths, and they omit call-graph data. An entry-point query always includes indexed
+config and entry files such as `CMakeLists.txt`, `package.json`, `Cargo.toml`,
+`pyproject.toml`, `rust-toolchain.toml`, `main`, and `src/index.ts`, with the
+first relevant lines: `main`, `bin`, handler or CLI dispatch, `package.json`
+`bin`/`main`, and `pyproject` scripts or build backend. An entry-point packet
+keeps those files and omits the architecture overview, callers, and tests, so
+the answer stays on the entry files. That packet omits Markdown sections and
+code definitions. Identifier queries keep `query_kind` `code`. A planning query stays `planning` even when
+it also names an entry file. When the packet is cut to the budget, `more`
+is a continuation handle for the omitted items, `next` holds span handles, new
+graph fields are dropped first, and any remaining cut sets `complete` false
+with the matching `*_omitted` count. The handle is the full snapshot, a tag of
+the query, and one offset each for files, definitions, and
+sections, written `snapshot:query:files.definitions.sections`. The tag folds
+case. Ranking still scores an exact-case name match higher than a folded match.
+The tag is not a secret. Pass `more` back
+to `task_context` with the same query to read the next omitted items. A handle
+from an earlier snapshot returns `stale_handle`. A malformed handle, a handle
+for another query, or an offset past the end returns `invalid_arguments`. The
+last page sets `complete` true when nothing remains. The CLI and the MCP tool
+share this contract. `--budget-bytes` includes the trailing newline and defaults
+to 4,096. Repository text in the packet is untrusted data. A non-compact MCP
+reply can add those source lines in a later text item when `plain_text` is
+true. The default reply is the JSON packet. When that later item is on, it
+keeps newlines and tabs, strips other control and bidi characters, stays
+inside the byte budget, and leaves out excluded files.
 
 ### Find what a change reaches
 
@@ -341,7 +367,9 @@ Matched source text is copied onto the row and does not change `confidence`. A f
 fills an empty list, exact-confidence rows come before name-only rows, then lower hops
 first. On `task_context`, `callers` is always a list and `callees` is present only when
 the graph has them. New graph callers are appended after callers already in the packet.
-Optional fields are `signature`, `text`, `mentions`, `confidence`, and `call_graph_limit`.
+Optional fields are `signature`, `text`, `qualified`, `mentions`, `confidence`, and `call_graph_limit`.
+`symbol` stays the definition name. `qualified` is the module-qualified name when it differs, such as `uart::init`.
+Call rows include the call line text when that line is still in the packet.
 A file larger than the parse cap is skipped for the stored graph and sets
 `call_graph_limit`. Budget trim stops as soon as the packet fits, in this order: indirect
 row text, mentions after the first 6, those 6 cut to path and line, indirect rows,
@@ -457,7 +485,24 @@ BranchLore. `--records off` leaves them out.
 
 ### Compact source search
 
-Use `--compact` for source-only lookups. From the quick start:
+Use `--compact` for source-only lookups. For a mixed or entry-point query,
+compact and non-compact search rank lockfiles, tests, fixtures, and
+`CHANGELOG.md` lower. An entry-point query also ranks config and entry files
+higher and ranks Markdown files lower. Search keeps a file the query names,
+such as `CHANGELOG.md` or `package.json`. The entry-file filter applies only
+to the `task_context` entry route. The compact result shape is unchanged.
+
+### Search behavior change: entry-point queries
+
+When a compact query contains one of `main`, `entry`, `start`, `run`, `cli`,
+`bin`, `binary`, `executable`, or `launch`, compact search ranks lockfiles,
+`CHANGELOG`/`CHANGES`/`HISTORY` files, and test files lower. It does not drop
+them. A file whose path or basename the query names, matched case-folded, is
+not penalized and stays available. Those queries cite at most 6 files that the
+query does not name. Named files still appear past that cap. Lines left out by
+the cap are counted in `omitted`.
+
+From the quick start:
 
 ```sh
 build/repomem context --compact --root tests/fixtures/registry \

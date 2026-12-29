@@ -13,6 +13,9 @@ struct RankedHit {
 
 std::vector<string> query_terms(string_view query);
 bool planning_query(string_view query);
+bool mixed_query(string_view query);
+bool entrypoint_query(string_view query);
+bool entry_word_query(string_view query);
 int score_code(string_view query, string_view name, string_view path, string_view body, bool planning);
 int score_section(string_view query, string_view heading, string_view path, string_view body, bool planning);
 int score_code(string_view query, string_view name, string_view path, string_view body, bool planning,

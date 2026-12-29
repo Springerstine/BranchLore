@@ -271,7 +271,7 @@ json::object describe(const Request& req, const Branch& branch) {
 }
 
 json::object compact_answer(const Inventory& inv, const Request& req, const Embeddings& model, bool grouped,
-                            const std::vector<const Span*>& spans, const Branch* branch) {
+                            const std::vector<const Span*>& spans, const Branch* branch, size_t capped = 0) {
     json::object packet{{"mode", model.reason.empty() ? "hybrid" : "lexical_only"}};
     if (!grouped || inv.excluded) packet["excluded"] = inv.excluded;
     if (!grouped || inv.partial) packet["partial_paths"] = inv.partial;
@@ -323,12 +323,17 @@ json::object compact_answer(const Inventory& inv, const Request& req, const Embe
         return json::array{first + 1, text};
     };
     pack(packet, packet.at(key).as_array(), packet.at("omitted"), spans, req.budget, measure, make, grouped);
+    if (req.compact && capped) {
+        auto& omitted = packet["omitted"];
+        const auto prior = omitted.is_null() ? 0 : omitted.to_number<int64_t>();
+        omitted = prior + static_cast<int64_t>(capped);
+    }
     // Expanded windows can crowd later matches out of a 4 KiB compact budget.
     // If any match was omitted, retry with the matching lines alone so the citation survives.
     if (req.around && packet.contains("omitted") && packet.at("omitted").to_number<int64_t>() > 0) {
         Request bare = req;
         bare.around = 0;
-        auto fallback = compact_answer(inv, bare, model, grouped, spans, branch);
+        auto fallback = compact_answer(inv, bare, model, grouped, spans, branch, capped);
         if (fallback.at(grouped ? "rows" : "lines").as_array().size() >
             packet.at(grouped ? "rows" : "lines").as_array().size())
             return fallback;
@@ -451,7 +456,10 @@ json::object answer(Database& db, const Project& project, const Request& req, co
         // The structure report starts from the leading files and leaves an unknown amount of room.
         room.bytes = structured || used > budget ? 0 : budget - used;
     }
-    auto spans = select(index, req, inv, query, errors, project.retrieval, room, changed);
+    Request ranked = req;
+    ranked.compact = project.compact;
+    size_t capped = 0;
+    auto spans = select(index, ranked, inv, query, errors, project.retrieval, room, changed, &capped);
     Statement row(db, "SELECT body,handle FROM spans WHERE path=? AND line=?");
     // The stored row of a cited line gives its handle, and must hold what the file says.
     auto stored_handle = [&](const Span& s) {
@@ -473,7 +481,7 @@ json::object answer(Database& db, const Project& project, const Request& req, co
             if (hit == spans.end()) throw Error("invalid_focus");
             spans = {*hit};
         }
-        return compact_answer(inv, req, model, project.grouped, spans, changed);
+        return compact_answer(inv, ranked, model, project.grouped, spans, changed, capped);
     }
     if (!errors.empty()) packet["errors"] = std::move(errors);
     packet["decisions"] = json::array{};

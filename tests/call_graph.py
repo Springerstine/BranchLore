@@ -279,6 +279,18 @@ class CallGraph(ProjectTest):
         self.assertGreater(context.get("callers_omitted", 0), 0, context)
         self.assertIs(context.get("complete"), False, context)
 
+    def test_graph_caller_recount_keeps_omitted_rows(self):
+        # CodeMap counts one caller per place. The graph stores one row per call
+        # site, so two calls in one function can raise the kept graph rows above
+        # the CodeMap total and then drop the rest at the 512-row cap.
+        self.write("app.py", "def helper():\n    return 1\n")
+        for i in range(300):
+            self.write(f"c{i}.py", f"from app import helper\n\ndef use{i}():\n    helper()\n    return helper()\n")
+        context = self.cli("task_context", "--query", "helper", "--budget-bytes", "1048576")
+        self.assertLessEqual(len(context["callers"]), 512, context)
+        self.assertGreater(context.get("callers_omitted", 0), 0, context)
+        self.assertIs(context.get("complete"), False, context)
+
     def test_compact_search_notice_stays_out_of_the_result(self):
         self.write("app.py", "def helper():\n    return 1\n")
         requests = [

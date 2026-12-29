@@ -22,6 +22,7 @@ constexpr size_t most_listed = 512;         // Rows prepared for one list.
 struct Step {
     Place place;                // The function that calls, or that is called.
     Place other;                // The one on the side of the changed symbol.
+    Place site;                 // The caller whose file holds the call line.
     int hop = 0, line = 0;
     string_view name, reason;
     size_t candidates = 1;
@@ -54,13 +55,13 @@ public:
                 const bool certain = known.at(place);
                 for (auto& reference : callers ? map.callers(place) : map.callees(place)) {
                     const bool clear = reference.targets.size() == 1;
-                    steps.push_back({callers ? reference.from : clear ? reference.targets[0] : Place{}, place, hop, reference.line, reference.name,
+                    steps.push_back({callers ? reference.from : clear ? reference.targets[0] : Place{}, place, reference.from, hop, reference.line, reference.name,
                                      reference.reason, reference.targets.size(), certain && reference.certain()});
                 }
                 for (auto& link : callers ? boundaries.incoming(place) : boundaries.outgoing(place)) {
                     links.push_back(link);
                     const auto& kept = links.back();
-                    steps.push_back({callers ? kept.use->place : kept.leads() ? kept.handler->place : Place{}, place, hop, kept.use->line,
+                    steps.push_back({callers ? kept.use->place : kept.leads() ? kept.handler->place : Place{}, place, kept.use->place, hop, kept.use->line,
                                      kept.use->key, kept.reason, kept.candidates, false, &kept});
                 }
                 if (steps.size() > most_reached) { complete = false; break; }
@@ -85,11 +86,28 @@ public:
     }
 };
 
+string qualified_symbol(const CodeMap& map, Place place) {
+    const auto* item = map.definition(place);
+    if (!item) return {};
+    string name(item->name);
+    if (!item->owner.empty()) return string(item->owner) + "::" + name;
+    const auto path = map.file(place).path;
+    if (path.ends_with(".rs")) {
+        const auto slash = path.rfind('/');
+        auto stem = slash == string_view::npos ? path : path.substr(slash + 1);
+        if (stem.ends_with(".rs")) stem.remove_suffix(3);
+        if (stem != "lib" && stem != "main" && stem != "mod" && stem != name) return string(stem) + "::" + name;
+    }
+    return name;
+}
+
 void locate(object& row, const CodeMap& map, Place place) {
     row["path"] = map.file(place).path;
     if (auto* item = map.definition(place)) {
         row["line"] = item->line;
         row["symbol"] = item->name;
+        const auto qualified = clean_text(qualified_symbol(map, place), 192);
+        if (!qualified.empty() && qualified != item->name) row["qualified"] = qualified;
     }
 }
 
@@ -111,6 +129,20 @@ object describe(const CodeMap& map, const Step& step) {
     else row["symbol"] = step.name;
     row["hop"] = step.hop;
     row["call_line"] = step.line;
+    const Place site = step.site.file >= 0 ? step.site : step.place;
+    if (site.file >= 0) {
+        const auto& file = map.file(site);
+        if (file.text) {
+            const auto starts = line_starts(*file.text);
+            if (step.line >= 1 && static_cast<size_t>(step.line) <= starts.size()) {
+                const auto begin = starts[static_cast<size_t>(step.line) - 1];
+                auto end = static_cast<size_t>(step.line) < starts.size() ? starts[static_cast<size_t>(step.line)] : file.text->size();
+                auto line = std::string_view(*file.text).substr(begin, end - begin);
+                while (!line.empty() && (line.back() == '\n' || line.back() == '\r')) line.remove_suffix(1);
+                if (auto text = clean_text(line); !text.empty()) row["text"] = std::move(text);
+            }
+        }
+    }
     if (step.hop > 1) row["through"] = map.definition(step.other)->name;
     rate(row, step.certain, step.reason, step.candidates);
     if (step.link) {
