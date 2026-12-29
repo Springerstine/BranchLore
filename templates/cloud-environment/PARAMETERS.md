@@ -6,18 +6,19 @@ into the target repository as `.cursor/Dockerfile`, `.cursor/environment.json`,
 
 | Parameter | Where | Default |
 |---|---|---|
-| `BRANCHLORE_COMMIT` | Dockerfile `ARG` | `eac1c8841016eb138e4ec1a48518a4c143c33eb3` |
-| `BRANCHLORE_SHA256` | Dockerfile `ARG` | `56f8e31e138a83e676a646cd1e12f3d3860b2aba151d3e58e4880cdbf79155d2` |
+| `BRANCHLORE_COMMIT` | Dockerfile `ARG` | `375bf4e44b662b7644d4310c47b13ad0bf69fe93` |
+| `BRANCHLORE_SHA256` | Dockerfile `ARG` | `f8362e2fe0a80a9790b53ef38dcd00fc39b6c4f76a8c9b862b1240e3f0c86ab1` |
 | `BRANCHLORE_WITH_LLAMA` | Dockerfile `ARG` | `0` |
 | `BRANCHLORE_EXTRA_STAGE` | Dockerfile `ARG` | `0` |
 | `${workspaceFolder}` | `mcp.json` `--root` | the repository that contains `.cursor/mcp.json` |
 | `${userHome}/.local/share/branchlore` | `mcp.json` and install `--state-dir` | outside the indexed root |
 
 The default MCP server advertises `task_context`, `outline`, `impact`,
-`search` and `architecture`. `start` indexes in the background. After this
-PR merges, set `BRANCHLORE_COMMIT` to the merge SHA and `BRANCHLORE_SHA256`
-to the SHA-256 of that commit archive, then rebuild the environment
-snapshot. The pin cannot name the merge SHA before the merge exists.
+`search` and `architecture`. `start` indexes in the background. After a
+merge to `main`, set `BRANCHLORE_COMMIT` to the merge SHA and
+`BRANCHLORE_SHA256` to the SHA-256 of that commit archive, then rebuild
+the environment snapshot. The pin cannot name the merge SHA before the
+merge exists.
 
 For Meldilorn or Perelandra, keep these files the same and let
 `${workspaceFolder}` name that repository. Add a pinned Rust toolchain in a

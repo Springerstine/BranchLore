@@ -32,11 +32,12 @@ The Dockerfile installs `git` and `sudo` and does not `COPY` the project.
 It fetches commit archives for BranchLore, libgit2, Tree-sitter, the five
 downloaded grammars, and llama.cpp when `BRANCHLORE_WITH_LLAMA=1`. Each
 archive is checked with SHA-256 before it is unpacked. The default pin is
-still `eac1c8841016eb138e4ec1a48518a4c143c33eb3`. That commit's
-`cmake/build-local-grammars.sh` requires a Git checkout, and the unpacked
-archives have none. After the engine archive is verified, the image makes
-that script archive-aware: a tree with no `.git` skips the Git checkout
-test, and the parser checksum remains the integrity check. Vendored Rust, TypeScript and TSX grammars come from that BranchLore
+`375bf4e44b662b7644d4310c47b13ad0bf69fe93`. That commit's
+`cmake/build-local-grammars.sh` already skips the Git checkout test when
+`.git` is absent, and the parser checksum remains the integrity check.
+The Dockerfile still contains the earlier sed workaround, but it does not
+apply when the unpacked script already contains that archive-aware check.
+Vendored Rust, TypeScript and TSX grammars come from that BranchLore
 archive and are checked by the parser checksums in the same script.
 `apt-get` keeps signature verification on. `/opt/branchlore` stays
 root-owned and mode `0755`. The image does not `chown` that tree to
@@ -153,9 +154,9 @@ Status files are opened with `O_NOFOLLOW|O_NONBLOCK`, checked with
 2. After the merge, set `BRANCHLORE_COMMIT` to the merge SHA and set
    `BRANCHLORE_SHA256` to the SHA-256 of
    `https://github.com/Springerstine/BranchLore/archive/<merge SHA>.tar.gz`.
-   The pin in this PR is still `eac1c8841016eb138e4ec1a48518a4c143c33eb3`,
-   because a commit cannot name its own merge SHA. The bump is what makes
-   the image contain this PR's engine.
+   The pin is `375bf4e44b662b7644d4310c47b13ad0bf69fe93`, the merge of
+   PR #23. A later merge to `main` still needs the same bump, because a
+   commit cannot name its own merge SHA.
 3. Start a new environment Build so the image, the baked index of `main`,
    and the snapshot are rebuilt.
 4. Do not reuse a snapshot whose baked index is older than `main` without
@@ -222,10 +223,10 @@ repository. Replace:
 | `BRANCHLORE_WITH_LLAMA` | `0` lexical-only, `1` link llama.cpp | `0` |
 | workspace root | Indexed project | the other repo's checkout |
 
-Until this PR merges, the template pin is
-`eac1c8841016eb138e4ec1a48518a4c143c33eb3`. After merge, bump
-`BRANCHLORE_COMMIT` and `BRANCHLORE_SHA256` to the merge commit before the
-next environment Build.
+The template pin is
+`375bf4e44b662b7644d4310c47b13ad0bf69fe93`. After a later merge to
+`main`, bump `BRANCHLORE_COMMIT` and `BRANCHLORE_SHA256` to that merge
+commit before the next environment Build.
 
 Rust product trees such as Meldilorn and a Rust kernel such as Perelandra
 use the same files. Only the working tree changes. Keep `--state-dir`
