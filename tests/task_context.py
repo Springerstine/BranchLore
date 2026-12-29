@@ -53,7 +53,7 @@ class TaskContext(ProjectTest):
         self.assertTrue(planning["sections"])
         self.assertEqual(planning["sections"][0]["path"], "docs/adr.md")
         code = self.cli("task_context", "--query", "get_user")
-        self.assertEqual(code["query_kind"], "symbol")
+        self.assertEqual(code["query_kind"], "code")
         self.assertEqual(code["definitions"][0]["name"], "get_user")
         self.assertEqual(self.call("task_context", query="ADR slice design")["sections"][0]["path"], "docs/adr.md")
 
@@ -145,10 +145,9 @@ class TaskContext(ProjectTest):
         body = "".join(f"def item_{i:02d}():\n    return {i}\n\n" for i in range(40))
         self.write("many.py", body)
         packet = self.cli("task_context", "--query", "item", "--budget-bytes", "16384")
-        self.assertEqual(len(packet["definitions"]), 32)
-        self.assertEqual(packet["definitions_omitted"], 8)
-        self.assertIs(packet.get("complete"), False)
-        self.assertEqual(self.call("task_context", query="item", budget={"bytes": 16384})["definitions_omitted"], 8)
+        self.assertEqual(len(packet["definitions"]), 40)
+        self.assertNotIn("definitions_omitted", packet)
+        self.assertIs(packet.get("complete"), True)
         tight = self.run_cli("task_context", "--query", "item", "--budget-bytes", "4096")
         self.assertEqual(tight.returncode, 0, tight.stderr)
         cut = json.loads(tight.stdout)
@@ -158,8 +157,8 @@ class TaskContext(ProjectTest):
         headings = "".join(f"# Head {i:02d}\nshared heading text\n\n" for i in range(40))
         self.write("docs/heads.md", headings)
         sections = self.cli("task_context", "--query", "Head", "--budget-bytes", "16384")
-        self.assertEqual(len(sections["sections"]), 32)
-        self.assertEqual(sections["sections_omitted"], 8)
+        self.assertEqual(len(sections["sections"]), 40)
+        self.assertNotIn("sections_omitted", sections)
 
     def test_mixed_query_ranks_readme_and_architecture_first(self):
         self.write("README.md", "# Demo\n\nCrates: meldi-core, meldi-shell, meldi-store.\nSee docs/ and spikes/.\n")
@@ -253,7 +252,8 @@ class TaskContext(ProjectTest):
         self.assertTrue(first.get("more") or first.get("definitions_omitted"))
         if not first.get("more"):
             self.skipTest("packet kept every hit")
-        self.assertLessEqual(len(first["more"]), 24)
+        self.assertEqual(len(first["more"].split(":")[0]), 8)
+        self.assertEqual(first["more"].count(":"), 2)
         self.assertIs(first.get("complete"), False)
         second = self.cli("task_context", "--query", "item", "--more", first["more"], "--budget-bytes", "900")
         first_names = {row["name"] for row in first.get("definitions", [])}
@@ -273,6 +273,103 @@ class TaskContext(ProjectTest):
         kept = json.loads(result.stdout)
         self.assertEqual(kept["definitions"][0]["name"], "wide")
         self.assertLessEqual(len(result.stdout), tight)
+
+    def page_rows(self, query, budget):
+        seen = {"files": [], "definitions": [], "sections": []}
+        more = None
+        pages = 0
+        last = None
+        while pages < 20:
+            args = ["task_context", "--query", query, "--budget-bytes", str(budget)]
+            if more:
+                args.extend(["--more", more])
+            packet = self.cli(*args)
+            pages += 1
+            last = packet
+            for key, label in (("files", "path"), ("definitions", "name"), ("sections", "heading")):
+                for row in packet.get(key, []):
+                    token = (row.get("path"), row.get(label), row.get("start_line"))
+                    self.assertNotIn(token, seen[key], packet)
+                    seen[key].append(token)
+            nxt = packet.get("more")
+            if not nxt:
+                break
+            self.assertNotEqual(nxt, more)
+            more = nxt
+        self.assertIsNotNone(last)
+        self.assertIs(last.get("complete"), True)
+        self.assertNotIn("more", last)
+        return seen, pages
+
+    def test_more_pages_do_not_repeat_or_lose_rows(self):
+        body = "".join(f"def item_{i:02d}():\n    return {i}\n\n" for i in range(24))
+        self.write("many.py", body)
+        seen, pages = self.page_rows("item", 900)
+        self.assertGreater(pages, 1)
+        self.assertEqual(len(seen["definitions"]), 24)
+
+    def test_more_pages_cover_files_definitions_and_sections(self):
+        self.write("README.md", "# Demo\n\nArchitecture overview.\n\n" + "".join(
+            f"## Part {i}\n\nArchitecture overview {i}.\n\n" for i in range(12)))
+        self.write("src/engine.cpp", "".join(
+            f"void helper_{i}() {{\n    architecture_index();\n}}\n" for i in range(12)))
+        self.write("CMakeLists.txt", "add_executable(demo src/engine.cpp)\n")
+        self.write("src/main.cpp", "int main() { return 0; }\n")
+        full = self.cli("task_context", "--query", "architecture overview", "--budget-bytes", "16384")
+        seen, pages = self.page_rows("architecture overview", 900)
+        self.assertGreater(pages, 1)
+        self.assertEqual(len(seen["definitions"]), len(full.get("definitions", [])))
+        self.assertEqual(len(seen["sections"]), len(full.get("sections", [])))
+        first = self.cli("task_context", "--query", "architecture overview", "--budget-bytes", "900")
+        self.assertIn("more", first)
+        offsets = first["more"].rsplit(":", 1)[-1]
+        kept = len(first.get("files", [])) + len(first.get("definitions", [])) + len(first.get("sections", []))
+        if kept == 0:
+            self.assertEqual(offsets, "0.0.0")
+            self.assertTrue(first.get("architecture") or first.get("readme") or first.get("modules"))
+        second = self.cli("task_context", "--query", "architecture overview", "--more", first["more"],
+                          "--budget-bytes", "900")
+        self.assertNotEqual(second.get("more"), first.get("more"))
+        self.assertTrue(second.get("definitions") or second.get("sections") or second.get("files"))
+        entry_full = self.cli("task_context", "--query", "CMakeLists entry point", "--budget-bytes", "16384")
+        entry_seen, entry_pages = self.page_rows("CMakeLists entry point", 1400)
+        self.assertGreater(entry_pages, 1)
+        self.assertEqual(len(entry_seen["files"]), len(entry_full.get("files", [])))
+        self.assertEqual(len(entry_seen["definitions"]), len(entry_full.get("definitions", [])))
+        self.assertEqual(len(entry_seen["sections"]), len(entry_full.get("sections", [])))
+
+    def test_more_handle_errors_and_query_binding(self):
+        body = "".join(f"def item_{i:02d}():\n    return {i}\n\n" for i in range(24))
+        self.write("many.py", body)
+        first = self.cli("task_context", "--query", "item", "--budget-bytes", "900")
+        self.assertIn("more", first)
+        handle = first["more"]
+        self.assertEqual(len(handle.split(":")[0]), 8)
+        self.cli("task_context", "--query", "item", "--more", "not-a-handle", error="invalid_arguments")
+        self.cli("task_context", "--query", "other", "--more", handle, error="invalid_arguments")
+        stale = "deadbeef" + handle[8:]
+        self.cli("task_context", "--query", "item", "--more", stale, error="stale_handle")
+        past = handle.rsplit(".", 1)[0] + ".9999"
+        self.cli("task_context", "--query", "item", "--more", past, error="invalid_arguments")
+
+    def test_entry_count_is_not_an_entrypoint_query(self):
+        self.write("app.py", "def entry_count():\n    return 1\n")
+        packet = self.cli("task_context", "--query", "entry_count")
+        self.assertEqual(packet["query_kind"], "code")
+        self.assertEqual(packet["definitions"][0]["name"], "entry_count")
+
+    def test_root_readme_beats_nested_readme(self):
+        self.write("README.md", "# Root\n\nRoot architecture notes.\n")
+        self.write("docs/README.md", "# Nested\n\nNested notes.\n")
+        packet = self.cli("task_context", "--query", "architecture notes")
+        self.assertEqual(packet.get("readme", {}).get("path"), "README.md")
+
+    def test_mixed_keeps_body_only_matches_lower(self):
+        self.write("README.md", "# Demo\n\nArchitecture overview.\n")
+        self.write("src/engine.cpp", "void helper() {\n    architecture_index();\n}\n")
+        packet = self.cli("task_context", "--query", "architecture overview")
+        names = [row["name"] for row in packet.get("definitions", [])]
+        self.assertIn("helper", names)
 
 
 if __name__ == "__main__":

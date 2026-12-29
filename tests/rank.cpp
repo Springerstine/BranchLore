@@ -32,7 +32,9 @@ int main() {
     check(!mixed_query("ADR slice design"), "planning query is not mixed");
     check(entrypoint_query("CMakeLists mcp.json install-branchlore entry point"), "entry point query");
     check(!entrypoint_query("get_user"), "code query is not an entry point");
+    check(!entrypoint_query("entry_count"), "entry_count is not an entry point");
+    check(entrypoint_query("entry point"), "entry as a word is an entry point");
     if (failed) return 1;
-    std::cout << "12 ok\n";
+    std::cout << "14 ok\n";
     return 0;
 }

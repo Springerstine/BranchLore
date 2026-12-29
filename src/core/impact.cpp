@@ -85,11 +85,28 @@ public:
     }
 };
 
+string qualified_symbol(const CodeMap& map, Place place) {
+    const auto* item = map.definition(place);
+    if (!item) return {};
+    string name(item->name);
+    if (!item->owner.empty()) return string(item->owner) + "::" + name;
+    const auto path = map.file(place).path;
+    if (path.ends_with(".rs")) {
+        const auto slash = path.rfind('/');
+        auto stem = slash == string_view::npos ? path : path.substr(slash + 1);
+        if (stem.ends_with(".rs")) stem.remove_suffix(3);
+        if (stem != "lib" && stem != "main" && stem != "mod" && stem != name) return string(stem) + "::" + name;
+    }
+    return name;
+}
+
 void locate(object& row, const CodeMap& map, Place place) {
     row["path"] = map.file(place).path;
     if (auto* item = map.definition(place)) {
         row["line"] = item->line;
         row["symbol"] = item->name;
+        const auto qualified = qualified_symbol(map, place);
+        if (qualified != item->name) row["qualified"] = qualified;
     }
 }
 
@@ -111,6 +128,19 @@ object describe(const CodeMap& map, const Step& step) {
     else row["symbol"] = step.name;
     row["hop"] = step.hop;
     row["call_line"] = step.line;
+    if (step.place.file >= 0) {
+        const auto& file = map.file(step.place);
+        if (file.text) {
+            const auto starts = line_starts(*file.text);
+            if (step.line >= 1 && static_cast<size_t>(step.line) <= starts.size()) {
+                const auto begin = starts[static_cast<size_t>(step.line) - 1];
+                auto end = static_cast<size_t>(step.line) < starts.size() ? starts[static_cast<size_t>(step.line)] : file.text->size();
+                auto line = std::string_view(*file.text).substr(begin, end - begin);
+                while (!line.empty() && (line.back() == '\n' || line.back() == '\r')) line.remove_suffix(1);
+                if (!line.empty()) row["text"] = string(line);
+            }
+        }
+    }
     if (step.hop > 1) row["through"] = map.definition(step.other)->name;
     rate(row, step.certain, step.reason, step.candidates);
     if (step.link) {

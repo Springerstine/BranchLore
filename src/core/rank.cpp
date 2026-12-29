@@ -76,10 +76,9 @@ bool mixed_query(string_view query) {
 
 bool entrypoint_query(string_view query) {
     const auto folded_query = folded(query);
-    if (folded_query.find("entry") != string::npos) return true;
     for (const auto& word : query_terms(query)) {
-        if (word == "cmakelists" || word == "package" || word == "pyproject" || word == "toolchain" ||
-            word == "entrypoint" || word == "unbuild")
+        if (word == "entry" || word == "entrypoint" || word == "cmakelists" || word == "package" ||
+            word == "pyproject" || word == "toolchain")
             return true;
     }
     return folded_query.find("cargo.toml") != string::npos || folded_query.find("package.json") != string::npos ||

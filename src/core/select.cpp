@@ -1,5 +1,6 @@
 #include "core/select.hpp"
 #include "core/parallel.hpp"
+#include "core/task_context.hpp"
 
 #include <algorithm>
 #include <array>
@@ -685,6 +686,21 @@ std::vector<const Span*> select(Index& index, const Request& req, const Inventor
     std::vector<std::pair<File*, const Passage*>> best;
     if (hybrid && terms.size() >= 3) best = passages(files, terms.size());
     parallel(files.size(), workers, [&](unsigned, size_t i) { ranker.rank(files[i]); });
+    if (mixed_query(req.task) || entrypoint_query(req.task)) {
+        for (auto& file : files) {
+            const auto path = file.path;
+            const auto slash = path.rfind('/');
+            const auto name = slash == string_view::npos ? path : path.substr(slash + 1);
+            const bool low = name == "CHANGELOG.md" || name == "package-lock.json" || name == "yarn.lock" ||
+                             name == "pnpm-lock.yaml" || name == "Cargo.lock" || path.starts_with("test/") ||
+                             path.starts_with("tests/") || path.find("/fixture/") != string_view::npos ||
+                             path.find("/fixtures/") != string_view::npos;
+            if (low) {
+                file.score *= 0.2;
+                file.top = std::max(1, file.top / 5);
+            }
+        }
+    }
 
     std::vector<std::pair<File*, int>> picked;
     auto pick = [&](File* file, int line) {

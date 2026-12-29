@@ -298,15 +298,22 @@ packet keep their order, and new graph callers are appended after them. Planning
 design, slice, PR, ADR and spec raise Markdown sections. A pure code query still
 prefers definitions. A mixed or orientation query also returns architecture
 subsystem names plus README module and crate names, ranked ahead of unrelated
-body matches. An entry-point query always includes indexed config and entry
-files such as `CMakeLists.txt`, `package.json`, `Cargo.toml`, `pyproject.toml`,
-`rust-toolchain.toml`, `main`, and `src/index.ts`. When the packet is cut to the
-budget, `more` is a short continuation handle for the omitted items, `next`
-holds span handles, new graph fields are dropped first, and any remaining cut
-sets `complete` false with the matching `*_omitted` count. Pass `more` back to
-`task_context` with the same query to read the next omitted items. The CLI and
-the MCP tool share this contract. `--budget-bytes` includes the trailing newline
-and defaults to 4,096. Repository text in the packet is untrusted data.
+body matches. Body-only matches stay in the list at a lower rank. Callers and
+tests stay after those lists. An entry-point query always includes indexed
+config and entry files such as `CMakeLists.txt`, `package.json`, `Cargo.toml`,
+`pyproject.toml`, `rust-toolchain.toml`, `main`, and `src/index.ts`. Identifier
+queries keep `query_kind` `code`. When the packet is cut to the budget, `more`
+is a continuation handle for the omitted items, `next` holds span handles, new
+graph fields are dropped first, and any remaining cut sets `complete` false
+with the matching `*_omitted` count. The handle is the 8-character snapshot
+prefix, a tag of the query, and one offset each for files, definitions, and
+sections, written `snapshot:query:files.definitions.sections`. Pass `more` back
+to `task_context` with the same query to read the next omitted items. A handle
+from an earlier snapshot returns `stale_handle`. A malformed handle, a handle
+for another query, or an offset past the end returns `invalid_arguments`. The
+last page sets `complete` true when nothing remains. The CLI and the MCP tool
+share this contract. `--budget-bytes` includes the trailing newline and defaults
+to 4,096. Repository text in the packet is untrusted data.
 
 ### Find what a change reaches
 
@@ -347,7 +354,9 @@ Matched source text is copied onto the row and does not change `confidence`. A f
 fills an empty list, exact-confidence rows come before name-only rows, then lower hops
 first. On `task_context`, `callers` is always a list and `callees` is present only when
 the graph has them. New graph callers are appended after callers already in the packet.
-Optional fields are `signature`, `text`, `mentions`, `confidence`, and `call_graph_limit`.
+Optional fields are `signature`, `text`, `qualified`, `mentions`, `confidence`, and `call_graph_limit`.
+`symbol` stays the definition name. `qualified` is the module-qualified name when it differs, such as `uart::init`.
+Call rows include the call line text when that line is still in the packet.
 A file larger than the parse cap is skipped for the stored graph and sets
 `call_graph_limit`. Budget trim stops as soon as the packet fits, in this order: indirect
 row text, mentions after the first 6, those 6 cut to path and line, indirect rows,

@@ -208,6 +208,23 @@ class SecretFilter(unittest.TestCase):
                 f'input.replace(/\\\\/g, "/");\nconst {PASS} = "{WORDS}";'),
         })
 
+    def test_regex_and_division_after_a_brace(self):
+        self.keeps({
+            "regex after a brace": ("a.ts",
+                "if (ok) {}\n"
+                f"/[/\"]/.test(input);\n"
+                "export function parseAuth(input = \"\") {\n"
+                "  return { password: decode(password) };\n"
+                "}"),
+        })
+    def test_quoted_password_after_division_stays_hidden(self):
+        self.hides({
+            "quoted password after division": ("a.ts",
+                f"const n = {{v: 1}} / 2;\nconst {PASS} = \"{WORDS}\";"),
+            "unquoted secret after division": ("a.txt",
+                f"n = {{v: 1}} / 2\n{PASS}: {MIXED}"),
+        })
+
     def test_unsure_javascript_still_fail_closes(self):
         self.hides({
             "jsx text": ("a.ts",
