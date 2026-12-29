@@ -32,19 +32,12 @@
       "commit": "43a86ade8b795c6ef9b4ec53372a607cd1ed426f"
     }
   },
-  "misses": [
-    {
-      "id": "meldilorn-symbol",
-      "arms": [
-        "WITHOUT",
-        "WITH"
-      ],
-      "completeness": "4/5",
-      "fact": "grant_id",
-      "needle": "apply_read takes a grant id",
-      "note": "Source line in app/meldi-core/src/lib.rs is '`apply_read` takes a grant id.' The frozen needle omitted the backticks. Goalposts were not moved after the run."
-    }
-  ],
+  "misses": [],
+  "rerecord": {
+    "id": "meldilorn-symbol",
+    "reason": "Zachary asked to correct the grant_id needle to match the source line '`apply_read` takes a grant id.' and re-record that one task.",
+    "needle": "`apply_read` takes a grant id."
+  },
   "tasks": [
     {
       "id": "branchlore-orientation",
@@ -176,44 +169,24 @@
       "repo": "Meldilorn",
       "kind": "symbol",
       "WITHOUT": {
-        "completeness": "4/5",
-        "hits": 4,
+        "completeness": "5/5",
+        "hits": 5,
         "total": 5,
-        "complete": false,
-        "tokens": 10020,
-        "bytes": 41379,
-        "followup": true,
-        "missed": [
-          {
-            "id": "grant_id",
-            "needles": [
-              "apply_read takes a grant id"
-            ],
-            "missing": [
-              "apply_read takes a grant id"
-            ]
-          }
-        ]
+        "complete": true,
+        "tokens": 5101,
+        "bytes": 20992,
+        "followup": false,
+        "missed": []
       },
       "WITH": {
-        "completeness": "4/5",
-        "hits": 4,
+        "completeness": "5/5",
+        "hits": 5,
         "total": 5,
-        "complete": false,
-        "tokens": 61355,
-        "bytes": 265644,
-        "followup": true,
-        "missed": [
-          {
-            "id": "grant_id",
-            "needles": [
-              "apply_read takes a grant id"
-            ],
-            "missing": [
-              "apply_read takes a grant id"
-            ]
-          }
-        ]
+        "complete": true,
+        "tokens": 3025,
+        "bytes": 10816,
+        "followup": false,
+        "missed": []
       }
     },
     {

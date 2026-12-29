@@ -69,7 +69,7 @@ Numbers are unrounded. Full rows are in
 | branchlore-impact | 6/6 | 29958 | 6/6 | 88123 |
 | branchlore-entrypoint | 6/6 | 7906 | 6/6 | 121024 |
 | meldilorn-orientation | 5/5 | 4410 | 5/5 | 181582 |
-| meldilorn-symbol | 4/5 | 10020 | 4/5 | 61355 |
+| meldilorn-symbol | 5/5 | 5101 | 5/5 | 3025 |
 | meldilorn-impact | 5/5 | 15692 | 5/5 | 17668 |
 | meldilorn-entrypoint | 5/5 | 11325 | 5/5 | 114188 |
 | perelandra-orientation | 5/5 | 3542 | 5/5 | 24936 |
@@ -85,7 +85,6 @@ Numbers are unrounded. Full rows are in
 | tomli-impact | 5/5 | 8814 | 5/5 | 12195 |
 | tomli-entrypoint | 4/4 | 3997 | 4/4 | 21352 |
 
-Miss: `meldilorn-symbol` is 4/5 on both arms. The frozen needle is
-`apply_read takes a grant id`. The source line is
-`` `apply_read` takes a grant id. `` with backticks. The checklist was
-not changed after the run.
+`meldilorn-symbol` was re-recorded after Zachary corrected the
+`grant_id` needle to `` `apply_read` takes a grant id. ``. Both arms
+are now 5/5. Other tasks were not re-run.

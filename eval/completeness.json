@@ -169,13 +169,13 @@
       "repo": "Meldilorn",
       "kind": "symbol",
       "query": "apply_read",
-      "gold": "apply_read is defined in app/meldi-core/src/grant.rs as pub fn apply_read(. It takes a grant id and calls apply_read_to. app/meldi-core/src/lib.rs documents that apply_read takes a grant id.",
+      "gold": "apply_read is defined in app/meldi-core/src/grant.rs as pub fn apply_read(. It takes a grant id and calls apply_read_to. app/meldi-core/src/lib.rs documents that `apply_read` takes a grant id.",
       "facts": [
         {"id": "file", "needles": ["app/meldi-core/src/grant.rs"]},
         {"id": "signature", "needles": ["pub fn apply_read("]},
         {"id": "helper", "needles": ["apply_read_to"]},
         {"id": "lib", "needles": ["app/meldi-core/src/lib.rs"]},
-        {"id": "grant_id", "needles": ["apply_read takes a grant id"]}
+        {"id": "grant_id", "needles": ["`apply_read` takes a grant id."]}
       ],
       "followup_files": ["app/meldi-core/src/grant.rs", "app/meldi-core/src/lib.rs"],
       "without": [
