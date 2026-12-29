@@ -1,10 +1,19 @@
 import os
+import subprocess
 import sys
 from pathlib import Path
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "eval"))
-from completeness import cited_files, count_tokens, grade, load_suite, tokenizer_identity
+from completeness import (
+    cited_files,
+    count_tokens,
+    grade,
+    install_locked_tokenizer,
+    load_suite,
+    tokenizer_identity,
+    verify_installed_tokenizer,
+)
 
 
 class CompletenessGrader(unittest.TestCase):
@@ -62,9 +71,8 @@ class CompletenessGrader(unittest.TestCase):
                     self.assertIn(needle, task["gold"])
 
     def test_pinned_o200k_counts_are_stable_for_identical_bytes(self):
-        tokenizer = Path(os.environ.get("GPT_TOKENIZER_PATH", "/tmp/eval-tok/node_modules/gpt-tokenizer"))
-        if not tokenizer.exists():
-            self.skipTest("gpt-tokenizer 4.1.2 is not installed")
+        tokenizer = Path(os.environ["GPT_TOKENIZER_PATH"]) if os.environ.get("GPT_TOKENIZER_PATH") else install_locked_tokenizer()
+        verify_installed_tokenizer(tokenizer)
         identity = tokenizer_identity(tokenizer)
         self.assertEqual(identity["package"], "gpt-tokenizer")
         self.assertEqual(identity["version"], "4.1.2")
@@ -75,6 +83,27 @@ class CompletenessGrader(unittest.TestCase):
         self.assertEqual(first, second)
         self.assertEqual(count_tokens("XMLHttpRequest", tokenizer), 3)
         self.assertNotEqual(first, 0)
+
+    def test_configured_tokenizer_path_does_not_fall_back(self):
+        missing = Path("/tmp/branchlore-missing-tokenizer-path")
+        env = {**os.environ, "GPT_TOKENIZER_PATH": str(missing)}
+        proc = subprocess.run(
+            ["node", str(Path(__file__).resolve().parents[1] / "eval" / "count_o200k.mjs"), "--identity"],
+            capture_output=True,
+            env=env,
+            check=False,
+        )
+        self.assertNotEqual(proc.returncode, 0, proc.stdout)
+        self.assertIn(b"Configured tokenizer path failed", proc.stderr)
+        unset = {key: value for key, value in os.environ.items() if key != "GPT_TOKENIZER_PATH"}
+        proc = subprocess.run(
+            ["node", str(Path(__file__).resolve().parents[1] / "eval" / "count_o200k.mjs"), "--identity"],
+            capture_output=True,
+            env=unset,
+            check=False,
+        )
+        self.assertNotEqual(proc.returncode, 0, proc.stdout)
+        self.assertIn(b"GPT_TOKENIZER_PATH must point", proc.stderr)
 
 
 if __name__ == "__main__":

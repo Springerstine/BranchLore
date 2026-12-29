@@ -762,6 +762,15 @@ object task_context(Database& db, const Inventory& inv, const object& args) {
     skip_n(definitions, page.definitions);
     skip_n(sections, page.sections);
 
+    auto caller_key = [](const json::value& item) {
+        const auto& row = item.as_object();
+        const string path = row.contains("path") ? string(row.at("path").as_string()) : string{};
+        const int line = row.contains("call_line") ? static_cast<int>(row.at("call_line").as_int64())
+                         : row.contains("line") ? static_cast<int>(row.at("line").as_int64()) : 0;
+        const string symbol = row.contains("symbol") ? string(row.at("symbol").as_string()) : string{};
+        return std::tuple{path, line, symbol};
+    };
+    std::set<std::tuple<string, int, string>> caller_universe;
     size_t caller_total = 0, test_total = 0;
     if (!code.empty() && !page.more && !entry) {
         CodeMap map(inv, db, load_bindings(db, inv, scalar(db, "SELECT project FROM meta")));
@@ -773,7 +782,6 @@ object task_context(Database& db, const Inventory& inv, const object& args) {
                 const auto place = reference.from;
                 if (!seen.insert({string_view{}, place}).second) continue;
                 ++caller_total;
-                if (callers.size() >= most_related) continue;
                 object item;
                 if (auto* definition = place.file < 0 ? nullptr : map.definition(place)) {
                     item = describe(map.file(place), *definition);
@@ -783,6 +791,8 @@ object task_context(Database& db, const Inventory& inv, const object& args) {
                 item["certainty"] = reference.certain() ? "certain" : "inferred";
                 item["why"] = string(reference.reason);
                 if (unclear) item["candidates"] = reference.targets.size();
+                caller_universe.insert(caller_key(item));
+                if (callers.size() >= most_related) continue;
                 callers.push_back(std::move(item));
             }
         }
@@ -831,15 +841,8 @@ object task_context(Database& db, const Inventory& inv, const object& args) {
     auto kept_count = [&](string_view key) {
         return packet.contains(key) && packet.at(key).is_array() ? packet.at(key).as_array().size() : 0;
     };
-    auto caller_key = [](const json::value& item) {
-        const auto& row = item.as_object();
-        const string path = row.contains("path") ? string(row.at("path").as_string()) : string{};
-        const int line = row.contains("call_line") ? static_cast<int>(row.at("call_line").as_int64())
-                         : row.contains("line") ? static_cast<int>(row.at("line").as_int64()) : 0;
-        const string symbol = row.contains("symbol") ? string(row.at("symbol").as_string()) : string{};
-        return std::tuple{path, line, symbol};
-    };
     std::set<std::tuple<string, int, string>> refresh_removed_callers;
+    std::set<std::tuple<string, int, string>> omitted_callers;
     auto refresh_more = [&] {
         const size_t next_files = page.files + kept_count("files");
         const size_t next_defs = page.definitions + kept_count("definitions");
@@ -886,7 +889,12 @@ object task_context(Database& db, const Inventory& inv, const object& args) {
             for (string_view key : order) {
                 if (entry && key == "files") break;
                 if (!packet.contains(key) || packet.at(key).as_array().empty()) continue;
-                if (key == "callers") refresh_removed_callers.insert(caller_key(packet.at(key).as_array().back()));
+                if (key == "callers") {
+                    const auto dropped = caller_key(packet.at(key).as_array().back());
+                    refresh_removed_callers.insert(dropped);
+                    omitted_callers.insert(dropped);
+                    caller_universe.insert(dropped);
+                }
                 packet.at(key).as_array().pop_back();
                 note_removed(key);
                 dropped = true;
@@ -916,36 +924,47 @@ object task_context(Database& db, const Inventory& inv, const object& args) {
     const bool any = kept_count("definitions") || kept_count("sections") || kept_count("files") ||
                      packet.contains("architecture") || packet.contains("modules") || packet.contains("readme");
     if (!any && (remain_defs || remain_secs || remain_files)) throw Error("budget_too_small");
-    auto omitted_count = [&](string_view key) {
-        const auto note = string(key) + "_omitted";
-        if (!packet.contains(note)) return size_t{0};
-        const auto& value = packet.at(note);
-        return static_cast<size_t>(value.is_int64() ? value.as_int64() : value.to_number<int64_t>());
-    };
     auto caller_keys = [&] {
         std::set<std::tuple<string, int, string>> keys;
         if (packet.contains("callers"))
             for (const auto& item : packet.at("callers").as_array()) keys.insert(caller_key(item));
         return keys;
     };
+    auto write_caller_omitted = [&] {
+        const auto present = caller_keys();
+        for (const auto& key : present) omitted_callers.erase(key);
+        for (const auto& key : caller_universe)
+            if (!present.contains(key)) omitted_callers.insert(key);
+        if (omitted_callers.empty()) packet.erase("callers_omitted");
+        else {
+            packet["callers_omitted"] = static_cast<int64_t>(omitted_callers.size());
+            packet["complete"] = false;
+        }
+    };
+    {
+        const auto present = caller_keys();
+        for (const auto& key : caller_universe)
+            if (!present.contains(key)) omitted_callers.insert(key);
+    }
     const auto callers_before_graph = caller_keys();
-    const size_t omitted_before_graph = omitted_count("callers");
     if (!code.empty() && !page.more && !mixed && !entry)
         attach_graph_context(packet, db, inv, code[0].name, code[0].path, budget);
     if (!packet.contains("callers")) packet["callers"] = json::array{};
-    {
+    if (!code.empty() && !page.more && !mixed && !entry) {
+        for (const auto& item : graph_callers(db, inv, code[0].name, code[0].path, 1))
+            caller_universe.insert(caller_key(item));
         const auto callers_after_graph = caller_keys();
-        size_t restored = 0;
-        for (const auto& key : callers_after_graph)
-            if (!callers_before_graph.contains(key)) ++restored;
-        if (restored > omitted_before_graph) restored = omitted_before_graph;
-        const size_t omitted_after_graph = omitted_count("callers");
-        const size_t graph_added = omitted_after_graph > omitted_before_graph ? omitted_after_graph - omitted_before_graph : 0;
-        const size_t missing = omitted_before_graph - restored;
-        const size_t omitted = std::max(missing, graph_added);
-        if (omitted) packet["callers_omitted"] = static_cast<int64_t>(omitted);
-        else packet.erase("callers_omitted");
-        if (omitted) packet["complete"] = false;
+        // Only a caller refresh_more removed, and that the graph put back, is restored.
+        // Apply that correction once. A new graph caller is not a restore.
+        for (const auto& key : refresh_removed_callers)
+            if (callers_after_graph.contains(key)) omitted_callers.erase(key);
+        for (const auto& key : callers_before_graph)
+            if (!callers_after_graph.contains(key)) omitted_callers.insert(key);
+        for (const auto& key : caller_universe)
+            if (!callers_after_graph.contains(key)) omitted_callers.insert(key);
+        write_caller_omitted();
+    } else {
+        write_caller_omitted();
     }
     if (!fits(packet, budget)) {
         drop_tail(packet, "tests", budget);
@@ -962,37 +981,26 @@ object task_context(Database& db, const Inventory& inv, const object& args) {
         if (kept >= remain) packet.erase(note);
         else packet[note] = static_cast<int64_t>(remain - kept);
     };
-    auto caller_remain = [&] {
-        size_t omitted = 0;
-        if (packet.contains("callers_omitted")) {
-            const auto& value = packet.at("callers_omitted");
-            omitted = static_cast<size_t>(value.is_int64() ? value.as_int64() : value.to_number<int64_t>());
-        }
-        size_t restored = 0;
-        if (packet.contains("callers") && !refresh_removed_callers.empty()) {
-            std::set<std::tuple<string, int, string>> present;
-            for (const auto& item : packet.at("callers").as_array()) present.insert(caller_key(item));
-            for (const auto& key : refresh_removed_callers)
-                if (present.contains(key)) ++restored;
-        }
-        if (restored > omitted) restored = omitted;
-        omitted -= restored;
-        return std::max(caller_total, kept_count("callers") + omitted);
-    };
     recount("files", remain_files);
     recount("definitions", std::max(remain_defs, definition_total > page.definitions ? definition_total - page.definitions : 0));
     recount("sections", std::max(remain_secs, section_total > page.sections ? section_total - page.sections : 0));
-    recount("callers", caller_remain());
+    write_caller_omitted();
     recount("tests", test_total);
     refresh_more();
     recount("files", remain_files);
     recount("definitions", std::max(remain_defs, definition_total > page.definitions ? definition_total - page.definitions : 0));
     recount("sections", std::max(remain_secs, section_total > page.sections ? section_total - page.sections : 0));
-    recount("callers", caller_remain());
+    write_caller_omitted();
     recount("tests", test_total);
     bool cut = packet.contains("more");
-    for (const auto& [key, value] : packet)
-        if (key.ends_with("_omitted")) cut = true;
+    std::vector<string> zero_omitted;
+    for (const auto& [key, value] : packet) {
+        if (!key.ends_with("_omitted")) continue;
+        const auto count = value.is_int64() ? value.as_int64() : static_cast<int64_t>(value.to_number<uint64_t>());
+        if (count > 0) cut = true;
+        else zero_omitted.push_back(key);
+    }
+    for (const auto& key : zero_omitted) packet.erase(key);
     if (cut) packet["complete"] = false;
     else if (!skipped_for_cap) packet["complete"] = true;
     if (!fits(packet, budget)) {
@@ -1018,7 +1026,7 @@ object task_context(Database& db, const Inventory& inv, const object& args) {
         recount("files", remain_files);
         recount("definitions", std::max(remain_defs, definition_total > page.definitions ? definition_total - page.definitions : 0));
         recount("sections", std::max(remain_secs, section_total > page.sections ? section_total - page.sections : 0));
-        recount("callers", caller_remain());
+        write_caller_omitted();
         recount("tests", test_total);
         packet["complete"] = false;
         if (!fits(packet, budget)) throw Error("budget_too_small");

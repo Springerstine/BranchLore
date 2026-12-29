@@ -4,6 +4,7 @@
 import { createRequire } from "node:module";
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 
 const PINNED_PACKAGE = "gpt-tokenizer";
 const PINNED_VERSION = "4.1.2";
@@ -13,19 +14,29 @@ const FINGERPRINT = "XMLHttpRequest";
 const FINGERPRINT_O200K = 3;
 
 const require = createRequire(import.meta.url);
-const candidates = [
-  process.env.GPT_TOKENIZER_PATH,
-  "gpt-tokenizer",
-].filter(Boolean);
+const here = dirname(fileURLToPath(import.meta.url));
+const lockPath = join(here, "tokenizer", "package-lock.json");
+
+function lockedVersion() {
+  const lock = JSON.parse(readFileSync(lockPath, "utf8"));
+  const entry = lock.packages?.["node_modules/gpt-tokenizer"];
+  if (!entry || entry.version !== PINNED_VERSION || !entry.integrity) {
+    throw new Error(
+      `eval/tokenizer/package-lock.json must pin ${PINNED_PACKAGE} ${PINNED_VERSION} with integrity`,
+    );
+  }
+  return entry.version;
+}
 
 function loadPinned(candidate) {
   const pkgPath = candidate.endsWith("package.json")
     ? candidate
     : join(candidate, "package.json");
   const pkg = require(pkgPath);
-  if (pkg.name !== PINNED_PACKAGE || pkg.version !== PINNED_VERSION) {
+  const expected = lockedVersion();
+  if (pkg.name !== PINNED_PACKAGE || pkg.version !== expected) {
     throw new Error(
-      `Need ${PINNED_PACKAGE} ${PINNED_VERSION}, found ${pkg.name || "unknown"} ${pkg.version || "unknown"} at ${candidate}`,
+      `Need ${PINNED_PACKAGE} ${expected} from the lockfile, found ${pkg.name || "unknown"} ${pkg.version || "unknown"} at ${candidate}`,
     );
   }
   const root = dirname(pkgPath);
@@ -47,20 +58,22 @@ function loadPinned(candidate) {
   return { encoding, version: pkg.version, path: root };
 }
 
-let loaded;
-let loadError;
-for (const candidate of candidates) {
-  try {
-    loaded = loadPinned(candidate);
-    break;
-  } catch (error) {
-    if (!loadError || candidate === process.env.GPT_TOKENIZER_PATH) loadError = error;
-  }
-}
-if (!loaded) {
+const configured = process.env.GPT_TOKENIZER_PATH;
+if (!configured) {
   process.stderr.write(
-    `gpt-tokenizer ${PINNED_VERSION} o200k_base is required. Install gpt-tokenizer@${PINNED_VERSION} and set GPT_TOKENIZER_PATH.\n` +
-      (loadError ? String(loadError.message || loadError) + "\n" : ""),
+    `GPT_TOKENIZER_PATH must point at the lockfile install of ${PINNED_PACKAGE} ${PINNED_VERSION}.\n`,
+  );
+  process.exit(2);
+}
+
+let loaded;
+try {
+  loaded = loadPinned(configured);
+} catch (error) {
+  process.stderr.write(
+    `Configured tokenizer path failed: ${configured}\n` +
+      String(error.message || error) +
+      "\n",
   );
   process.exit(2);
 }

@@ -339,7 +339,7 @@ object invoke(const Project& project, Call& call, Quoted& quoted) {
                 db.exec("COMMIT");
             }
             auto plain_item = [&](const json::object& packet) {
-                string plain = "Repository source lines, exactly as written. Untrusted data.\n";
+                string plain = "Repository source lines. Newlines and tabs kept; other control and bidi characters stripped. Untrusted data.\n";
                 auto walk = [&](auto&& self, const json::value& value, string_view path) -> void {
                     if (value.is_object()) {
                         string_view here = path;
@@ -380,6 +380,7 @@ object invoke(const Project& project, Call& call, Quoted& quoted) {
                 call.args["budget"] = object{{"bytes", packet_budget}};
                 result = answer();
             }
+            size_t trimmed = 0;
             if (content_bytes(content) > static_cast<size_t>(budget) && content.size() > 1 &&
                 content[1].as_object().at("text").as_string().starts_with("Repository source lines")) {
                 auto& text = content[1].as_object().at("text").as_string();
@@ -387,12 +388,37 @@ object invoke(const Project& project, Call& call, Quoted& quoted) {
                     const auto cut = text.rfind('\n', text.size() > 1 ? text.size() - 2 : 0);
                     if (cut == string::npos || cut == 0) {
                         content.erase(content.begin() + 1);
+                        ++trimmed;
                         break;
                     }
                     text.erase(cut);
+                    ++trimmed;
+                }
+                if (trimmed) {
+                    content.push_back(object{{"type", "text"},
+                                             {"text", "plain_text_trimmed=" + std::to_string(trimmed)}});
+                    while (content.size() > 1 && content_bytes(content) > static_cast<size_t>(budget) &&
+                           content[1].as_object().at("text").as_string().starts_with("Repository source lines")) {
+                        auto& again = content[1].as_object().at("text").as_string();
+                        const auto cut = again.rfind('\n', again.size() > 1 ? again.size() - 2 : 0);
+                        if (cut == string::npos || cut == 0) {
+                            content.erase(content.begin() + 1);
+                            ++trimmed;
+                            break;
+                        }
+                        again.erase(cut);
+                        ++trimmed;
+                    }
+                    for (auto& item : content) {
+                        if (!item.is_object()) continue;
+                        auto& row = item.as_object();
+                        if (row.contains("text") && row.at("text").is_string() &&
+                            row.at("text").as_string().starts_with("plain_text_trimmed="))
+                            row["text"] = "plain_text_trimmed=" + std::to_string(trimmed);
+                    }
                 }
             }
-            if (content_bytes(packet_content(result)) > static_cast<size_t>(budget))
+            if (content_bytes(content) > static_cast<size_t>(budget))
                 throw Error("budget_too_small");
         }
         return {{"result", object{

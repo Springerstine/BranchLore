@@ -16,11 +16,15 @@ usage:
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import re
+import shutil
+import stat
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -53,6 +57,67 @@ def grade(evidence: str, facts: list[dict]) -> dict:
         "missed": misses,
         "found": [row["id"] for row in hits],
     }
+
+
+LOCKFILE = HERE / "tokenizer" / "package-lock.json"
+PACKAGE_JSON = HERE / "tokenizer" / "package.json"
+PINNED_PACKAGE = "gpt-tokenizer"
+PINNED_VERSION = "4.1.2"
+
+
+def npm_command() -> list[str]:
+    node = shutil.which("node") or "/exec-daemon/node"
+    for cli in (
+        Path("/exec-daemon/lib/node_modules/npm/bin/npm-cli.js"),
+        Path("/usr/lib/node_modules/npm/bin/npm-cli.js"),
+        Path("/usr/local/lib/node_modules/npm/bin/npm-cli.js"),
+    ):
+        if cli.exists():
+            return [node, str(cli)]
+    npm = shutil.which("npm")
+    if npm:
+        return [npm]
+    raise RuntimeError("npm is required to install the locked tokenizer")
+
+
+def locked_tokenizer() -> dict:
+    lock = json.loads(LOCKFILE.read_text(encoding="utf-8"))
+    entry = lock.get("packages", {}).get("node_modules/gpt-tokenizer") or {}
+    if entry.get("version") != PINNED_VERSION or not entry.get("integrity"):
+        raise RuntimeError(
+            f"{LOCKFILE} must pin {PINNED_PACKAGE} {PINNED_VERSION} with integrity"
+        )
+    return entry
+
+
+def verify_installed_tokenizer(tokenizer: Path) -> None:
+    locked = locked_tokenizer()
+    pkg_path = tokenizer / "package.json" if tokenizer.is_dir() else tokenizer
+    pkg = json.loads(pkg_path.read_text(encoding="utf-8"))
+    if pkg.get("name") != PINNED_PACKAGE or pkg.get("version") != locked["version"]:
+        raise RuntimeError(
+            f"installed tokenizer {pkg.get('name')} {pkg.get('version')} "
+            f"does not match lockfile {locked['version']}"
+        )
+
+
+def install_locked_tokenizer() -> Path:
+    locked_tokenizer()
+    dest = Path(tempfile.mkdtemp(prefix="branchlore-eval-tok-"))
+    os.chmod(dest, stat.S_IRWXU)
+    shutil.copy2(PACKAGE_JSON, dest / "package.json")
+    shutil.copy2(LOCKFILE, dest / "package-lock.json")
+    proc = subprocess.run(
+        [*npm_command(), "ci", "--ignore-scripts", "--no-audit", "--no-fund"],
+        cwd=dest,
+        capture_output=True,
+        check=False,
+    )
+    if proc.returncode != 0:
+        raise RuntimeError(proc.stderr.decode("utf-8", "replace") or proc.stdout.decode("utf-8", "replace"))
+    tokenizer = dest / "node_modules" / PINNED_PACKAGE
+    verify_installed_tokenizer(tokenizer)
+    return tokenizer
 
 
 def tokenizer_env(tokenizer: Path) -> dict:
@@ -233,6 +298,7 @@ def run_without(task: dict, root: Path, tokenizer: Path) -> dict:
         "arm": "WITHOUT",
         "tokens": count_tokens(payload, tokenizer),
         "bytes": len(payload.encode("utf-8")),
+        "payload_sha256": hashlib.sha256(payload.encode("utf-8")).hexdigest(),
         "followup": bool(follow),
         **scored,
         "payload": payload,
@@ -263,6 +329,7 @@ def run_with(task: dict, root: Path, mcp: Mcp, tokenizer: Path) -> dict:
         "arm": "WITH",
         "tokens": count_tokens(payload, tokenizer),
         "bytes": len(payload.encode("utf-8")),
+        "payload_sha256": hashlib.sha256(payload.encode("utf-8")).hexdigest(),
         "followup": bool(follow_parts),
         "mcp_calls": len(task["with"]),
         **scored,
@@ -279,16 +346,22 @@ def main() -> None:
     parser.add_argument(
         "--tokenizer",
         type=Path,
-        default=Path("/tmp/eval-tok/node_modules/gpt-tokenizer"),
+        default=None,
+        help="Installed gpt-tokenizer directory. Default: npm ci from eval/tokenizer into a private temp dir.",
     )
     parser.add_argument("--state", type=Path, default=Path("/tmp/completeness-state"))
     options = parser.parse_args()
 
     suite = load_suite(options.suite)
     options.out.mkdir(parents=True, exist_ok=True)
+    if options.tokenizer is None:
+        options.tokenizer = install_locked_tokenizer()
+    else:
+        verify_installed_tokenizer(options.tokenizer)
     identity = tokenizer_identity(options.tokenizer)
     if identity.get("encoding") != "o200k_base" or identity.get("version") != "4.1.2":
         raise SystemExit(f"unpinned tokenizer: {identity}")
+    locked = locked_tokenizer()
     results = {
         "suite": suite["name"],
         "frozen_branchlore": suite["frozen_branchlore"],
@@ -297,6 +370,7 @@ def main() -> None:
         "tokenizer_package": identity["package"],
         "tokenizer_version": identity["version"],
         "tokenizer_encoding": identity["encoding"],
+        "tokenizer_lock_integrity": locked["integrity"],
         "binary": options.exe,
         "repos": {},
     }
@@ -316,8 +390,10 @@ def main() -> None:
                 with_arm = run_with(task, root, mcp, options.tokenizer)
                 for arm in (without, with_arm):
                     payload_path = options.out / f"{task['id']}-{arm['arm']}.txt"
-                    payload_path.write_text(arm.pop("payload"), encoding="utf-8")
+                    payload = arm.pop("payload")
+                    payload_path.write_text(payload, encoding="utf-8")
                     arm["payload_path"] = str(payload_path)
+                    arm["payload_sha256"] = hashlib.sha256(payload_path.read_bytes()).hexdigest()
                 results["repos"][repo_name][task["kind"]] = {
                     "id": task["id"],
                     "WITHOUT": without,

@@ -490,7 +490,7 @@ class TaskContext(ProjectTest):
         texts = [item["text"] for item in reply["result"]["content"]]
         self.assertLessEqual(sum(len(text.encode()) for text in texts), 4096, texts)
         plain = "\n".join(texts[1:])
-        self.assertIn("Repository source lines, exactly as written. Untrusted data.", plain)
+        self.assertIn("Repository source lines. Newlines and tabs kept; other control and bidi characters stripped. Untrusted data.", plain)
         self.assertIn('return "hello"', plain)
         self.assertIn("\treturn", plain)
         self.assertNotIn(secret, plain)
@@ -546,6 +546,9 @@ class TaskContext(ProjectTest):
             self.assertLessEqual(sum(len(text.encode()) for text in texts), 900, texts)
             packet = json.loads(texts[0])
             self.assertTrue(packet.get("definitions"), packet)
+            if any(text.startswith("plain_text_trimmed=") for text in texts):
+                trimmed = next(text for text in texts if text.startswith("plain_text_trimmed="))
+                self.assertRegex(trimmed, r"^plain_text_trimmed=[1-9][0-9]*$")
         tiny, = self.session([("tools/call", {"name": "task_context", "arguments": {
             "query": "item", "plain_text": True, "budget": {"bytes": 256}}})])
         self.assertIn("error", tiny, tiny)
@@ -586,6 +589,31 @@ class TaskContext(ProjectTest):
         self.assertEqual(len(kept) + omitted, 6, packet)
         kept_paths = {row["path"] for row in kept}
         self.assertEqual(len(kept_paths), len(kept), packet)
+        self.assertIs(packet.get("complete"), False, packet)
+
+    def test_graph_new_caller_does_not_restore_an_omitted_caller(self):
+        self.write("app.py", "def helper():\n    return 1\n")
+        self.write("c0.py", "from app import helper\n\ndef use0():\n    return helper()\n")
+        self.write("c1.py", "from app import helper\n\ndef use1():\n    return helper()\n")
+        self.write("c2.py", "from app import helper\n\ndef use2():\n    helper()\n    return helper()\n")
+        packet = None
+        for budget in range(2200, 900, -50):
+            result = self.run_cli("task_context", "--query", "helper", "--budget-bytes", str(budget))
+            if result.returncode:
+                continue
+            candidate = json.loads(result.stdout)
+            kept = candidate.get("callers") or []
+            if candidate.get("callers_omitted") == 1 and candidate.get("complete") is False and len(kept) >= 2:
+                packet = candidate
+                break
+        self.assertIsNotNone(packet, "no budget kept the omitted caller after the graph added another")
+        kept = packet.get("callers") or []
+        self.assertEqual(packet.get("callers_omitted"), 1, packet)
+        self.assertIs(packet.get("complete"), False, packet)
+        self.assertGreaterEqual(len(kept), 2, packet)
+        self.assertEqual(len(kept) + packet.get("callers_omitted"), 4, packet)
+        kept_keys = {(row["path"], row.get("call_line"), row.get("symbol")) for row in kept}
+        self.assertEqual(len(kept_keys), len(kept), packet)
 
     def test_refresh_more_recounts_removed_rows(self):
         body = "".join(f"def item_{i:02d}():\n    return {i}\n\n" for i in range(24))
