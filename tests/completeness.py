@@ -1,9 +1,10 @@
+import os
 import sys
 from pathlib import Path
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "eval"))
-from completeness import cited_files, grade, load_suite
+from completeness import cited_files, count_tokens, grade, load_suite, tokenizer_identity
 
 
 class CompletenessGrader(unittest.TestCase):
@@ -59,6 +60,21 @@ class CompletenessGrader(unittest.TestCase):
                 self.assertTrue(fact["needles"])
                 for needle in fact["needles"]:
                     self.assertIn(needle, task["gold"])
+
+    def test_pinned_o200k_counts_are_stable_for_identical_bytes(self):
+        tokenizer = Path(os.environ.get("GPT_TOKENIZER_PATH", "/tmp/eval-tok/node_modules/gpt-tokenizer"))
+        if not tokenizer.exists():
+            self.skipTest("gpt-tokenizer 4.1.2 is not installed")
+        identity = tokenizer_identity(tokenizer)
+        self.assertEqual(identity["package"], "gpt-tokenizer")
+        self.assertEqual(identity["version"], "4.1.2")
+        self.assertEqual(identity["encoding"], "o200k_base")
+        sample = "XMLHttpRequest src/core/task_context.cpp\n$ cat README.md\n"
+        first = count_tokens(sample, tokenizer)
+        second = count_tokens(sample, tokenizer)
+        self.assertEqual(first, second)
+        self.assertEqual(count_tokens("XMLHttpRequest", tokenizer), 3)
+        self.assertNotEqual(first, 0)
 
 
 if __name__ == "__main__":

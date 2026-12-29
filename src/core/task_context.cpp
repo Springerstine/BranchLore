@@ -229,21 +229,29 @@ bool crate_name(string_view text) {
 }
 
 constexpr size_t most_omitted_names = 64;
+constexpr size_t most_omitted_hashes = 64;
 
 struct OmittedNames {
     std::set<string> stored;
     std::unordered_set<uint64_t> extra;
+    std::unordered_set<uint64_t> overflow_hashes;
+    bool approximate_ = false;
     void add(string_view name) {
         if (name.empty()) return;
         string key(name);
         if (stored.contains(key)) return;
         const auto hashed = std::hash<string>{}(key);
-        if (extra.contains(hashed)) return;
+        if (extra.contains(hashed) || overflow_hashes.contains(hashed)) return;
         if (stored.size() < most_omitted_names) stored.emplace(std::move(key));
-        else extra.insert(hashed);
+        else if (extra.size() < most_omitted_hashes) extra.insert(hashed);
+        else {
+            approximate_ = true;
+            if (overflow_hashes.size() < most_omitted_hashes) overflow_hashes.insert(hashed);
+        }
     }
-    size_t size() const { return stored.size() + extra.size(); }
-    bool empty() const { return stored.empty() && extra.empty(); }
+    size_t size() const { return stored.size() + extra.size() + overflow_hashes.size(); }
+    bool empty() const { return stored.empty() && extra.empty() && overflow_hashes.empty() && !approximate_; }
+    bool approximate() const { return approximate_; }
 };
 
 void note_module(array& modules, OmittedNames& omitted, string_view name) {
@@ -707,10 +715,12 @@ object task_context(Database& db, const Inventory& inv, const object& args) {
         }
         if (!modules_left.empty()) {
             packet["modules_omitted"] = static_cast<int64_t>(modules_left.size());
+            if (modules_left.approximate()) packet["modules_omitted_at_least"] = true;
             packet["complete"] = false;
         }
         if (!subsystems_left.empty()) {
             packet["subsystems_omitted"] = static_cast<int64_t>(subsystems_left.size());
+            if (subsystems_left.approximate()) packet["subsystems_omitted_at_least"] = true;
             packet["complete"] = false;
         }
         while (!fits(packet, budget) && packet.contains("architecture")) {
@@ -821,6 +831,15 @@ object task_context(Database& db, const Inventory& inv, const object& args) {
     auto kept_count = [&](string_view key) {
         return packet.contains(key) && packet.at(key).is_array() ? packet.at(key).as_array().size() : 0;
     };
+    auto caller_key = [](const json::value& item) {
+        const auto& row = item.as_object();
+        const string path = row.contains("path") ? string(row.at("path").as_string()) : string{};
+        const int line = row.contains("call_line") ? static_cast<int>(row.at("call_line").as_int64())
+                         : row.contains("line") ? static_cast<int>(row.at("line").as_int64()) : 0;
+        const string symbol = row.contains("symbol") ? string(row.at("symbol").as_string()) : string{};
+        return std::tuple{path, line, symbol};
+    };
+    std::set<std::tuple<string, int, string>> refresh_removed_callers;
     auto refresh_more = [&] {
         const size_t next_files = page.files + kept_count("files");
         const size_t next_defs = page.definitions + kept_count("definitions");
@@ -867,6 +886,7 @@ object task_context(Database& db, const Inventory& inv, const object& args) {
             for (string_view key : order) {
                 if (entry && key == "files") break;
                 if (!packet.contains(key) || packet.at(key).as_array().empty()) continue;
+                if (key == "callers") refresh_removed_callers.insert(caller_key(packet.at(key).as_array().back()));
                 packet.at(key).as_array().pop_back();
                 note_removed(key);
                 dropped = true;
@@ -896,9 +916,37 @@ object task_context(Database& db, const Inventory& inv, const object& args) {
     const bool any = kept_count("definitions") || kept_count("sections") || kept_count("files") ||
                      packet.contains("architecture") || packet.contains("modules") || packet.contains("readme");
     if (!any && (remain_defs || remain_secs || remain_files)) throw Error("budget_too_small");
+    auto omitted_count = [&](string_view key) {
+        const auto note = string(key) + "_omitted";
+        if (!packet.contains(note)) return size_t{0};
+        const auto& value = packet.at(note);
+        return static_cast<size_t>(value.is_int64() ? value.as_int64() : value.to_number<int64_t>());
+    };
+    auto caller_keys = [&] {
+        std::set<std::tuple<string, int, string>> keys;
+        if (packet.contains("callers"))
+            for (const auto& item : packet.at("callers").as_array()) keys.insert(caller_key(item));
+        return keys;
+    };
+    const auto callers_before_graph = caller_keys();
+    const size_t omitted_before_graph = omitted_count("callers");
     if (!code.empty() && !page.more && !mixed && !entry)
         attach_graph_context(packet, db, inv, code[0].name, code[0].path, budget);
     if (!packet.contains("callers")) packet["callers"] = json::array{};
+    {
+        const auto callers_after_graph = caller_keys();
+        size_t restored = 0;
+        for (const auto& key : callers_after_graph)
+            if (!callers_before_graph.contains(key)) ++restored;
+        if (restored > omitted_before_graph) restored = omitted_before_graph;
+        const size_t omitted_after_graph = omitted_count("callers");
+        const size_t graph_added = omitted_after_graph > omitted_before_graph ? omitted_after_graph - omitted_before_graph : 0;
+        const size_t missing = omitted_before_graph - restored;
+        const size_t omitted = std::max(missing, graph_added);
+        if (omitted) packet["callers_omitted"] = static_cast<int64_t>(omitted);
+        else packet.erase("callers_omitted");
+        if (omitted) packet["complete"] = false;
+    }
     if (!fits(packet, budget)) {
         drop_tail(packet, "tests", budget);
         drop_tail(packet, "callers", budget);
@@ -920,6 +968,15 @@ object task_context(Database& db, const Inventory& inv, const object& args) {
             const auto& value = packet.at("callers_omitted");
             omitted = static_cast<size_t>(value.is_int64() ? value.as_int64() : value.to_number<int64_t>());
         }
+        size_t restored = 0;
+        if (packet.contains("callers") && !refresh_removed_callers.empty()) {
+            std::set<std::tuple<string, int, string>> present;
+            for (const auto& item : packet.at("callers").as_array()) present.insert(caller_key(item));
+            for (const auto& key : refresh_removed_callers)
+                if (present.contains(key)) ++restored;
+        }
+        if (restored > omitted) restored = omitted;
+        omitted -= restored;
         return std::max(caller_total, kept_count("callers") + omitted);
     };
     recount("files", remain_files);

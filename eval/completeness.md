@@ -15,7 +15,10 @@ This is a scripted retrieval baseline, not a live agent session.
 
 ## Tokenizer
 
-Counts use **gpt-tokenizer `o200k_base`**. This is **not Grok's tokenizer**.
+Counts use **gpt-tokenizer 4.1.2 `o200k_base`**. This is **not Grok's tokenizer**.
+The counter refuses any other package version or encoding, records the loaded
+version in the results JSON, and counts identical bytes twice to confirm the
+same total.
 
 ## Arms
 
@@ -46,6 +49,7 @@ measurement. ufo and tomli add the same four task kinds.
 ## Run
 
 ```sh
+npm install --prefix /tmp/eval-tok --ignore-scripts --no-save gpt-tokenizer@4.1.2
 python3 eval/completeness.py --repos /path/to/checkouts --exe /opt/branchlore/bin/repomem
 python3 -B tests/completeness.py
 ```
@@ -636,3 +640,78 @@ in that string. The frozen suite is unchanged. Follow-up then cats every cited
 path. `tomli-impact` MCP text still misses `tests/test_misc.py`. Compact
 `search` still cites extra paths on the entry-point tasks that need follow-up.
 Call-graph trim order is unchanged.
+
+## Tokenizer pin re-run
+
+Binary: `build/repomem` from this branch, SHA-256
+`d8364ff3f0e91a644b0202f48313e096410d6a204b5b0060e783c8a82e55557c`.
+The WITH arm used this binary, not `/opt/branchlore/bin/repomem`.
+Tokens are **gpt-tokenizer 4.1.2 `o200k_base`**. This is **not Grok's tokenizer**.
+The frozen suite, gold, needles, command lists, and MCP calls are unchanged.
+The baseline table above is unchanged.
+
+PR E installed `gpt-tokenizer@2.1.2`. That package has no
+`esm/encoding/o200k_base` module, so the old counter fell back to the package
+default `encode()`, which is `cl100k_base`. The results JSON still copied the
+suite label `o200k_base`. All 20 WITHOUT payloads kept the same bytes as fix4
+and prE; prE WITHOUT counts match `cl100k_base` of those bytes, and this re-run
+matches the fix4 `o200k_base` counts.
+
+WITH is complete 20/20. WITH uses fewer o200k tokens than WITHOUT on 14/20
+tasks. Two back-to-back runs counted identical payload bytes to the same
+totals. Some WITH payloads changed only in snapshot handles, and three WITHOUT
+`rg` payloads changed line order, so those arms can report different token
+counts for different bytes.
+
+Raw rows are in [completeness_prF_results.json](completeness_prF_results.json)
+and [completeness_prF_rerun.json](completeness_prF_rerun.json).
+
+First run:
+
+| Task | WITHOUT | WITHOUT o200k | WITH | WITH o200k | prE WITH | WITH follow-up |
+|---|---|---|---|---|---|---|
+| branchlore-orientation | 5/5 | 25570 | 5/5 | 2160 | 2114 | no |
+| branchlore-symbol | 5/5 | 12989 | 5/5 | 2518 | 2479 | no |
+| branchlore-impact | 6/6 | 29958 | 6/6 | 1070 | 1066 | no |
+| branchlore-entrypoint | 6/6 | 7906 | 6/6 | 42594 | 42115 | yes |
+| meldilorn-orientation | 5/5 | 4410 | 5/5 | 2185 | 2194 | no |
+| meldilorn-symbol | 5/5 | 5101 | 5/5 | 2894 | 2902 | no |
+| meldilorn-impact | 5/5 | 15692 | 5/5 | 983 | 993 | no |
+| meldilorn-entrypoint | 5/5 | 11325 | 5/5 | 2464 | 2513 | no |
+| perelandra-orientation | 5/5 | 3542 | 5/5 | 2432 | 2409 | no |
+| perelandra-symbol | 4/4 | 3327 | 4/4 | 2754 | 2693 | no |
+| perelandra-impact | 6/6 | 12827 | 6/6 | 1171 | 1193 | no |
+| perelandra-entrypoint | 6/6 | 7875 | 6/6 | 2276 | 2239 | no |
+| ufo-orientation | 5/5 | 8925 | 5/5 | 26103 | 26093 | yes |
+| ufo-symbol | 4/4 | 2953 | 4/4 | 27588 | 27494 | yes |
+| ufo-impact | 5/5 | 7676 | 5/5 | 1039 | 1050 | no |
+| ufo-entrypoint | 5/5 | 538 | 5/5 | 82516 | 83872 | yes |
+| tomli-orientation | 5/5 | 8905 | 5/5 | 2324 | 2304 | no |
+| tomli-symbol | 4/4 | 6964 | 4/4 | 3563 | 3483 | no |
+| tomli-impact | 5/5 | 8814 | 5/5 | 12220 | 12109 | yes |
+| tomli-entrypoint | 4/4 | 3997 | 4/4 | 14552 | 14456 | yes |
+
+Second run:
+
+| Task | WITHOUT | WITHOUT o200k | WITH | WITH o200k | prE WITH | WITH follow-up |
+|---|---|---|---|---|---|---|
+| branchlore-orientation | 5/5 | 25570 | 5/5 | 2160 | 2114 | no |
+| branchlore-symbol | 5/5 | 12989 | 5/5 | 2513 | 2479 | no |
+| branchlore-impact | 6/6 | 29958 | 6/6 | 1070 | 1066 | no |
+| branchlore-entrypoint | 6/6 | 7906 | 6/6 | 42594 | 42115 | yes |
+| meldilorn-orientation | 5/5 | 4410 | 5/5 | 2187 | 2194 | no |
+| meldilorn-symbol | 5/5 | 5101 | 5/5 | 2891 | 2902 | no |
+| meldilorn-impact | 5/5 | 15692 | 5/5 | 983 | 993 | no |
+| meldilorn-entrypoint | 5/5 | 11325 | 5/5 | 2464 | 2513 | no |
+| perelandra-orientation | 5/5 | 3542 | 5/5 | 2430 | 2409 | no |
+| perelandra-symbol | 4/4 | 3327 | 4/4 | 2716 | 2693 | no |
+| perelandra-impact | 6/6 | 12827 | 6/6 | 1171 | 1193 | no |
+| perelandra-entrypoint | 6/6 | 7875 | 6/6 | 2276 | 2239 | no |
+| ufo-orientation | 5/5 | 8925 | 5/5 | 26107 | 26093 | yes |
+| ufo-symbol | 4/4 | 2953 | 4/4 | 27576 | 27494 | yes |
+| ufo-impact | 5/5 | 7676 | 5/5 | 1039 | 1050 | no |
+| ufo-entrypoint | 5/5 | 538 | 5/5 | 82516 | 83872 | yes |
+| tomli-orientation | 5/5 | 8905 | 5/5 | 2324 | 2304 | no |
+| tomli-symbol | 4/4 | 6964 | 4/4 | 3544 | 3483 | no |
+| tomli-impact | 5/5 | 8814 | 5/5 | 12220 | 12109 | yes |
+| tomli-entrypoint | 4/4 | 3997 | 4/4 | 14552 | 14456 | yes |

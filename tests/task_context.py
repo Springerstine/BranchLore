@@ -559,6 +559,33 @@ class TaskContext(ProjectTest):
         self.assertEqual(len(packet.get("modules", [])), 24, packet)
         self.assertEqual(packet.get("modules_omitted"), 66, packet)
         self.assertEqual(packet.get("subsystems_omitted"), 58, packet)
+        self.assertNotIn("modules_omitted_at_least", packet)
+        self.assertNotIn("subsystems_omitted_at_least", packet)
+
+    def test_omitted_name_hash_cap_marks_lower_bound(self):
+        for i in range(160):
+            self.write(f"crate-{i:03}/a.py", "value = 1\n")
+            self.write(f"crate-{i:03}/b.py", "value = 2\n")
+        packet = self.cli("task_context", "--query", "architecture overview", "--budget-bytes", "16384")
+        self.assertEqual(len(packet.get("modules", [])), 24, packet)
+        self.assertEqual(packet.get("modules_omitted"), 136, packet)
+        self.assertIs(packet.get("modules_omitted_at_least"), True, packet)
+        self.assertGreaterEqual(packet.get("modules_omitted"), 128, packet)
+        self.assertEqual(packet.get("subsystems_omitted"), 128, packet)
+        self.assertNotIn("subsystems_omitted_at_least", packet)
+
+    def test_refresh_more_caller_readded_by_graph_is_not_omitted(self):
+        self.write("app.py", "def helper():\n    return 1\n")
+        for i in range(6):
+            self.write(f"c{i}.py", f"from app import helper\n\ndef use{i}():\n    return helper()\n")
+        packet = self.cli("task_context", "--query", "helper", "--budget-bytes", "2000")
+        kept = packet.get("callers") or []
+        omitted = packet.get("callers_omitted", 0)
+        self.assertGreater(len(kept), 0, packet)
+        self.assertGreater(omitted, 0, packet)
+        self.assertEqual(len(kept) + omitted, 6, packet)
+        kept_paths = {row["path"] for row in kept}
+        self.assertEqual(len(kept_paths), len(kept), packet)
 
     def test_refresh_more_recounts_removed_rows(self):
         body = "".join(f"def item_{i:02d}():\n    return {i}\n\n" for i in range(24))

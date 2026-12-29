@@ -6,8 +6,8 @@ Arms:
   WITH     BranchLore MCP first, then frozen follow-up reads if the
            checklist is still incomplete.
 
-Tokens are o200k_base counts of every counted payload. This is not
-Grok's tokenizer. Completeness is hits / checklist size, unrounded.
+Tokens are gpt-tokenizer 4.1.2 o200k_base counts of every counted payload.
+This is not Grok's tokenizer. Completeness is hits / checklist size, unrounded.
 
 usage:
   completeness.py --suite eval/completeness.json --repos DIR --exe PATH
@@ -55,17 +55,48 @@ def grade(evidence: str, facts: list[dict]) -> dict:
     }
 
 
+def tokenizer_env(tokenizer: Path) -> dict:
+    return {**os.environ, "GPT_TOKENIZER_PATH": str(tokenizer)}
+
+
+def tokenizer_identity(tokenizer: Path) -> dict:
+    proc = subprocess.run(
+        ["node", str(HERE / "count_o200k.mjs"), "--identity"],
+        capture_output=True,
+        env=tokenizer_env(tokenizer),
+        check=False,
+    )
+    if proc.returncode != 0:
+        raise RuntimeError(proc.stderr.decode("utf-8", "replace"))
+    return json.loads(proc.stdout.decode("utf-8"))
+
+
 def count_tokens(text: str, tokenizer: Path) -> int:
     proc = subprocess.run(
         ["node", str(HERE / "count_o200k.mjs")],
         input=text.encode("utf-8"),
         capture_output=True,
-        env={**os.environ, "GPT_TOKENIZER_PATH": str(tokenizer)},
+        env=tokenizer_env(tokenizer),
         check=False,
     )
     if proc.returncode != 0:
         raise RuntimeError(proc.stderr.decode("utf-8", "replace"))
-    return int(proc.stdout.decode("utf-8").strip())
+    first = int(proc.stdout.decode("utf-8").strip())
+    again = subprocess.run(
+        ["node", str(HERE / "count_o200k.mjs")],
+        input=text.encode("utf-8"),
+        capture_output=True,
+        env=tokenizer_env(tokenizer),
+        check=False,
+    )
+    if again.returncode != 0:
+        raise RuntimeError(again.stderr.decode("utf-8", "replace"))
+    second = int(again.stdout.decode("utf-8").strip())
+    if first != second:
+        raise RuntimeError(
+            f"token counts drifted for identical bytes: {first} then {second}"
+        )
+    return first
 
 
 def run_commands(root: Path, commands: list[list[str]]) -> str:
@@ -255,11 +286,17 @@ def main() -> None:
 
     suite = load_suite(options.suite)
     options.out.mkdir(parents=True, exist_ok=True)
+    identity = tokenizer_identity(options.tokenizer)
+    if identity.get("encoding") != "o200k_base" or identity.get("version") != "4.1.2":
+        raise SystemExit(f"unpinned tokenizer: {identity}")
     results = {
         "suite": suite["name"],
         "frozen_branchlore": suite["frozen_branchlore"],
         "tokenizer": suite["tokenizer"],
         "tokenizer_note": suite["tokenizer_note"],
+        "tokenizer_package": identity["package"],
+        "tokenizer_version": identity["version"],
+        "tokenizer_encoding": identity["encoding"],
         "binary": options.exe,
         "repos": {},
     }
