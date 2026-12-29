@@ -1,4 +1,5 @@
 #include "adapters/sqlite.hpp"
+#include "core/call_graph.hpp"
 
 #include <algorithm>
 #include <cstdio>
@@ -262,6 +263,7 @@ Index refresh(Database& db, const Inventory& inv, Embeddings& embeddings, const 
         result.changed = meta.number(1);
     }
     if (erase) db.request_erase();
+    ensure_call_graph(db, inv);
     if (!match.empty()) {
         Statement search(db, "SELECT path FROM docs WHERE docs MATCH ? ORDER BY bm25(docs,3,1), path");
         search.bind(1, match);

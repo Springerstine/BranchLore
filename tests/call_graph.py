@@ -1,0 +1,135 @@
+#!/usr/bin/env python3
+"""Index-time call graph: callers, callees, confidence, and per-file fail-closed."""
+import os
+import sqlite3
+import stat
+import unittest
+
+from support import ProjectTest, state_is_private
+
+
+class CallGraph(ProjectTest):
+    def db(self):
+        files = list(self.state.rglob("*.sqlite")) + list(self.state.rglob("*.db"))
+        if not files:
+            files = [path for path in self.state.rglob("*") if path.is_file() and path.suffix != ""]
+        self.assertTrue(self.state.is_dir())
+        for path in self.state.rglob("*"):
+            if path.is_file() and path.name.endswith((".sqlite", ".db")) or path.name == "index.sqlite":
+                return path
+        # The database lives in the project folder under the state dir.
+        found = [path for path in self.state.rglob("*") if path.is_file()]
+        self.assertTrue(found, list(self.state.rglob("*")))
+        for path in found:
+            try:
+                conn = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+                conn.execute("SELECT 1 FROM sqlite_master LIMIT 1")
+                conn.close()
+                return path
+            except sqlite3.Error:
+                continue
+        self.fail(f"no sqlite database in {self.state}")
+
+    def graph_tables(self):
+        path = self.db()
+        conn = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+        names = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        conn.close()
+        return names
+
+    def test_index_stores_a_private_call_graph(self):
+        self.write("app.py", "def helper():\n    return 1\n\ndef run():\n    return helper()\n")
+        self.cli("index")
+        self.assertTrue(state_is_private(self.state))
+        db = self.db()
+        mode = db.stat().st_mode
+        if os.name != "nt":
+            self.assertEqual(stat.S_IMODE(mode) & 0o077, 0)
+        names = self.graph_tables()
+        self.assertIn("call_graph_edges", names)
+        self.assertIn("call_graph_defs", names)
+
+    def test_python_callers_and_callees_carry_text_and_confidence(self):
+        self.write("app.py", "def helper():\n    return 1\n\ndef run():\n    return helper()\n")
+        packet = self.cli("impact", "--symbol", "helper", "--path", "app.py", "--budget-bytes", "8192")
+        self.assertIn("signature", packet)
+        self.assertIn("def helper", packet["signature"])
+        callers = packet.get("callers") or []
+        self.assertTrue(any(row.get("symbol") == "run" for row in callers), packet)
+        self.assertTrue(any("helper()" in row.get("text", "") for row in callers), packet)
+        self.assertTrue(all(row.get("confidence") in ("exact", "name-only") for row in callers), packet)
+        callees = self.cli("impact", "--symbol", "run", "--path", "app.py", "--budget-bytes", "8192")
+        self.assertTrue(any(row.get("symbol") == "helper" for row in callees.get("callees") or []), callees)
+
+    def test_empty_callers_are_omitted(self):
+        self.write("app.py", "def lonely():\n    return 1\n")
+        packet = self.cli("impact", "--symbol", "lonely", "--path", "app.py", "--budget-bytes", "8192")
+        self.assertNotIn("callers", packet)
+
+    def test_cpp_and_header_calls(self):
+        self.write("lib.hpp", "int add(int a, int b);\n")
+        self.write("lib.cpp", '#include "lib.hpp"\nint add(int a, int b) { return a + b; }\n')
+        self.write("main.cpp", '#include "lib.hpp"\nint main() { return add(1, 2); }\n')
+        packet = self.cli("impact", "--symbol", "add", "--path", "lib.cpp", "--budget-bytes", "8192")
+        callers = packet.get("callers") or []
+        self.assertTrue(any(row.get("path") == "main.cpp" for row in callers), packet)
+
+    def test_rust_trait_impl_and_test_fn(self):
+        self.write(
+            "src/lib.rs",
+            "pub trait Store { fn save(&self); }\n"
+            "pub struct Mem;\n"
+            "impl Store for Mem { fn save(&self) { write_row(); } }\n"
+            "fn write_row() {}\n"
+            "#[test]\nfn saves() { Mem.save(); }\n",
+        )
+        packet = self.cli("impact", "--symbol", "write_row", "--path", "src/lib.rs", "--budget-bytes", "8192")
+        callers = packet.get("callers") or []
+        self.assertTrue(any(row.get("symbol") == "save" for row in callers), packet)
+        packet = self.cli("impact", "--symbol", "save", "--path", "src/lib.rs", "--budget-bytes", "8192")
+        callers = packet.get("callers") or []
+        self.assertTrue(any(row.get("symbol") == "saves" for row in callers), packet)
+
+    def test_typescript_import_is_exact(self):
+        self.write("src/parse.ts", "export function parseURL(input: string) { return input; }\n")
+        self.write(
+            "src/url.ts",
+            'import { parseURL } from "./parse";\nexport function make(input: string) { return parseURL(input); }\n',
+        )
+        packet = self.cli("impact", "--symbol", "parseURL", "--path", "src/parse.ts", "--budget-bytes", "8192")
+        callers = packet.get("callers") or []
+        hit = next(row for row in callers if row.get("path") == "src/url.ts")
+        self.assertEqual(hit.get("confidence"), "exact")
+        self.assertIn("parseURL", hit.get("text", "parseURL"))
+
+    def test_asm_global_label_called_from_rust(self):
+        self.write(
+            "kernel.rs",
+            'fn kernel_main() {}\nfn _start() {\n    core::arch::asm!("call {main}", main = sym kernel_main);\n}\n',
+        )
+        self.write("boot.s", ".globl _start\n_start:\n    call kernel_main\n")
+        packet = self.cli("impact", "--symbol", "kernel_main", "--path", "kernel.rs", "--budget-bytes", "8192")
+        callers = packet.get("callers") or []
+        self.assertTrue(any("_start" in str(row) or row.get("symbol") == "_start" for row in callers), packet)
+
+    def test_oversized_file_fails_closed_alone(self):
+        self.write("ok.py", "def helper():\n    return 1\n\ndef run():\n    return helper()\n")
+        self.write("huge.py", "x = 1\n" + ("# pad\n" * 200000))
+        self.cli("index")
+        packet = self.cli("impact", "--symbol", "helper", "--path", "ok.py", "--budget-bytes", "8192")
+        callers = packet.get("callers") or []
+        self.assertTrue(any(row.get("symbol") == "run" for row in callers), packet)
+
+    def test_task_context_and_search_include_call_lines(self):
+        self.write("app.py", "def helper():\n    return 1\n\ndef run():\n    return helper()\n")
+        context = self.cli("task_context", "--query", "helper")
+        blob = str(context)
+        self.assertIn("helper()", blob)
+        search = self.cli("context", "--task", "helper", "--compact")
+        self.assertTrue(search["lines"])
+        self.assertIn("helper", str(search))
+        self.assertTrue(any("helper()" in line[2] for line in search["lines"]), search)
+
+
+if __name__ == "__main__":
+    unittest.main()

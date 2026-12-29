@@ -18,6 +18,7 @@ add_executable(repomem
   src/core/task_context.cpp
   src/core/boundary.cpp
   src/core/impact.cpp
+  src/core/call_graph.cpp
   src/core/select.cpp
   src/core/refresh.cpp
   src/core/setup.cpp
@@ -232,7 +233,7 @@ if(BUILD_TESTING)
   add_test(NAME structure COMMAND Python3::Interpreter
     "${CMAKE_CURRENT_SOURCE_DIR}/tests/structure.py" $<TARGET_FILE:repomem>)
   # Each needs only the program and the helpers in support.py.
-  foreach(_name IN ITEMS contract slice since records impact stats options fuzzy_markdown task_context outline_rust_ts cloud_mcp)
+  foreach(_name IN ITEMS contract slice since records impact stats options fuzzy_markdown task_context outline_rust_ts cloud_mcp call_graph)
     add_test(NAME ${_name} COMMAND Python3::Interpreter -B
       "${CMAKE_CURRENT_SOURCE_DIR}/tests/${_name}.py" $<TARGET_FILE:repomem> -v)
     set_tests_properties(${_name} PROPERTIES TIMEOUT 120)
@@ -282,7 +283,7 @@ if(BUILD_TESTING)
     "${CMAKE_CURRENT_SOURCE_DIR}/tests/roadmap.py" $<TARGET_FILE:repomem> -v)
   add_executable(arch_report_test tests/arch_report.cpp src/adapters/structure.cpp
     src/adapters/outline.cpp src/adapters/rust_ts_extract.cpp src/adapters/sqlite.cpp src/core/snapshot.cpp src/core/fuzzy.cpp
-    src/core/code_map.cpp src/adapters/posix.cpp src/adapters/git.cpp)
+    src/core/code_map.cpp src/core/call_graph.cpp src/adapters/posix.cpp src/adapters/git.cpp)
   target_compile_features(arch_report_test PRIVATE cxx_std_20)
   target_include_directories(arch_report_test PRIVATE src "${PROJECT_BINARY_DIR}/generated")
   target_link_libraries(arch_report_test PRIVATE SQLite3::SQLite3 Boost::json OpenSSL::Crypto

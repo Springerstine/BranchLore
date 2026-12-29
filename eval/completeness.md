@@ -88,3 +88,47 @@ Numbers are unrounded. Full rows are in
 `meldilorn-symbol` was re-recorded after Zachary corrected the
 `grant_id` needle to `` `apply_read` takes a grant id. ``. Both arms
 are now 5/5. Other tasks were not re-run.
+
+## Call-graph re-run
+
+Binary: `build/repomem` from this branch, SHA-256
+`1b6aeab2f30310438a846da8b130dc6c48fd6b7f49706ab77ad5f2c553393c2f`.
+The WITH arm used this binary, not `/opt/branchlore/bin/repomem`.
+Tokens are **gpt-tokenizer `o200k_base`**. This is **not Grok's tokenizer**.
+The frozen suite, gold, needles, command lists, and MCP calls are unchanged.
+The baseline table above is unchanged.
+
+WITH is complete 20/20. WITH uses fewer o200k tokens than WITHOUT on 9/20
+tasks, up from 5/20 on the baseline. Impact tasks except `ufo-impact` now
+finish inside the 4096-byte MCP packet, so follow-up cats do not run.
+
+| Task | WITHOUT | WITHOUT o200k | WITH | WITH o200k | Baseline WITH o200k | WITH follow-up |
+|---|---|---|---|---|---|---|
+| branchlore-orientation | 5/5 | 25570 | 5/5 | 187357 | 187369 | yes |
+| branchlore-symbol | 5/5 | 12989 | 5/5 | 2599 | 2608 | no |
+| branchlore-impact | 6/6 | 29958 | 6/6 | 1010 | 88123 | no |
+| branchlore-entrypoint | 6/6 | 7906 | 6/6 | 121050 | 121024 | yes |
+| meldilorn-orientation | 5/5 | 4410 | 5/5 | 181646 | 181582 | yes |
+| meldilorn-symbol | 5/5 | 5101 | 5/5 | 3027 | 3025 | no |
+| meldilorn-impact | 5/5 | 15692 | 5/5 | 890 | 17668 | no |
+| meldilorn-entrypoint | 5/5 | 11325 | 5/5 | 114178 | 114188 | yes |
+| perelandra-orientation | 5/5 | 3542 | 5/5 | 24949 | 24936 | yes |
+| perelandra-symbol | 4/4 | 3327 | 4/4 | 2607 | 2633 | no |
+| perelandra-impact | 6/6 | 12827 | 6/6 | 1148 | 43728 | no |
+| perelandra-entrypoint | 6/6 | 7875 | 6/6 | 74237 | 74197 | yes |
+| ufo-orientation | 5/5 | 8925 | 5/5 | 30161 | 30148 | yes |
+| ufo-symbol | 4/4 | 2953 | 4/4 | 26998 | 26982 | yes |
+| ufo-impact | 5/5 | 7676 | 5/5 | 7255 | 7255 | yes |
+| ufo-entrypoint | 5/5 | 538 | 5/5 | 106334 | 106325 | yes |
+| tomli-orientation | 5/5 | 8905 | 5/5 | 19249 | 19271 | yes |
+| tomli-symbol | 4/4 | 6964 | 4/4 | 3500 | 3518 | no |
+| tomli-impact | 5/5 | 8814 | 5/5 | 1076 | 12195 | no |
+| tomli-entrypoint | 4/4 | 3997 | 4/4 | 21342 | 21352 | yes |
+
+WITH still costs more than WITHOUT on the 11 tasks whose MCP packets miss
+checklist needles, so the harness cats cited files and `followup_files`.
+Orientation and entrypoint needles such as `repomem`, `no_std`, toolchain
+pins, and `add_executable(repomem` are not call-graph facts. `ufo-symbol`
+and `ufo-impact` miss `src/parse.ts` because that file is excluded as a
+secret (`assigned_secret` at line 137), so the frozen outline and impact
+calls return `blocked_path`.

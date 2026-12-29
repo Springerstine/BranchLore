@@ -1,4 +1,5 @@
 #include "core/task_context.hpp"
+#include "core/call_graph.hpp"
 #include "core/code_map.hpp"
 #include "core/markdown.hpp"
 #include "core/related.hpp"
@@ -244,6 +245,8 @@ object task_context(Database& db, const Inventory& inv, const object& args) {
     }
     const bool any = !packet.at("definitions").as_array().empty() || !packet.at("sections").as_array().empty();
     if (!any && (definition_total || section_total)) throw Error("budget_too_small");
+    if (!code.empty()) attach_graph_context(packet, db, inv, code[0].name, code[0].path, budget);
+    else if (packet.contains("callers") && packet.at("callers").as_array().empty()) packet.erase("callers");
     if (!fits(packet, budget)) throw Error("budget_too_small");
     return packet;
 }
