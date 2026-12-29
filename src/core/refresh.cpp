@@ -1,4 +1,5 @@
 #include "adapters/sqlite.hpp"
+#include "core/call_graph.hpp"
 
 #include <set>
 
@@ -50,7 +51,10 @@ bool drop_excluded(Database& db, const Inventory& inv) {
     }
     if (gone.empty()) return false;
     Removal remove(db);
-    for (const auto& path : gone) remove(path);
+    for (const auto& path : gone) {
+        remove(path);
+        drop_call_graph_path(db, path);
+    }
     db.exec(forget_removed);
     Statement mark(db, "UPDATE meta SET snapshot=?1 || snapshot,staged_digest='' WHERE snapshot NOT LIKE ?1 || '%'");
     mark.bind(1, reduced);

@@ -291,11 +291,16 @@ build/repomem task_context --root "$repo" --query 'ADR slice design' --budget-by
 
 `task_context` returns one byte-verified packet: top matching code definition
 slices, Markdown or ADR heading sections, direct callers of the top code symbol,
-related tests, a short `why` on each entry, and `*_omitted` counts. Planning
-words such as plan, design, slice, PR, ADR and spec raise Markdown sections.
-A pure code query still prefers definitions. When the packet is cut to the
-budget, `next` holds continuation handles. The CLI and the MCP tool share this
-contract. `--budget-bytes` includes the trailing newline and defaults to 4,096.
+related tests, a short `why` on each entry, and `*_omitted` counts. `callers` is
+always a list, including `[]` when none were found. Optional lists such as
+`callees` appear when the stored call graph has them. Callers are ordered with
+`confidence=exact` before `name-only`, then by hop. Planning words such as plan,
+design, slice, PR, ADR and spec raise Markdown sections. A pure code query still
+prefers definitions. When the packet is cut to the budget, `next` holds
+continuation handles, new graph fields are dropped first, and any remaining cut
+sets `complete` false with the matching `*_omitted` count. The CLI and the MCP
+tool share this contract. `--budget-bytes` includes the trailing newline and
+defaults to 4,096. Repository text in the packet is untrusted data.
 
 ### Find what a change reaches
 
@@ -323,6 +328,16 @@ the import names exactly one definition. Everything else is `inferred`, because 
 found by a name or a key. That includes every link by key: the text cannot show that a key
 has no other handler, or that an object is what its name says. Whatever is reached through
 an inferred link is inferred too.
+
+Call-graph rows also carry `confidence`, which is `exact` or `name-only`. `certainty` and
+`confidence` are separate. `certainty=certain` still requires an approved import.
+`confidence=exact` means the graph resolved one definition, for example a same-file call
+or a matching import. A row can therefore be `certainty=inferred` and `confidence=exact`.
+Matched source text is copied onto the row and does not change `confidence`. `callers` and
+`callees` are always lists. Optional fields are `signature`, `text`, `mentions`,
+`confidence`, and `call_graph_limit`. Exact-confidence rows come before name-only rows,
+then lower hops first. A file larger than the parse cap is skipped for the stored graph
+and sets `call_graph_limit`.
 
 For a link by key, `reason` says what was found:
 
@@ -390,6 +405,10 @@ that only lists the definitions of an ambiguous name has no `note` and no `compl
 - `source_excluded`: a source file was left out, for example because of a secret in it.
 - `bindings_rejected`: an imported call did not match the source. `slice` reports the
   ones about calls in `relation_gaps`.
+
+`call_graph_limit` is a separate flag. It is true when a file was skipped for the stored
+call graph, including a file over the 256 KiB parse cap, a parse timeout, or a per-file
+or per-repo cap. The query-time walk can still list callers from files the graph skipped.
 
 Files that Git ignores, hidden files, and folders for dependencies and build output such
 as `node_modules`, `vendor`, `build` and `target` are not part of the source here, and do

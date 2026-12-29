@@ -178,7 +178,9 @@ object impact(Database& db, const Inventory& inv, const object& args) {
     const auto* given = args.if_contains("path");
     const string path = given ? string(given->as_string()) : string{};
     const auto* far = args.if_contains("hops");
-    const int hops = far ? static_cast<int>(far->as_int64()) : 2;
+    int hops = far ? static_cast<int>(far->as_int64()) : 2;
+    if (hops < 1) hops = 1;
+    if (hops > max_hops) hops = max_hops;
     const int64_t budget = args.at("budget").as_object().at("bytes").as_int64();
     // The same answer for a path that is missing, excluded or outside of the project.
     if (!path.empty() && !inv.files.contains(path)) throw Error("blocked_path");

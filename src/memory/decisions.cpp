@@ -1,4 +1,5 @@
 #include "memory/memory.hpp"
+#include "core/call_graph.hpp"
 
 #include <algorithm>
 #include <iostream>
@@ -122,6 +123,7 @@ json::object operate(Database& db, const Inventory& inv, string_view op, const o
                 "DELETE FROM receipts; DELETE FROM spans; DELETE FROM docs; DELETE FROM bindings;"
                 "DELETE FROM syntax_outputs; DELETE FROM guard_results; INSERT INTO docs(docs) VALUES('optimize');"
                 "UPDATE meta SET project=lower(hex(randomblob(16))),snapshot='',model='',generation='',changed=0");
+        clear_call_graph(db);
         db.forget_passed();
         db.request_erase();
         return {{"purged",true}};

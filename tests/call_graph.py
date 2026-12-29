@@ -14,8 +14,11 @@ class CallGraph(ProjectTest):
         if not files:
             files = [path for path in self.state.rglob("*") if path.is_file() and path.suffix != ""]
         self.assertTrue(self.state.is_dir())
+        for path in self.state.rglob("index.sqlite"):
+            if path.is_file():
+                return path
         for path in self.state.rglob("*"):
-            if path.is_file() and path.name.endswith((".sqlite", ".db")) or path.name == "index.sqlite":
+            if path.is_file() and path.name.endswith((".sqlite", ".db")):
                 return path
         # The database lives in the project folder under the state dir.
         found = [path for path in self.state.rglob("*") if path.is_file()]
@@ -61,10 +64,12 @@ class CallGraph(ProjectTest):
         callees = self.cli("impact", "--symbol", "run", "--path", "app.py", "--budget-bytes", "8192")
         self.assertTrue(any(row.get("symbol") == "helper" for row in callees.get("callees") or []), callees)
 
-    def test_empty_callers_are_omitted(self):
+    def test_empty_callers_are_an_empty_list(self):
         self.write("app.py", "def lonely():\n    return 1\n")
         packet = self.cli("impact", "--symbol", "lonely", "--path", "app.py", "--budget-bytes", "8192")
-        self.assertNotIn("callers", packet)
+        self.assertEqual(packet["callers"], [])
+        context = self.cli("task_context", "--query", "lonely")
+        self.assertEqual(context["callers"], [])
 
     def test_cpp_and_header_calls(self):
         self.write("lib.hpp", "int add(int a, int b);\n")
@@ -129,6 +134,85 @@ class CallGraph(ProjectTest):
         self.assertTrue(search["lines"])
         self.assertIn("helper", str(search))
         self.assertTrue(any("helper()" in line[2] for line in search["lines"]), search)
+
+    def test_changed_file_rebuilds_the_graph_before_impact(self):
+        self.write("app.py", "def helper():\n    return 1\n\ndef run():\n    return helper()\n")
+        first = self.cli("impact", "--symbol", "helper", "--path", "app.py", "--budget-bytes", "8192")
+        self.assertTrue(any(row.get("symbol") == "run" for row in first["callers"]), first)
+        self.write("app.py", "def helper():\n    return 1\n\ndef other():\n    return helper()\n")
+        packet = self.cli("impact", "--symbol", "helper", "--path", "app.py", "--budget-bytes", "8192")
+        symbols = [row.get("symbol") for row in packet["callers"]]
+        self.assertIn("other", symbols, packet)
+        self.assertNotIn("run", symbols, packet)
+
+    def test_excluded_path_leaves_no_graph_rows(self):
+        self.write("keep.py", "def helper():\n    return 1\n\ndef run():\n    return helper()\n")
+        self.write("secret.py", "def hidden():\n    return 1\n\ndef call_hidden():\n    return hidden()\n")
+        self.cli("index")
+        db = self.db()
+        conn = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
+        before = conn.execute("SELECT count(*) FROM call_graph_defs WHERE path='secret.py'").fetchone()[0]
+        conn.close()
+        self.assertGreater(before, 0)
+        token = "tok" + "en"
+        mixed = "fAkEvAl" + "xQzWpRtKjHg"
+        self.write("secret.py", f"{token} = {mixed}\n")
+        self.cli("status")
+        conn = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
+        defs = conn.execute("SELECT count(*) FROM call_graph_defs WHERE path='secret.py'").fetchone()[0]
+        sites = conn.execute("SELECT count(*) FROM call_graph_sites WHERE path='secret.py'").fetchone()[0]
+        edges = conn.execute(
+            "SELECT count(*) FROM call_graph_edges WHERE caller_path='secret.py' OR callee_path='secret.py'"
+        ).fetchone()[0]
+        conn.close()
+        self.assertEqual((defs, sites, edges), (0, 0, 0))
+
+    def test_schema_5_without_graph_tables_still_answers(self):
+        self.write("app.py", "def helper():\n    return 1\n\ndef run():\n    return helper()\n")
+        self.cli("index")
+        db = self.db()
+        conn = sqlite3.connect(db)
+        for name in ("call_graph_edges", "call_graph_sites", "call_graph_defs", "call_graph_meta"):
+            conn.execute(f"DROP TABLE IF EXISTS {name}")
+        conn.commit()
+        self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], 5)
+        conn.close()
+        packet = self.cli("impact", "--symbol", "helper", "--path", "app.py", "--budget-bytes", "8192")
+        self.assertTrue(any(row.get("symbol") == "run" for row in packet["callers"]), packet)
+        self.assertIn("call_graph_edges", self.graph_tables())
+
+    def test_parse_cap_boundary_sets_the_limit_flag(self):
+        cap = 256 * 1024
+        body = "def helper():\n    return 1\n\ndef run():\n    return helper()\n"
+        pad = "#" + ("x" * 3998) + "\n"
+        exact = body + pad * ((cap - len(body.encode())) // len(pad))
+        while len(exact.encode()) < cap:
+            exact += "x"
+        exact = exact.encode()[:cap].decode("ascii")
+        self.assertEqual(len(exact.encode()), cap)
+        self.write("app.py", exact)
+        self.cli("impact", "--symbol", "helper", "--path", "app.py", "--budget-bytes", "8192")
+        db = self.db()
+        conn = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
+        kept = conn.execute("SELECT count(*) FROM call_graph_sites WHERE path='app.py'").fetchone()[0]
+        conn.close()
+        self.assertGreater(kept, 0)
+        over = exact + "x"
+        self.assertEqual(len(over.encode()), cap + 1)
+        self.write("app.py", over)
+        packet = self.cli("impact", "--symbol", "helper", "--path", "app.py", "--budget-bytes", "8192")
+        self.assertTrue(packet.get("call_graph_limit"), packet)
+        conn = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
+        skipped = conn.execute("SELECT count(*) FROM call_graph_sites WHERE path='app.py'").fetchone()[0]
+        conn.close()
+        self.assertEqual(skipped, 0)
+
+    def test_matched_text_does_not_overwrite_confidence(self):
+        self.write("app.py", "def helper():\n    return 1\n\ndef run():\n    return helper()\n")
+        packet = self.cli("impact", "--symbol", "helper", "--path", "app.py", "--budget-bytes", "8192")
+        for row in packet["callers"]:
+            self.assertIn(row.get("confidence"), ("exact", "name-only"), packet)
+            self.assertIn(row.get("certainty"), ("certain", "inferred"), packet)
 
 
 if __name__ == "__main__":

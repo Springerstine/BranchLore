@@ -10,9 +10,16 @@ inline constexpr size_t call_graph_most_file = 1024 * 1024;
 inline constexpr size_t call_graph_parse_file = 256 * 1024;
 inline constexpr size_t call_graph_most_nodes = 65536;
 inline constexpr int call_graph_parse_cpu_seconds = 1;
+inline constexpr int call_graph_most_depth = 256;
+inline constexpr size_t call_graph_most_text = 512;
+inline constexpr size_t call_graph_most_rows = 512;
 
-// Rebuild the stored graph when the snapshot or extraction rules changed.
+// Rebuild the stored graph when the inventory snapshot or extraction rules changed.
 void ensure_call_graph(Database&, const Inventory&);
+// Drop stored graph rows. purge and exclusion cleanup call this because the tables hold source text.
+void clear_call_graph(Database&);
+void drop_call_graph_path(Database&, string_view path);
+bool call_graph_limited(Database&);
 
 // Callers and callees of `symbol`, ranked exact before name-only.
 json::array graph_callers(Database&, const Inventory&, string_view symbol, string_view path, int hops);

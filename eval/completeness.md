@@ -132,3 +132,42 @@ pins, and `add_executable(repomem` are not call-graph facts. `ufo-symbol`
 and `ufo-impact` miss `src/parse.ts` because that file is excluded as a
 secret (`assigned_secret` at line 137), so the frozen outline and impact
 calls return `blocked_path`.
+
+## Fix-round re-run
+
+Binary: `build/repomem` from this branch after the review fixes, SHA-256
+`ac6b68415b3f85492ac04f2a7494ab2035c952f09da857c7f9658c4ea37d7deb`.
+The WITH arm used this binary, not `/opt/branchlore/bin/repomem`.
+Tokens are **gpt-tokenizer `o200k_base`**. This is **not Grok's tokenizer**.
+The frozen suite, gold, needles, command lists, and MCP calls are unchanged.
+The baseline table and the earlier call-graph re-run above are unchanged.
+Raw rows are in [completeness_fix1_results.json](completeness_fix1_results.json).
+
+WITH is complete 20/20. WITH uses fewer o200k tokens than WITHOUT on 6/20
+tasks, down from 9/20 on the first call-graph re-run. Budget trim now drops
+new graph text, signature, and mentions before existing callers and callees.
+On `branchlore-impact`, `perelandra-impact`, and `tomli-impact` the 4096-byte
+MCP packet no longer holds those needles, so the harness cats cited files.
+
+| Task | WITHOUT | WITHOUT o200k | WITH | WITH o200k | Prior WITH o200k | WITH follow-up |
+|---|---|---|---|---|---|---|
+| branchlore-orientation | 5/5 | 25570 | 5/5 | 176610 | 187357 | yes |
+| branchlore-symbol | 5/5 | 12989 | 5/5 | 2614 | 2599 | no |
+| branchlore-impact | 6/6 | 29958 | 6/6 | 88136 | 1010 | yes |
+| branchlore-entrypoint | 6/6 | 7906 | 6/6 | 121052 | 121050 | yes |
+| meldilorn-orientation | 5/5 | 4410 | 5/5 | 181636 | 181646 | yes |
+| meldilorn-symbol | 5/5 | 5101 | 5/5 | 1830 | 3027 | no |
+| meldilorn-impact | 5/5 | 15692 | 5/5 | 1005 | 890 | no |
+| meldilorn-entrypoint | 5/5 | 11325 | 5/5 | 114199 | 114178 | yes |
+| perelandra-orientation | 5/5 | 3542 | 5/5 | 24967 | 24949 | yes |
+| perelandra-symbol | 4/4 | 3327 | 4/4 | 2687 | 2607 | no |
+| perelandra-impact | 6/6 | 12827 | 6/6 | 43743 | 1148 | yes |
+| perelandra-entrypoint | 6/6 | 7875 | 6/6 | 74236 | 74237 | yes |
+| ufo-orientation | 5/5 | 8925 | 5/5 | 24113 | 30161 | yes |
+| ufo-symbol | 4/4 | 2953 | 4/4 | 26994 | 26998 | yes |
+| ufo-impact | 5/5 | 7676 | 5/5 | 7255 | 7255 | yes |
+| ufo-entrypoint | 5/5 | 538 | 5/5 | 106337 | 106334 | yes |
+| tomli-orientation | 5/5 | 8905 | 5/5 | 19273 | 19249 | yes |
+| tomli-symbol | 4/4 | 6964 | 4/4 | 3505 | 3500 | no |
+| tomli-impact | 5/5 | 8814 | 5/5 | 12202 | 1076 | yes |
+| tomli-entrypoint | 4/4 | 3997 | 4/4 | 21363 | 21342 | yes |
