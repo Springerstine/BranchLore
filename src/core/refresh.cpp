@@ -49,13 +49,36 @@ bool drop_excluded(Database& db, const Inventory& inv) {
             // A file with a line that is too long is listed too, and stays in the index.
             if (auto path = old.text(0); !inv.files.contains(path) && now_excluded(path)) gone.push_back(std::move(path));
     }
-    if (gone.empty()) return false;
+    // Graph tables can hold a path that never reached docs, for example a file
+    // the index skipped. Exclusion still has to drop that source text.
+    drop_call_graph_path(db, "");
+    std::set<string> graph_gone;
+    auto consider = [&](string path) {
+        if (!path.empty() && !inv.files.contains(path) && now_excluded(path)) graph_gone.insert(std::move(path));
+    };
+    {
+        Statement defs(db, "SELECT path FROM call_graph_defs");
+        while (defs.row()) consider(defs.text(0));
+    }
+    {
+        Statement sites(db, "SELECT path FROM call_graph_sites");
+        while (sites.row()) consider(sites.text(0));
+    }
+    {
+        Statement edges(db, "SELECT caller_path, callee_path FROM call_graph_edges");
+        while (edges.row()) {
+            consider(edges.text(0));
+            consider(edges.text(1));
+        }
+    }
+    if (gone.empty() && graph_gone.empty()) return false;
     Removal remove(db);
     for (const auto& path : gone) {
         remove(path);
         drop_call_graph_path(db, path);
     }
-    db.exec(forget_removed);
+    for (const auto& path : graph_gone) drop_call_graph_path(db, path);
+    if (!gone.empty()) db.exec(forget_removed);
     Statement mark(db, "UPDATE meta SET snapshot=?1 || snapshot,staged_digest='' WHERE snapshot NOT LIKE ?1 || '%'");
     mark.bind(1, reduced);
     mark.write();

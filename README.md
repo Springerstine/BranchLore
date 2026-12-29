@@ -333,11 +333,16 @@ Call-graph rows also carry `confidence`, which is `exact` or `name-only`. `certa
 `confidence` are separate. `certainty=certain` still requires an approved import.
 `confidence=exact` means the graph resolved one definition, for example a same-file call
 or a matching import. A row can therefore be `certainty=inferred` and `confidence=exact`.
-Matched source text is copied onto the row and does not change `confidence`. `callers` and
-`callees` are always lists. Optional fields are `signature`, `text`, `mentions`,
-`confidence`, and `call_graph_limit`. Exact-confidence rows come before name-only rows,
-then lower hops first. A file larger than the parse cap is skipped for the stored graph
-and sets `call_graph_limit`.
+Matched source text is copied onto the row and does not change `confidence`. On `impact`,
+`callers` and `callees` are always lists, including `[]`. When the query-time walk found
+rows, that order is kept. When the stored graph fills an empty list, exact-confidence rows
+come before name-only rows, then lower hops first. On `task_context`, `callers` is always
+a list and `callees` is present only when the graph has them. Optional fields are
+`signature`, `text`, `mentions`, `confidence`, and `call_graph_limit`. A file larger than
+the parse cap is skipped for the stored graph and sets `call_graph_limit`. Budget trim
+drops indirect row text first, then mentions beyond the first 6, then cuts remaining
+mentions to path and line, then drops indirect rows. Signature, direct call text and
+`call_graph_limit` stay longest.
 
 For a link by key, `reason` says what was found:
 

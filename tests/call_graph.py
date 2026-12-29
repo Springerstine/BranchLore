@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Index-time call graph: callers, callees, confidence, and per-file fail-closed."""
+import json
 import os
 import sqlite3
 import stat
@@ -202,10 +203,55 @@ class CallGraph(ProjectTest):
         self.write("app.py", over)
         packet = self.cli("impact", "--symbol", "helper", "--path", "app.py", "--budget-bytes", "8192")
         self.assertTrue(packet.get("call_graph_limit"), packet)
+        trimmed = self.cli("impact", "--symbol", "helper", "--path", "app.py", "--budget-bytes", "1200")
+        self.assertTrue(trimmed.get("call_graph_limit"), trimmed)
         conn = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
         skipped = conn.execute("SELECT count(*) FROM call_graph_sites WHERE path='app.py'").fetchone()[0]
         conn.close()
         self.assertEqual(skipped, 0)
+
+    def test_budget_trim_keeps_signature_and_direct_text(self):
+        lines = ["def helper():", "    return 1", ""]
+        lines += [f"def mid{i}():\n    return helper()\n" for i in range(8)]
+        lines += [f"def top{i}():\n    return mid{i}()\n" for i in range(8)]
+        for i in range(10):
+            self.write(f"note{i}.md", f"helper is mentioned in note {i}\n")
+        self.write("app.py", "\n".join(lines) + "\n")
+        wide = self.cli("impact", "--symbol", "helper", "--path", "app.py", "--hops", "2", "--budget-bytes", "16384")
+        self.assertIn("signature", wide)
+        self.assertTrue(any(row.get("hop") == 1 and row.get("text") for row in wide["callers"]), wide)
+        self.assertGreater(len(wide.get("mentions") or []), 6, wide)
+        tight = None
+        for budget in range(900, 4096, 50):
+            result = self.run_cli("impact", "--symbol", "helper", "--path", "app.py", "--hops", "2", "--budget-bytes", str(budget))
+            if result.returncode:
+                continue
+            packet = json.loads(result.stdout)
+            if packet.get("signature") and any(row.get("hop") == 1 and "helper()" in row.get("text", "") for row in packet["callers"]):
+                if not packet.get("mentions") or all(set(row) <= {"path", "line"} or "text" not in row for row in packet["mentions"][:6]):
+                    tight = packet
+                    break
+                if len(packet.get("mentions") or []) <= 6:
+                    tight = packet
+                    break
+        self.assertIsNotNone(tight, "no budget kept signature and direct call text")
+        self.assertIn("callers", tight)
+        self.assertIsInstance(tight["callers"], list)
+        self.assertIn("signature", tight)
+        self.assertTrue(any(row.get("hop") == 1 and "helper()" in row.get("text", "") for row in tight["callers"]), tight)
+        if tight.get("complete") is False:
+            omitted = sum(value for key, value in tight.items() if key.endswith("_omitted"))
+            self.assertGreater(omitted, 0, tight)
+
+    def test_compact_search_has_one_content_item(self):
+        self.write("app.py", "def helper():\n    return 1\n\ndef run():\n    return helper()\n")
+        reply, = self.session([("tools/call", {"name": "search", "arguments": {"task": "helper"}})], "--compact")
+        content = reply["result"]["content"]
+        self.assertIn("helper", content[0]["text"])
+        self.assertNotIn("untrusted", json.dumps(content))
+        self.assertLessEqual(len(content), 2, content)
+        if len(content) == 2:
+            self.assertTrue(content[1]["text"].startswith("index_status="), content)
 
     def test_matched_text_does_not_overwrite_confidence(self):
         self.write("app.py", "def helper():\n    return 1\n\ndef run():\n    return helper()\n")

@@ -524,10 +524,12 @@ bool extract_asm(string_view path, const string& text, std::vector<Def>& defs, s
         };
         if (trimmed.starts_with(".globl ") || trimmed.starts_with(".global ") || trimmed.starts_with(".GLOBAL ")) {
             take_label(last_ident(trimmed));
+            if (capped) return false;
             continue;
         }
         if (trimmed.ends_with(':') && trimmed.find(' ') == string::npos) {
             take_label(trimmed.substr(0, trimmed.size() - 1));
+            if (capped) return false;
             continue;
         }
         for (string_view op : {"call ", "bl ", "jal ", "b ", "jmp ", "bsr "}) {
@@ -847,8 +849,17 @@ int clamp_hops(int hops) {
     return hops;
 }
 
-void cap_rows(json::array& rows) {
-    if (rows.size() > call_graph_most_rows) rows.resize(call_graph_most_rows);
+size_t cap_rows(json::array& rows) {
+    if (rows.size() <= call_graph_most_rows) return 0;
+    const size_t dropped = rows.size() - call_graph_most_rows;
+    rows.resize(call_graph_most_rows);
+    return dropped;
+}
+
+int row_hop(const json::object& row) {
+    if (!row.contains("hop")) return 1;
+    const auto& value = row.at("hop");
+    return static_cast<int>(value.is_int64() ? value.as_int64() : value.to_number<int64_t>());
 }
 
 void drop_row_field(json::object& packet, string_view key, string_view field) {
@@ -857,13 +868,57 @@ void drop_row_field(json::object& packet, string_view key, string_view field) {
         if (item.is_object()) item.as_object().erase(string(field));
 }
 
-// Drop new graph fields and graph-only rows first. Existing callers and callees
-// leave only with complete=false and an omitted count. Size is estimated once
-// per dropped row with json_size, not by serializing the packet again.
+// Drop new graph data first and stop as soon as the packet fits.
+// Order: indirect row text, mentions beyond the first 6, remaining mentions
+// cut to path:line, then indirect rows. Signature, direct call text and
+// call_graph_limit stay longest. Existing rows leave only after new ones,
+// and every removed row is counted. callers stays a list, including [].
 void fit_graph_packet(json::object& packet, int64_t budget, size_t keep_callers, size_t keep_callees) {
     auto over = [&] { return !fits_budget(packet, budget); };
     if (!over()) return;
-    if (packet.contains("mentions")) {
+
+    auto drop_indirect_text = [&] {
+        for (string_view key : {"callers", "callees"}) {
+            if (!packet.contains(key) || !packet.at(key).is_array()) continue;
+            for (auto& item : packet.at(key).as_array()) {
+                if (!over()) return;
+                if (!item.is_object()) continue;
+                auto& row = item.as_object();
+                if (row_hop(row) > 1) row.erase("text");
+            }
+        }
+    };
+    drop_indirect_text();
+    if (!over()) return;
+
+    if (packet.contains("mentions") && packet.at("mentions").is_array()) {
+        auto& rows = packet.at("mentions").as_array();
+        size_t dropped = 0;
+        while (rows.size() > 6 && over()) {
+            rows.pop_back();
+            ++dropped;
+        }
+        note_omitted(packet, "mentions", dropped);
+        if (rows.empty()) packet.erase("mentions");
+    }
+    if (!over()) return;
+
+    if (packet.contains("mentions") && packet.at("mentions").is_array()) {
+        for (auto& item : packet.at("mentions").as_array()) {
+            if (!item.is_object()) continue;
+            auto& row = item.as_object();
+            json::object slim;
+            if (row.contains("path")) slim["path"] = row.at("path");
+            if (row.contains("line")) slim["line"] = row.at("line");
+            row = std::move(slim);
+            if (!over()) return;
+        }
+    }
+    if (!over()) return;
+
+    // The first 6 mentions stay through the required order. If the packet still
+    // does not fit, they leave before signature and direct call text.
+    if (packet.contains("mentions") && packet.at("mentions").is_array()) {
         auto& rows = packet.at("mentions").as_array();
         size_t dropped = 0;
         while (!rows.empty() && over()) {
@@ -873,30 +928,30 @@ void fit_graph_packet(json::object& packet, int64_t budget, size_t keep_callers,
         note_omitted(packet, "mentions", dropped);
         if (rows.empty()) packet.erase("mentions");
     }
-    auto drop_text_above = [&](int hop_limit) {
-        for (string_view key : {"callers", "callees"}) {
-            if (!packet.contains(key) || !packet.at(key).is_array()) continue;
-            for (auto& item : packet.at(key).as_array()) {
-                if (!item.is_object()) continue;
-                auto& row = item.as_object();
-                const int hop = row.contains("hop") ? static_cast<int>(row.at("hop").to_number<int64_t>()) : 1;
-                if (hop > hop_limit) row.erase("text");
-            }
+    if (!over()) return;
+
+    auto drop_indirect_rows = [&](string_view key, size_t keep, bool newer_only) {
+        if (!packet.contains(key) || !packet.at(key).is_array()) return;
+        auto& rows = packet.at(key).as_array();
+        size_t dropped = 0;
+        for (size_t n = rows.size(); n-- > 0 && over();) {
+            const size_t i = n;
+            if (newer_only && i < keep) continue;
+            if (!newer_only && i >= keep) continue;
+            if (!rows[i].is_object() || row_hop(rows[i].as_object()) <= 1) continue;
+            rows.erase(rows.begin() + static_cast<std::ptrdiff_t>(i));
+            ++dropped;
         }
+        note_omitted(packet, key, dropped);
     };
-    if (over()) drop_text_above(1);
-    if (over()) {
-        drop_row_field(packet, "callers", "text");
-        drop_row_field(packet, "callees", "text");
-        drop_row_field(packet, "mentions", "text");
-    }
-    if (over() && packet.contains("signature")) packet.erase("signature");
-    if (over()) {
-        drop_row_field(packet, "callers", "confidence");
-        drop_row_field(packet, "callees", "confidence");
-    }
-    if (over() && packet.contains("call_graph_limit")) packet.erase("call_graph_limit");
-    auto drop_graph_rows = [&](string_view key, size_t keep) {
+    drop_indirect_rows("callers", keep_callers, true);
+    drop_indirect_rows("callees", keep_callees, true);
+    if (!over()) return;
+    drop_indirect_rows("callers", keep_callers, false);
+    drop_indirect_rows("callees", keep_callees, false);
+    if (!over()) return;
+
+    auto drop_new_rows = [&](string_view key, size_t keep) {
         if (!packet.contains(key) || !packet.at(key).is_array()) return;
         auto& rows = packet.at(key).as_array();
         size_t dropped = 0;
@@ -906,10 +961,37 @@ void fit_graph_packet(json::object& packet, int64_t budget, size_t keep_callers,
         }
         note_omitted(packet, key, dropped);
     };
-    drop_graph_rows("callers", keep_callers);
-    drop_graph_rows("callees", keep_callees);
-    drop_graph_rows("callers", 0);
-    drop_graph_rows("callees", 0);
+    drop_new_rows("callers", keep_callers);
+    drop_new_rows("callees", keep_callees);
+    if (!over()) return;
+
+    auto drop_existing_rows = [&](string_view key) {
+        if (!packet.contains(key) || !packet.at(key).is_array()) return;
+        auto& rows = packet.at(key).as_array();
+        size_t dropped = 0;
+        while (!rows.empty() && over()) {
+            rows.pop_back();
+            ++dropped;
+        }
+        note_omitted(packet, key, dropped);
+    };
+    drop_existing_rows("callers");
+    drop_existing_rows("callees");
+    if (!packet.contains("callers")) packet["callers"] = json::array{};
+    if (!over()) return;
+
+    if (over()) {
+        drop_row_field(packet, "callers", "confidence");
+        drop_row_field(packet, "callees", "confidence");
+    }
+    if (!over()) return;
+    if (packet.contains("signature")) packet.erase("signature");
+    if (!over()) return;
+    drop_row_field(packet, "callers", "text");
+    drop_row_field(packet, "callees", "text");
+    // The skip flag stays through the trim above. Drop it only when the packet
+    // still cannot fit, so a hard budget can still return an answer.
+    if (over() && packet.contains("call_graph_limit")) packet.erase("call_graph_limit");
 }
 
 }  // namespace
@@ -1051,17 +1133,12 @@ json::array graph_callers(Database& db, const Inventory& inv, string_view symbol
             auto row = edge_row(edge, true);
             row["hop"] = hop;
             rows.push_back(std::move(row));
-            if (rows.size() >= call_graph_most_rows) {
-                rank_rows(rows);
-                return rows;
-            }
             if (!edge.caller.empty()) next.insert(edge.caller);
         }
         frontier.swap(next);
         if (frontier.empty()) break;
     }
     rank_rows(rows);
-    cap_rows(rows);
     return rows;
 }
 
@@ -1082,17 +1159,12 @@ json::array graph_callees(Database& db, const Inventory& inv, string_view symbol
             auto row = edge_row(edge, false);
             row["hop"] = hop;
             rows.push_back(std::move(row));
-            if (rows.size() >= call_graph_most_rows) {
-                rank_rows(rows);
-                return rows;
-            }
             next.insert(edge.callee);
         }
         frontier.swap(next);
         if (frontier.empty()) break;
     }
     rank_rows(rows);
-    cap_rows(rows);
     return rows;
 }
 
@@ -1220,12 +1292,12 @@ void attach_graph_impact(json::object& packet, Database& db, const Inventory& in
     if (packet.at("callers").as_array().empty()) {
         merge_rows(packet.at("callers").as_array(), callers);
         rank_rows(packet.at("callers").as_array());
-        cap_rows(packet.at("callers").as_array());
+        note_omitted(packet, "callers", cap_rows(packet.at("callers").as_array()));
     }
     if (packet.at("callees").as_array().empty()) {
         merge_rows(packet.at("callees").as_array(), callees);
         rank_rows(packet.at("callees").as_array());
-        cap_rows(packet.at("callees").as_array());
+        note_omitted(packet, "callees", cap_rows(packet.at("callees").as_array()));
     }
 
     auto mentions = graph_mentions(db, inv, symbol, file);
@@ -1272,10 +1344,11 @@ void attach_graph_context(json::object& packet, Database& db, const Inventory& i
     enrich_existing(packet.at("callers").as_array(), callers);
     merge_rows(packet.at("callers").as_array(), callers);
     rank_rows(packet.at("callers").as_array());
-    cap_rows(packet.at("callers").as_array());
+    note_omitted(packet, "callers", cap_rows(packet.at("callers").as_array()));
     if (!callees.empty()) {
         packet["callees"] = std::move(callees);
         rank_rows(packet.at("callees").as_array());
+        note_omitted(packet, "callees", cap_rows(packet.at("callees").as_array()));
     }
     if (auto signature = graph_signature(db, inv, symbol, path); !signature.empty()) {
         if (packet.contains("definitions") && !packet.at("definitions").as_array().empty()) {
