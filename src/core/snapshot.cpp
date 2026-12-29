@@ -585,6 +585,47 @@ class CodeParts {
         return i < text.size() && text[i] == '\'' ? i : none;
     }
 
+    // Whether a slash at `i` can start a JavaScript regular expression, from the token before it.
+    // A closing brace is left open: a block may be followed by a regex, an object by division.
+    int js_slash_kind(size_t i) const {
+        while (i && (blank(text[i - 1]) || text[i - 1] == '\n' || text[i - 1] == '\r')) --i;
+        if (!i) return 1;
+        const char p = text[i - 1];
+        if (p == ')' || p == ']' || p == '"' || p == '\'' || p == '`' || (p >= '0' && p <= '9')) return 0;
+        if (p == '+' || p == '-') return i >= 2 && text[i - 2] == p ? 0 : 1;
+        if (ident_char(p)) {
+            size_t start = i;
+            while (start && ident_char(text[start - 1])) --start;
+            const auto word = string_view(text).substr(start, i - start);
+            return word == "return" || word == "case" || word == "throw" || word == "else" || word == "do" ||
+                   word == "in" || word == "of" || word == "typeof" || word == "void" || word == "delete" ||
+                   word == "new" || word == "instanceof" || word == "yield" || word == "await" ? 1 : 0;
+        }
+        return p == '}' ? 2 : 1;
+    }
+
+    // The end of a JavaScript regular expression that starts at `i`, or none if it does not close on this line.
+    size_t js_regex_end(size_t i) const {
+        bool cls = false;
+        for (++i; i < text.size(); ++i) {
+            const char c = text[i];
+            if (c == '\n' || c == '\r') return none;
+            if (c == '\\') {
+                if (i + 1 >= text.size() || text[i + 1] == '\n' || text[i + 1] == '\r') return none;
+                ++i;
+                continue;
+            }
+            if (c == '[') cls = true;
+            else if (c == ']' && cls) cls = false;
+            else if (c == '/' && !cls) {
+                ++i;
+                while (i < text.size() && ident_char(text[i])) ++i;
+                return i;
+            }
+        }
+        return none;
+    }
+
     void read() {
         const bool python = suffix == ".py", rust = suffix == ".rs", scala = suffix == ".scala", swift = suffix == ".swift";
         const bool directives = c_family() || any({".cs", ".swift"});
@@ -635,7 +676,20 @@ class CodeParts {
                 }
                 continue;
             }
-            if ((javascript() || swift) && c == '/') {
+            if (javascript() && c == '/') {
+                // A regular expression is not code, and quotes inside it open no string.
+                const int kind = js_slash_kind(i);
+                if (kind) {
+                    const auto end = js_regex_end(i);
+                    if (end != none) {
+                        i = end;
+                        line_start = false;
+                        continue;
+                    }
+                    if (kind == 1) return unsure();
+                }
+            }
+            if (swift && c == '/') {
                 // Two slashes on a line may be a regular expression, whose text is not code and whose quotes open no string.
                 const auto rest = string_view(text).substr(i, line_end(i) - i);
                 const auto last = rest.rfind('/');

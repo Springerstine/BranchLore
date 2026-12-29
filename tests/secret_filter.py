@@ -193,6 +193,28 @@ class SecretFilter(unittest.TestCase):
                 f"{TOKEN} = '{SNAKE}';\n * ```\n */\nexport const n = 1;"),
             "template interpolation of a field": ("a.ts",
                 f"console.log(`loaded, {TOKEN}: ${{event.payload.{TOKEN}}}`);"),
+            "parse.ts after a regex with quotes": ("parse.ts",
+                'input.replace(/\\\\/g, "/");\n'
+                "export function parseAuth(input = \"\") {\n"
+                "  const [username, password] = input.split(\":\");\n"
+                "  return { username: decode(username), password: decode(password) };\n"
+                "}"),
+        })
+
+    def test_quoted_password_after_a_regex_stays_hidden(self):
+        self.hides({
+            "quoted password": ("a.ts", f'const {PASS} = "{WORDS}";'),
+            "quoted password after a regex": ("parse.ts",
+                f'input.replace(/\\\\/g, "/");\nconst {PASS} = "{WORDS}";'),
+        })
+
+    def test_unsure_javascript_still_fail_closes(self):
+        self.hides({
+            "jsx text": ("a.ts",
+                "f(<p>\n</p>);\n"
+                "export function parseAuth(input = \"\") {\n"
+                "  return { password: decode(password) };\n"
+                "}"),
         })
 
     def test_literals_in_code_stay_hidden(self):
