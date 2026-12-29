@@ -579,50 +579,59 @@ class TaskContext(ProjectTest):
     def caller_key(self, row):
         return (row["path"], row.get("call_line"), row.get("symbol"))
 
-    def test_refresh_more_caller_readded_by_graph_is_not_omitted(self):
-        self.write("app.py", "def helper():\n    return 1\n")
-        for i in range(6):
-            self.write(f"c{i}.py", f"from app import helper\n\ndef use{i}():\n    return helper()\n")
-        universe = {(f"c{i}.py", 4, f"use{i}") for i in range(6)}
-        dropped = self.cli("task_context", "--query", "helper", "--budget-bytes", "1550")
-        self.assertEqual(dropped.get("callers") or [], [], dropped)
-        self.assertEqual(dropped.get("callers_omitted"), 6, dropped)
-        self.assertIs(dropped.get("complete"), False, dropped)
-        self.assertTrue(dropped.get("more"), dropped)
-        packet = self.cli("task_context", "--query", "helper", "--budget-bytes", "1500")
-        kept = {self.caller_key(row) for row in packet.get("callers") or []}
-        removed = universe
-        restored = kept
-        self.assertEqual(removed, universe, packet)
-        self.assertEqual(restored, {("c0.py", 4, "use0")}, packet)
-        self.assertEqual(packet.get("callers_omitted"), 5, packet)
-        self.assertIs(packet.get("complete"), False, packet)
-        self.assertTrue(packet.get("more"), packet)
-        self.assertEqual(len(kept) + packet.get("callers_omitted"), 6, packet)
-        self.assertTrue(all("hop" in row for row in packet.get("callers") or []), packet)
-        self.assertNotIn("callers_omitted_at_least", packet)
+    def write_graph_skipped_caller(self):
+        # A syntax error keeps this caller on the query-time walk and out of the stored graph.
+        path = "zz_" + ("very_long_caller_file_name_" * 3) + "budget.py"
+        symbol = "use_" + ("very_long_caller_symbol_name_" * 2) + "end"
+        self.write(path, f"from app import helper\n\ndef {symbol}()\n    return helper()\n")
+        return path, symbol
 
-    def test_graph_new_caller_does_not_restore_an_omitted_caller(self):
+    def test_refresh_more_caller_readded_by_graph_is_not_omitted(self):
         self.write("app.py", "def helper():\n    return 1\n")
         self.write("c0.py", "from app import helper\n\ndef use0():\n    return helper()\n")
         self.write("c1.py", "from app import helper\n\ndef use1():\n    return helper()\n")
         self.write("c2.py", "from app import helper\n\ndef use2():\n    helper()\n    return helper()\n")
-        universe = {("c0.py", 4, "use0"), ("c1.py", 4, "use1"), ("c2.py", 4, "use2"), ("c2.py", 5, "use2")}
-        dropped = self.cli("task_context", "--query", "helper", "--budget-bytes", "1060")
+        skipped, symbol = self.write_graph_skipped_caller()
+        self.write("note.py", "def helper_note():\n    return 0\n")
+        universe = {
+            ("c0.py", 4, "use0"),
+            ("c1.py", 4, "use1"),
+            ("c2.py", 4, "use2"),
+            ("c2.py", 5, "use2"),
+            (skipped, 4, symbol),
+        }
+        dropped = self.cli("task_context", "--query", "helper", "--budget-bytes", "1340")
         self.assertEqual(dropped.get("callers") or [], [], dropped)
-        self.assertEqual(dropped.get("callers_omitted"), 4, dropped)
+        self.assertEqual(dropped.get("callers_omitted"), 5, dropped)
         self.assertIs(dropped.get("complete"), False, dropped)
         self.assertTrue(dropped.get("more"), dropped)
-        packet = self.cli("task_context", "--query", "helper", "--budget-bytes", "960")
-        kept = {self.caller_key(row) for row in packet.get("callers") or []}
-        removed = universe
-        restored = kept
-        self.assertEqual(removed, universe, packet)
-        self.assertEqual(restored, {("c0.py", 4, "use0")}, packet)
-        self.assertNotIn(("c2.py", 5, "use2"), kept, packet)
-        self.assertEqual(packet.get("callers_omitted"), 3, packet)
+        packet = self.cli("task_context", "--query", "helper", "--budget-bytes", "1348")
+        kept_rows = packet.get("callers") or []
+        kept = [self.caller_key(row) for row in kept_rows]
+        self.assertEqual(kept, [("c0.py", 4, "use0")], packet)
+        self.assertEqual(kept.count(("c0.py", 4, "use0")), 1, packet)
+        self.assertNotIn(("c0.py", 4, "use0"), universe - set(kept), packet)
+        self.assertEqual(packet.get("callers_omitted"), 4, packet)
         self.assertIs(packet.get("complete"), False, packet)
         self.assertTrue(packet.get("more"), packet)
+        self.assertEqual(len(kept) + packet.get("callers_omitted"), 5, packet)
+        self.assertTrue(all("hop" in row for row in kept_rows), packet)
+        self.assertNotIn("callers_omitted_at_least", packet)
+
+    def test_graph_new_caller_does_not_restore_an_omitted_caller(self):
+        self.write("app.py", "def helper():\n    return 1\n")
+        self.write("c0.py", "from app import helper\n\ndef use0():\n    helper()\n    return helper()\n")
+        self.write("c1.py", "from app import helper\n\ndef use1():\n    return helper()\n")
+        skipped, symbol = self.write_graph_skipped_caller()
+        packet = self.cli("task_context", "--query", "helper", "--budget-bytes", "1647")
+        kept_rows = packet.get("callers") or []
+        kept = [self.caller_key(row) for row in kept_rows]
+        self.assertEqual(kept, [("c0.py", 4, "use0"), ("c1.py", 4, "use1"), ("c0.py", 5, "use0")], packet)
+        self.assertEqual(len(kept), len(set(kept)), packet)
+        self.assertNotIn((skipped, 4, symbol), set(kept), packet)
+        self.assertIn(("c0.py", 5, "use0"), set(kept), packet)
+        self.assertEqual(packet.get("callers_omitted"), 1, packet)
+        self.assertIs(packet.get("complete"), False, packet)
         self.assertEqual(len(kept) + packet.get("callers_omitted"), 4, packet)
         self.assertNotIn("callers_omitted_at_least", packet)
 
