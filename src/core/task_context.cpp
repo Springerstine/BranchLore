@@ -270,22 +270,31 @@ struct CappedCallerKeys {
     std::set<CallerKey> stored;
     std::unordered_set<uint64_t> extra;
     std::unordered_set<uint64_t> overflow_hashes;
+    std::set<CallerKey> extra_keys;
+    std::set<CallerKey> overflow_keys;
     size_t distinct_ = 0;
     bool approximate_ = false;
     void add(const CallerKey& key) {
-        if (stored.contains(key)) return;
+        if (stored.contains(key) || extra_keys.contains(key) || overflow_keys.contains(key)) return;
         const auto hashed = caller_key_hash(key);
-        if (extra.contains(hashed) || overflow_hashes.contains(hashed)) return;
+        // A different caller can share a stored hash. Dropping it without a mark
+        // would under-count, so the omitted total stays a lower bound.
+        if (extra.contains(hashed) || overflow_hashes.contains(hashed)) {
+            approximate_ = true;
+            return;
+        }
         if (stored.size() < most_caller_keys) {
             stored.emplace(key);
             ++distinct_;
         } else if (extra.size() < most_caller_keys) {
             extra.insert(hashed);
+            extra_keys.insert(key);
             ++distinct_;
         } else {
             approximate_ = true;
             if (overflow_hashes.size() < most_caller_keys) {
                 overflow_hashes.insert(hashed);
+                overflow_keys.insert(key);
                 ++distinct_;
             }
         }
@@ -1046,11 +1055,12 @@ object task_context(Database& db, const Inventory& inv, const object& args) {
         if (!key.ends_with("_omitted")) continue;
         const auto count = value.is_int64() ? value.as_int64() : static_cast<int64_t>(value.to_number<uint64_t>());
         if (count > 0) cut = true;
-        else zero_omitted.push_back(key);
+        else if (key == "callers_omitted" && packet.contains("callers_omitted_at_least")) {
+            // A zero exact count is still a lower bound once the caller cap is approximate.
+        } else zero_omitted.push_back(key);
     }
     if (packet.contains("callers_omitted_at_least")) cut = true;
     for (const auto& key : zero_omitted) packet.erase(key);
-    if (!packet.contains("callers_omitted")) packet.erase("callers_omitted_at_least");
     if (cut) packet["complete"] = false;
     else if (!skipped_for_cap) packet["complete"] = true;
     if (!fits(packet, budget)) {

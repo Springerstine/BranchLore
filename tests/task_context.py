@@ -646,6 +646,32 @@ class TaskContext(ProjectTest):
         self.assertIs(packet.get("callers_omitted_at_least"), True, packet)
         self.assertIs(packet.get("complete"), False, packet)
 
+    def test_caller_cap_keeps_lower_bound_when_omitted_is_zero(self):
+        # 193 callers pass the 64+64+64 storage cap. A wide budget can still show every caller.
+        self.write("app.py", "def helper():\n    return 1\n")
+        for i in range(193):
+            self.write(f"c{i:03}.py", f"from app import helper\n\ndef use{i:03}():\n    return helper()\n")
+        packet = self.cli("task_context", "--query", "helper", "--budget-bytes", "131072")
+        kept = packet.get("callers") or []
+        self.assertEqual(len(kept), 193, packet)
+        self.assertEqual(len({self.caller_key(row) for row in kept}), 193, packet)
+        self.assertEqual(packet.get("callers_omitted"), 0, packet)
+        self.assertIs(packet.get("callers_omitted_at_least"), True, packet)
+        self.assertIs(packet.get("complete"), False, packet)
+
+    def test_extra_tier_caller_readd_stays_exact(self):
+        # Callers past the first 64 are stored by hash. Adding the same caller again
+        # must not mark the omitted count approximate when every caller is shown.
+        self.write("app.py", "def helper():\n    return 1\n")
+        for i in range(80):
+            self.write(f"c{i:03}.py", f"from app import helper\n\ndef use{i:03}():\n    return helper()\n")
+        packet = self.cli("task_context", "--query", "helper", "--budget-bytes", "131072")
+        kept = packet.get("callers") or []
+        self.assertEqual(len(kept), 80, packet)
+        self.assertNotIn("callers_omitted", packet)
+        self.assertNotIn("callers_omitted_at_least", packet)
+        self.assertIs(packet.get("complete"), True, packet)
+
     def test_refresh_more_recounts_removed_rows(self):
         body = "".join(f"def item_{i:02d}():\n    return {i}\n\n" for i in range(24))
         self.write("many.py", body)
