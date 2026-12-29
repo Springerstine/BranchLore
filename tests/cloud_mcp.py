@@ -51,7 +51,8 @@ class CloudMcp(ProjectTest):
         self.assertIn("task_context", start["result"]["instructions"])
         self.assertIn("outline", start["result"]["instructions"])
         packet = self.packet(self.session([("tools/call", {"name": "task_context", "arguments": {"query": "needle"}})])[1][0])
-        self.assertTrue(any("needle" in json.dumps(item) for item in packet.get("definitions", []) + packet.get("matches", []) + [packet]))
+        self.assertTrue(packet.get("definitions"))
+        self.assertTrue(any(item.get("name") == "needle" for item in packet["definitions"]))
         outline = self.packet(self.session([("tools/call", {"name": "outline", "arguments": {"path": "app.py"}})])[1][0])
         self.assertEqual(outline["path"], "app.py")
         self.assertIn("needle", json.dumps(outline))
@@ -128,17 +129,18 @@ class CloudMcp(ProjectTest):
         if os.name != "nt":
             import fcntl
             fcntl.flock(lock, fcntl.LOCK_EX)
-        (proj / "index.status").write_text("in_progress\n")
         holder = subprocess.Popen(["sleep", "30"])
         self.addCleanup(lambda: holder.poll() is None and holder.kill())
         (proj / "index.pid").write_text(f"{holder.pid}\n")
+        (proj / "index.status").write_text("in_progress\n")
         self.write("app.py", "def needle():\n    return 'alpha_three'\n")
+        overlap = self.session([("tools/call", {"name": "search", "arguments": {"task": "alpha_three"}})])[1][0]
+        self.assertEqual(overlap["result"]["index_status"], "in_progress")
+        self.assertIn("index_status=in_progress", overlap["result"]["content"][1]["text"])
+        self.assertIn("alpha_three", overlap["result"]["content"][0]["text"])
         indexer = subprocess.run(self.command("index"), capture_output=True, timeout=30)
         self.assertEqual(indexer.returncode, 0, indexer.stderr)
         self.assertEqual((proj / "index.status").read_text().strip(), "in_progress")
-        overlap = self.session([("tools/call", {"name": "search", "arguments": {"task": "alpha_three"}})])[1][0]
-        self.assertEqual(overlap["result"]["index_status"], "in_progress")
-        self.assertIn("alpha_three", overlap["result"]["content"][0]["text"])
         holder.kill()
         holder.wait(timeout=5)
         if os.name != "nt":
@@ -173,6 +175,13 @@ class CloudMcp(ProjectTest):
         log.unlink()
         log.symlink_to(self.root / "app.py")
         self.cli("usage", error="usage_unreadable")
+
+    def test_initialize_returns_the_health_note(self):
+        (self.project_dir() / "health.txt").write_text("index_failed\n")
+        start, _ = self.session([])
+        self.assertIn("BranchLore index failed. Queries still reread file bytes.",
+                      start["result"]["instructions"])
+        self.assertNotIn("index_failed", start["result"]["instructions"])
 
     def digest_dir(self, root, state):
         digest = hashlib.sha256(str(Path(root).resolve()).encode()).hexdigest()

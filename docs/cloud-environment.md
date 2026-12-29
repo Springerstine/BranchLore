@@ -88,12 +88,14 @@ rebuild `repomem` into `/opt/branchlore` and does not run `sudo ldconfig`.
 On `main`, that baked index is the index of `main`.
 
 `start` runs `bash .cursor/install-branchlore.sh --background`. That
-command writes `in_progress` before it returns, so MCP can start at once.
-Incremental indexing of the branch diff runs in the background. The script
-sets `umask 077`, refuses a symlinked state directory, and writes logs
-under a `mktemp` directory in the state tree. If `repomem index` returns
-`storage_busy`, the script retries with bounded backoff before it writes
-`stale`.
+command takes `index.lock`, writes `in_progress` under that lock, and
+then forks the indexer, so MCP can start at once. Only the lock-holding
+child writes `index.pid` and the final state. A start that cannot get
+the lock leaves status and PID unchanged. Incremental indexing of the
+branch diff runs in the background. The script sets `umask 077`, refuses
+a symlinked state directory, and writes logs under a `mktemp` directory
+in the state tree. If `repomem index` returns `storage_busy`, the script
+retries with bounded backoff before it writes `stale`.
 
 The per-project directory is
 `${HOME}/.local/share/branchlore/<sha256 of the canonical root>`.
@@ -102,8 +104,8 @@ that directory, not in the shared parent.
 
 The indexer holds `flock` on `index.lock` for the whole run, including
 status writes. Status and health files are written to a per-run temp file
-and then renamed. If the lock is busy, the background indexer retries with
-backoff. A manual `repomem index` or `repomem status` takes the same lock
+and then renamed. A background start that finds the lock busy returns
+without writing status or PID. A manual `repomem index` or `repomem status` takes the same lock
 before it writes `ready`. If the lock is held, that write is skipped, so
 `in_progress` stays. SQLite `BEGIN IMMEDIATE` remains the single database
 writer. An MCP call retries `storage_busy` for up to 30 seconds while that

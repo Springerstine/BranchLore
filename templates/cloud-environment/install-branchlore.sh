@@ -1,3 +1,4 @@
+#!/usr/bin/env bash
 # Copy to .cursor/install-branchlore.sh in the target repository.
 # Incremental BranchLore index for a Cloud Agent workspace.
 # Idempotent, fail-soft, and silent on git status: state stays outside the repo.
@@ -154,13 +155,25 @@ run_index() {
 }
 
 if [ "$background" -eq 1 ]; then
-  write_status in_progress
-  ( run_index ) >"$logdir/boot.log" 2>&1 &
-  child=$!
-  if kill -0 "$child" 2>/dev/null; then
-    write_atomic "$proj/index.pid" "$child"
-    write_status in_progress
+  # Take the lock before the fork. A start that cannot get the lock must not
+  # touch status or PID. Only the lock-holding child writes the PID and the
+  # final state.
+  if [ -L "$proj/index.lock" ]; then
+    warn "index lock is a symlink; refusing to use it"
+    exit 0
   fi
+  if ! command -v flock >/dev/null 2>&1; then
+    warn "flock is missing; refusing to start a background index"
+    exit 0
+  fi
+  exec 9>"$proj/index.lock" || exit 0
+  if ! flock -n 9; then
+    exec 9>&-
+    exit 0
+  fi
+  write_status in_progress
+  ( run_locked ) >"$logdir/boot.log" 2>&1 &
+  exec 9>&-
   exit 0
 fi
 
