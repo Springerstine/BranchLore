@@ -254,6 +254,52 @@ struct OmittedNames {
     bool approximate() const { return approximate_; }
 };
 
+constexpr size_t most_caller_keys = 64;
+
+using CallerKey = std::tuple<string, int, string>;
+
+uint64_t caller_key_hash(const CallerKey& key) {
+    const auto& [path, line, symbol] = key;
+    uint64_t hashed = std::hash<string>{}(path);
+    hashed ^= std::hash<int>{}(line) + 0x9e3779b97f4a7c15ULL + (hashed << 6) + (hashed >> 2);
+    hashed ^= std::hash<string>{}(symbol) + 0x9e3779b97f4a7c15ULL + (hashed << 6) + (hashed >> 2);
+    return hashed;
+}
+
+struct CappedCallerKeys {
+    std::set<CallerKey> stored;
+    std::unordered_set<uint64_t> extra;
+    std::unordered_set<uint64_t> overflow_hashes;
+    size_t distinct_ = 0;
+    bool approximate_ = false;
+    void add(const CallerKey& key) {
+        if (stored.contains(key)) return;
+        const auto hashed = caller_key_hash(key);
+        if (extra.contains(hashed) || overflow_hashes.contains(hashed)) return;
+        if (stored.size() < most_caller_keys) {
+            stored.emplace(key);
+            ++distinct_;
+        } else if (extra.size() < most_caller_keys) {
+            extra.insert(hashed);
+            ++distinct_;
+        } else {
+            approximate_ = true;
+            if (overflow_hashes.size() < most_caller_keys) {
+                overflow_hashes.insert(hashed);
+                ++distinct_;
+            }
+        }
+    }
+    bool contains_stored(const CallerKey& key) const { return stored.contains(key); }
+    bool contains_hashed(const CallerKey& key) const {
+        const auto hashed = caller_key_hash(key);
+        return extra.contains(hashed) || overflow_hashes.contains(hashed);
+    }
+    size_t size() const { return distinct_; }
+    bool empty() const { return distinct_ == 0 && !approximate_; }
+    bool approximate() const { return approximate_; }
+};
+
 void note_module(array& modules, OmittedNames& omitted, string_view name) {
     for (const auto& item : modules)
         if (item.is_string() && item.as_string() == name) return;
@@ -770,7 +816,7 @@ object task_context(Database& db, const Inventory& inv, const object& args) {
         const string symbol = row.contains("symbol") ? string(row.at("symbol").as_string()) : string{};
         return std::tuple{path, line, symbol};
     };
-    std::set<std::tuple<string, int, string>> caller_universe;
+    CappedCallerKeys caller_universe;
     size_t caller_total = 0, test_total = 0;
     if (!code.empty() && !page.more && !entry) {
         CodeMap map(inv, db, load_bindings(db, inv, scalar(db, "SELECT project FROM meta")));
@@ -791,7 +837,7 @@ object task_context(Database& db, const Inventory& inv, const object& args) {
                 item["certainty"] = reference.certain() ? "certain" : "inferred";
                 item["why"] = string(reference.reason);
                 if (unclear) item["candidates"] = reference.targets.size();
-                caller_universe.insert(caller_key(item));
+                caller_universe.add(caller_key(item));
                 if (callers.size() >= most_related) continue;
                 callers.push_back(std::move(item));
             }
@@ -841,8 +887,7 @@ object task_context(Database& db, const Inventory& inv, const object& args) {
     auto kept_count = [&](string_view key) {
         return packet.contains(key) && packet.at(key).is_array() ? packet.at(key).as_array().size() : 0;
     };
-    std::set<std::tuple<string, int, string>> refresh_removed_callers;
-    std::set<std::tuple<string, int, string>> omitted_callers;
+    CappedCallerKeys omitted_callers;
     auto refresh_more = [&] {
         const size_t next_files = page.files + kept_count("files");
         const size_t next_defs = page.definitions + kept_count("definitions");
@@ -891,9 +936,8 @@ object task_context(Database& db, const Inventory& inv, const object& args) {
                 if (!packet.contains(key) || packet.at(key).as_array().empty()) continue;
                 if (key == "callers") {
                     const auto dropped = caller_key(packet.at(key).as_array().back());
-                    refresh_removed_callers.insert(dropped);
-                    omitted_callers.insert(dropped);
-                    caller_universe.insert(dropped);
+                    omitted_callers.add(dropped);
+                    caller_universe.add(dropped);
                 }
                 packet.at(key).as_array().pop_back();
                 note_removed(key);
@@ -925,47 +969,51 @@ object task_context(Database& db, const Inventory& inv, const object& args) {
                      packet.contains("architecture") || packet.contains("modules") || packet.contains("readme");
     if (!any && (remain_defs || remain_secs || remain_files)) throw Error("budget_too_small");
     auto caller_keys = [&] {
-        std::set<std::tuple<string, int, string>> keys;
+        std::set<CallerKey> keys;
         if (packet.contains("callers"))
             for (const auto& item : packet.at("callers").as_array()) keys.insert(caller_key(item));
         return keys;
     };
+    json::array loaded_graph_callers;
+    const bool graph_context = !code.empty() && !page.more && !mixed && !entry;
     auto write_caller_omitted = [&] {
         const auto present = caller_keys();
-        for (const auto& key : present) omitted_callers.erase(key);
-        for (const auto& key : caller_universe)
-            if (!present.contains(key)) omitted_callers.insert(key);
-        if (omitted_callers.empty()) packet.erase("callers_omitted");
+        for (const auto& key : present) caller_universe.add(key);
+        omitted_callers = {};
+        size_t omitted = 0;
+        size_t present_in_universe = 0;
+        for (const auto& key : caller_universe.stored)
+            if (!present.contains(key)) omitted_callers.add(key);
+            else ++present_in_universe;
+        omitted = omitted_callers.size();
+        for (const auto& key : present) {
+            if (caller_universe.contains_stored(key)) continue;
+            if (caller_universe.contains_hashed(key)) ++present_in_universe;
+        }
+        if (caller_universe.size() > present_in_universe)
+            omitted = caller_universe.size() - present_in_universe;
+        const bool at_least = caller_universe.approximate() || omitted_callers.approximate();
+        if (at_least) {
+            size_t floor_universe = caller_total;
+            if (graph_context) floor_universe = std::max(floor_universe, loaded_graph_callers.size());
+            const size_t kept = kept_count("callers");
+            if (floor_universe > kept) omitted = std::max(omitted, floor_universe - kept);
+        }
+        packet.erase("callers_omitted_at_least");
+        if (!omitted && !at_least) packet.erase("callers_omitted");
         else {
-            packet["callers_omitted"] = static_cast<int64_t>(omitted_callers.size());
+            packet["callers_omitted"] = static_cast<int64_t>(omitted);
+            if (at_least) packet["callers_omitted_at_least"] = true;
             packet["complete"] = false;
         }
     };
-    {
-        const auto present = caller_keys();
-        for (const auto& key : caller_universe)
-            if (!present.contains(key)) omitted_callers.insert(key);
+    if (graph_context) {
+        loaded_graph_callers = graph_callers(db, inv, code[0].name, code[0].path, 1);
+        for (const auto& item : loaded_graph_callers) caller_universe.add(caller_key(item));
+        attach_graph_context(packet, db, inv, code[0].name, code[0].path, budget, &loaded_graph_callers);
     }
-    const auto callers_before_graph = caller_keys();
-    if (!code.empty() && !page.more && !mixed && !entry)
-        attach_graph_context(packet, db, inv, code[0].name, code[0].path, budget);
     if (!packet.contains("callers")) packet["callers"] = json::array{};
-    if (!code.empty() && !page.more && !mixed && !entry) {
-        for (const auto& item : graph_callers(db, inv, code[0].name, code[0].path, 1))
-            caller_universe.insert(caller_key(item));
-        const auto callers_after_graph = caller_keys();
-        // Only a caller refresh_more removed, and that the graph put back, is restored.
-        // Apply that correction once. A new graph caller is not a restore.
-        for (const auto& key : refresh_removed_callers)
-            if (callers_after_graph.contains(key)) omitted_callers.erase(key);
-        for (const auto& key : callers_before_graph)
-            if (!callers_after_graph.contains(key)) omitted_callers.insert(key);
-        for (const auto& key : caller_universe)
-            if (!callers_after_graph.contains(key)) omitted_callers.insert(key);
-        write_caller_omitted();
-    } else {
-        write_caller_omitted();
-    }
+    write_caller_omitted();
     if (!fits(packet, budget)) {
         drop_tail(packet, "tests", budget);
         drop_tail(packet, "callers", budget);
@@ -1000,7 +1048,9 @@ object task_context(Database& db, const Inventory& inv, const object& args) {
         if (count > 0) cut = true;
         else zero_omitted.push_back(key);
     }
+    if (packet.contains("callers_omitted_at_least")) cut = true;
     for (const auto& key : zero_omitted) packet.erase(key);
+    if (!packet.contains("callers_omitted")) packet.erase("callers_omitted_at_least");
     if (cut) packet["complete"] = false;
     else if (!skipped_for_cap) packet["complete"] = true;
     if (!fits(packet, budget)) {

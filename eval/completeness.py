@@ -11,7 +11,7 @@ This is not Grok's tokenizer. Completeness is hits / checklist size, unrounded.
 
 usage:
   completeness.py --suite eval/completeness.json --repos DIR --exe PATH
-                  [--out DIR] [--tokenizer PATH]
+                  [--out DIR] [--tokenizer PATH] [--install-tokenizer]
 """
 from __future__ import annotations
 
@@ -101,23 +101,62 @@ def verify_installed_tokenizer(tokenizer: Path) -> None:
         )
 
 
-def install_locked_tokenizer() -> Path:
+def npm_cache_present() -> bool:
+    proc = subprocess.run(
+        [*npm_command(), "config", "get", "cache"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    cache = Path((proc.stdout or "").strip())
+    if not cache.is_dir():
+        return False
+    try:
+        next(cache.iterdir())
+    except StopIteration:
+        return False
+    return True
+
+
+def install_locked_tokenizer() -> tuple[Path, Path]:
     locked_tokenizer()
     dest = Path(tempfile.mkdtemp(prefix="branchlore-eval-tok-"))
     os.chmod(dest, stat.S_IRWXU)
-    shutil.copy2(PACKAGE_JSON, dest / "package.json")
-    shutil.copy2(LOCKFILE, dest / "package-lock.json")
-    proc = subprocess.run(
-        [*npm_command(), "ci", "--ignore-scripts", "--no-audit", "--no-fund"],
-        cwd=dest,
-        capture_output=True,
-        check=False,
-    )
-    if proc.returncode != 0:
-        raise RuntimeError(proc.stderr.decode("utf-8", "replace") or proc.stdout.decode("utf-8", "replace"))
-    tokenizer = dest / "node_modules" / PINNED_PACKAGE
-    verify_installed_tokenizer(tokenizer)
-    return tokenizer
+    try:
+        shutil.copy2(PACKAGE_JSON, dest / "package.json")
+        shutil.copy2(LOCKFILE, dest / "package-lock.json")
+        command = [*npm_command(), "ci", "--ignore-scripts", "--no-audit", "--no-fund"]
+        if npm_cache_present():
+            command.append("--offline")
+        proc = subprocess.run(
+            command,
+            cwd=dest,
+            capture_output=True,
+            check=False,
+        )
+        if proc.returncode != 0:
+            raise RuntimeError(proc.stderr.decode("utf-8", "replace") or proc.stdout.decode("utf-8", "replace"))
+        tokenizer = dest / "node_modules" / PINNED_PACKAGE
+        verify_installed_tokenizer(tokenizer)
+        return tokenizer, dest
+    except Exception:
+        shutil.rmtree(dest, ignore_errors=True)
+        raise
+
+
+def resolve_tokenizer(explicit: Path | None, install: bool) -> tuple[Path | None, Path | None]:
+    if explicit is not None:
+        verify_installed_tokenizer(explicit)
+        return explicit, None
+    env = os.environ.get("GPT_TOKENIZER_PATH")
+    if env:
+        path = Path(env)
+        verify_installed_tokenizer(path)
+        return path, None
+    if install:
+        tokenizer, private = install_locked_tokenizer()
+        return tokenizer, private
+    return None, None
 
 
 def tokenizer_env(tokenizer: Path) -> dict:
@@ -281,7 +320,13 @@ def index_repo(exe: str, root: Path, state: Path) -> None:
     )
 
 
-def run_without(task: dict, root: Path, tokenizer: Path) -> dict:
+def maybe_count_tokens(text: str, tokenizer: Path | None) -> int | None:
+    if tokenizer is None:
+        return None
+    return count_tokens(text, tokenizer)
+
+
+def run_without(task: dict, root: Path, tokenizer: Path | None) -> dict:
     evidence = run_commands(root, task["without"])
     scored = grade(evidence, task["facts"])
     follow = ""
@@ -296,7 +341,7 @@ def run_without(task: dict, root: Path, tokenizer: Path) -> dict:
     payload = evidence
     return {
         "arm": "WITHOUT",
-        "tokens": count_tokens(payload, tokenizer),
+        "tokens": maybe_count_tokens(payload, tokenizer),
         "bytes": len(payload.encode("utf-8")),
         "payload_sha256": hashlib.sha256(payload.encode("utf-8")).hexdigest(),
         "followup": bool(follow),
@@ -305,7 +350,7 @@ def run_without(task: dict, root: Path, tokenizer: Path) -> dict:
     }
 
 
-def run_with(task: dict, root: Path, mcp: Mcp, tokenizer: Path) -> dict:
+def run_with(task: dict, root: Path, mcp: Mcp, tokenizer: Path | None) -> dict:
     texts = []
     for call in task["with"]:
         texts.append(mcp.call(call["tool"], call["arguments"]))
@@ -327,7 +372,7 @@ def run_with(task: dict, root: Path, mcp: Mcp, tokenizer: Path) -> dict:
     payload = evidence
     return {
         "arm": "WITH",
-        "tokens": count_tokens(payload, tokenizer),
+        "tokens": maybe_count_tokens(payload, tokenizer),
         "bytes": len(payload.encode("utf-8")),
         "payload_sha256": hashlib.sha256(payload.encode("utf-8")).hexdigest(),
         "followup": bool(follow_parts),
@@ -347,74 +392,92 @@ def main() -> None:
         "--tokenizer",
         type=Path,
         default=None,
-        help="Installed gpt-tokenizer directory. Default: npm ci from eval/tokenizer into a private temp dir.",
+        help="Installed gpt-tokenizer directory. Default: skip token counts unless GPT_TOKENIZER_PATH is set.",
+    )
+    parser.add_argument(
+        "--install-tokenizer",
+        action="store_true",
+        help="Install the lockfile tokenizer into a private temp dir. Uses npm ci --offline when a cache is present.",
     )
     parser.add_argument("--state", type=Path, default=Path("/tmp/completeness-state"))
     options = parser.parse_args()
 
     suite = load_suite(options.suite)
     options.out.mkdir(parents=True, exist_ok=True)
-    if options.tokenizer is None:
-        options.tokenizer = install_locked_tokenizer()
-    else:
-        verify_installed_tokenizer(options.tokenizer)
-    identity = tokenizer_identity(options.tokenizer)
-    if identity.get("encoding") != "o200k_base" or identity.get("version") != "4.1.2":
-        raise SystemExit(f"unpinned tokenizer: {identity}")
-    locked = locked_tokenizer()
-    results = {
-        "suite": suite["name"],
-        "frozen_branchlore": suite["frozen_branchlore"],
-        "tokenizer": suite["tokenizer"],
-        "tokenizer_note": suite["tokenizer_note"],
-        "tokenizer_package": identity["package"],
-        "tokenizer_version": identity["version"],
-        "tokenizer_encoding": identity["encoding"],
-        "tokenizer_lock_integrity": locked["integrity"],
-        "binary": options.exe,
-        "repos": {},
-    }
+    private_tokenizer_dir = None
+    try:
+        options.tokenizer, private_tokenizer_dir = resolve_tokenizer(
+            options.tokenizer, options.install_tokenizer
+        )
+        locked = locked_tokenizer()
+        results = {
+            "suite": suite["name"],
+            "frozen_branchlore": suite["frozen_branchlore"],
+            "tokenizer": suite["tokenizer"],
+            "tokenizer_note": suite["tokenizer_note"],
+            "tokenizer_lock_integrity": locked["integrity"],
+            "binary": options.exe,
+            "repos": {},
+        }
+        if options.tokenizer is None:
+            print(
+                "tokenizer dir absent; skipping token-count step. "
+                "Pass --install-tokenizer or --tokenizer, or set GPT_TOKENIZER_PATH.",
+                flush=True,
+            )
+            results["tokenizer_skipped"] = True
+        else:
+            identity = tokenizer_identity(options.tokenizer)
+            if identity.get("encoding") != "o200k_base" or identity.get("version") != "4.1.2":
+                raise SystemExit(f"unpinned tokenizer: {identity}")
+            results["tokenizer_package"] = identity["package"]
+            results["tokenizer_version"] = identity["version"]
+            results["tokenizer_encoding"] = identity["encoding"]
+            results["tokenizer_skipped"] = False
 
-    for repo_name, repo in suite["repos"].items():
-        root = options.repos / repo_name
-        verify_repo(root, repo["commit"])
-        state = options.state / repo_name
-        index_repo(options.exe, root, state)
-        mcp = Mcp(options.exe, str(root), str(state))
-        results["repos"][repo_name] = {}
-        try:
-            for task in suite["tasks"]:
-                if task["repo"] != repo_name:
-                    continue
-                without = run_without(task, root, options.tokenizer)
-                with_arm = run_with(task, root, mcp, options.tokenizer)
-                for arm in (without, with_arm):
-                    payload_path = options.out / f"{task['id']}-{arm['arm']}.txt"
-                    payload = arm.pop("payload")
-                    payload_path.write_text(payload, encoding="utf-8")
-                    arm["payload_path"] = str(payload_path)
-                    arm["payload_sha256"] = hashlib.sha256(payload_path.read_bytes()).hexdigest()
-                results["repos"][repo_name][task["kind"]] = {
-                    "id": task["id"],
-                    "WITHOUT": without,
-                    "WITH": with_arm,
-                }
-                print(
-                    task["id"],
-                    "WITHOUT",
-                    without["completeness"],
-                    without["tokens"],
-                    "WITH",
-                    with_arm["completeness"],
-                    with_arm["tokens"],
-                    flush=True,
-                )
-        finally:
-            mcp.close()
+        for repo_name, repo in suite["repos"].items():
+            root = options.repos / repo_name
+            verify_repo(root, repo["commit"])
+            state = options.state / repo_name
+            index_repo(options.exe, root, state)
+            mcp = Mcp(options.exe, str(root), str(state))
+            results["repos"][repo_name] = {}
+            try:
+                for task in suite["tasks"]:
+                    if task["repo"] != repo_name:
+                        continue
+                    without = run_without(task, root, options.tokenizer)
+                    with_arm = run_with(task, root, mcp, options.tokenizer)
+                    for arm in (without, with_arm):
+                        payload_path = options.out / f"{task['id']}-{arm['arm']}.txt"
+                        payload = arm.pop("payload")
+                        payload_path.write_text(payload, encoding="utf-8")
+                        arm["payload_path"] = str(payload_path)
+                        arm["payload_sha256"] = hashlib.sha256(payload_path.read_bytes()).hexdigest()
+                    results["repos"][repo_name][task["kind"]] = {
+                        "id": task["id"],
+                        "WITHOUT": without,
+                        "WITH": with_arm,
+                    }
+                    print(
+                        task["id"],
+                        "WITHOUT",
+                        without["completeness"],
+                        without["tokens"],
+                        "WITH",
+                        with_arm["completeness"],
+                        with_arm["tokens"],
+                        flush=True,
+                    )
+            finally:
+                mcp.close()
 
-    out_json = options.out / "results.json"
-    out_json.write_text(json.dumps(results, indent=2) + "\n", encoding="utf-8")
-    print("wrote", out_json)
+        out_json = options.out / "results.json"
+        out_json.write_text(json.dumps(results, indent=2) + "\n", encoding="utf-8")
+        print("wrote", out_json)
+    finally:
+        if private_tokenizer_dir is not None:
+            shutil.rmtree(private_tokenizer_dir, ignore_errors=True)
 
 
 if __name__ == "__main__":

@@ -535,22 +535,21 @@ class TaskContext(ProjectTest):
         self.assertIs(packet.get("complete"), False, packet)
 
     def test_plain_text_retry_stays_in_budget_or_refuses(self):
-        body = "".join(f"def item_{i:02d}():\n    return {i}\n\n" for i in range(24))
-        self.write("many.py", body)
+        self.write("app.py", "def greet():\n\treturn \"hello\"\n")
         reply, = self.session([("tools/call", {"name": "task_context", "arguments": {
-            "query": "item", "plain_text": True, "budget": {"bytes": 900}}})])
-        if "error" in reply:
-            self.assertEqual(reply["error"]["data"]["error"], "budget_too_small", reply)
-        else:
-            texts = [item["text"] for item in reply["result"]["content"]]
-            self.assertLessEqual(sum(len(text.encode()) for text in texts), 900, texts)
-            packet = json.loads(texts[0])
-            self.assertTrue(packet.get("definitions"), packet)
-            if any(text.startswith("plain_text_trimmed=") for text in texts):
-                trimmed = next(text for text in texts if text.startswith("plain_text_trimmed="))
-                self.assertRegex(trimmed, r"^plain_text_trimmed=[1-9][0-9]*$")
+            "query": "greet", "plain_text": True, "budget": {"bytes": 766}}})])
+        self.assertNotIn("error", reply, reply)
+        texts = [item["text"] for item in reply["result"]["content"]]
+        self.assertEqual(sum(len(text.encode()) for text in texts), 757, texts)
+        self.assertLessEqual(sum(len(text.encode()) for text in texts), 766, texts)
+        packet = json.loads(texts[0])
+        self.assertEqual(packet["definitions"][0]["name"], "greet", packet)
+        self.assertIs(packet.get("complete"), True, packet)
+        trimmed = [text for text in texts if text.startswith("plain_text_trimmed=")]
+        self.assertEqual(trimmed, ["plain_text_trimmed=2"], texts)
+        self.assertTrue(texts[1].startswith("Repository source lines."), texts)
         tiny, = self.session([("tools/call", {"name": "task_context", "arguments": {
-            "query": "item", "plain_text": True, "budget": {"bytes": 256}}})])
+            "query": "greet", "plain_text": True, "budget": {"bytes": 256}}})])
         self.assertIn("error", tiny, tiny)
         self.assertEqual(tiny["error"]["data"]["error"], "budget_too_small", tiny)
 
@@ -577,43 +576,66 @@ class TaskContext(ProjectTest):
         self.assertEqual(packet.get("subsystems_omitted"), 128, packet)
         self.assertNotIn("subsystems_omitted_at_least", packet)
 
+    def caller_key(self, row):
+        return (row["path"], row.get("call_line"), row.get("symbol"))
+
     def test_refresh_more_caller_readded_by_graph_is_not_omitted(self):
         self.write("app.py", "def helper():\n    return 1\n")
         for i in range(6):
             self.write(f"c{i}.py", f"from app import helper\n\ndef use{i}():\n    return helper()\n")
-        packet = self.cli("task_context", "--query", "helper", "--budget-bytes", "2000")
-        kept = packet.get("callers") or []
-        omitted = packet.get("callers_omitted", 0)
-        self.assertGreater(len(kept), 0, packet)
-        self.assertGreater(omitted, 0, packet)
-        self.assertEqual(len(kept) + omitted, 6, packet)
-        kept_paths = {row["path"] for row in kept}
-        self.assertEqual(len(kept_paths), len(kept), packet)
+        universe = {(f"c{i}.py", 4, f"use{i}") for i in range(6)}
+        dropped = self.cli("task_context", "--query", "helper", "--budget-bytes", "1550")
+        self.assertEqual(dropped.get("callers") or [], [], dropped)
+        self.assertEqual(dropped.get("callers_omitted"), 6, dropped)
+        self.assertIs(dropped.get("complete"), False, dropped)
+        self.assertTrue(dropped.get("more"), dropped)
+        packet = self.cli("task_context", "--query", "helper", "--budget-bytes", "1500")
+        kept = {self.caller_key(row) for row in packet.get("callers") or []}
+        removed = universe
+        restored = kept
+        self.assertEqual(removed, universe, packet)
+        self.assertEqual(restored, {("c0.py", 4, "use0")}, packet)
+        self.assertEqual(packet.get("callers_omitted"), 5, packet)
         self.assertIs(packet.get("complete"), False, packet)
+        self.assertTrue(packet.get("more"), packet)
+        self.assertEqual(len(kept) + packet.get("callers_omitted"), 6, packet)
+        self.assertTrue(all("hop" in row for row in packet.get("callers") or []), packet)
+        self.assertNotIn("callers_omitted_at_least", packet)
 
     def test_graph_new_caller_does_not_restore_an_omitted_caller(self):
         self.write("app.py", "def helper():\n    return 1\n")
         self.write("c0.py", "from app import helper\n\ndef use0():\n    return helper()\n")
         self.write("c1.py", "from app import helper\n\ndef use1():\n    return helper()\n")
         self.write("c2.py", "from app import helper\n\ndef use2():\n    helper()\n    return helper()\n")
-        packet = None
-        for budget in range(2200, 900, -50):
-            result = self.run_cli("task_context", "--query", "helper", "--budget-bytes", str(budget))
-            if result.returncode:
-                continue
-            candidate = json.loads(result.stdout)
-            kept = candidate.get("callers") or []
-            if candidate.get("callers_omitted") == 1 and candidate.get("complete") is False and len(kept) >= 2:
-                packet = candidate
-                break
-        self.assertIsNotNone(packet, "no budget kept the omitted caller after the graph added another")
-        kept = packet.get("callers") or []
-        self.assertEqual(packet.get("callers_omitted"), 1, packet)
+        universe = {("c0.py", 4, "use0"), ("c1.py", 4, "use1"), ("c2.py", 4, "use2"), ("c2.py", 5, "use2")}
+        dropped = self.cli("task_context", "--query", "helper", "--budget-bytes", "1060")
+        self.assertEqual(dropped.get("callers") or [], [], dropped)
+        self.assertEqual(dropped.get("callers_omitted"), 4, dropped)
+        self.assertIs(dropped.get("complete"), False, dropped)
+        self.assertTrue(dropped.get("more"), dropped)
+        packet = self.cli("task_context", "--query", "helper", "--budget-bytes", "960")
+        kept = {self.caller_key(row) for row in packet.get("callers") or []}
+        removed = universe
+        restored = kept
+        self.assertEqual(removed, universe, packet)
+        self.assertEqual(restored, {("c0.py", 4, "use0")}, packet)
+        self.assertNotIn(("c2.py", 5, "use2"), kept, packet)
+        self.assertEqual(packet.get("callers_omitted"), 3, packet)
         self.assertIs(packet.get("complete"), False, packet)
-        self.assertGreaterEqual(len(kept), 2, packet)
+        self.assertTrue(packet.get("more"), packet)
         self.assertEqual(len(kept) + packet.get("callers_omitted"), 4, packet)
-        kept_keys = {(row["path"], row.get("call_line"), row.get("symbol")) for row in kept}
-        self.assertEqual(len(kept_keys), len(kept), packet)
+        self.assertNotIn("callers_omitted_at_least", packet)
+
+    def test_omitted_caller_cap_marks_lower_bound(self):
+        self.write("app.py", "def helper():\n    return 1\n")
+        for i in range(140):
+            self.write(f"c{i:03}.py", f"from app import helper\n\ndef use{i:03}():\n    return helper()\n")
+        packet = self.cli("task_context", "--query", "helper", "--budget-bytes", "4096")
+        kept = packet.get("callers") or []
+        self.assertLessEqual(len(kept), 64, packet)
+        self.assertGreaterEqual(packet.get("callers_omitted", 0), 64, packet)
+        self.assertIs(packet.get("callers_omitted_at_least"), True, packet)
+        self.assertIs(packet.get("complete"), False, packet)
 
     def test_refresh_more_recounts_removed_rows(self):
         body = "".join(f"def item_{i:02d}():\n    return {i}\n\n" for i in range(24))

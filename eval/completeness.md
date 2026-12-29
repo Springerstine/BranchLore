@@ -53,13 +53,18 @@ measurement. ufo and tomli add the same four task kinds.
 
 ```sh
 python3 eval/completeness.py --repos /path/to/checkouts --exe /opt/branchlore/bin/repomem
+python3 eval/completeness.py --repos /path/to/checkouts --exe build/repomem --install-tokenizer
 python3 -B tests/completeness.py
 ```
 
-By default the harness copies the committed lockfile into a private
-`mktemp -d` directory (mode 0700) and runs `npm ci --ignore-scripts`.
-`--tokenizer` may point at an existing install only when that install
-matches the lockfile version.
+The default harness path is offline. It counts tokens only when
+`--tokenizer` or `GPT_TOKENIZER_PATH` already points at a lockfile install.
+If that directory is absent, the token-count step is skipped with a clear
+message. `--install-tokenizer` copies the committed lockfile into a private
+`mktemp -d` directory (mode 0700) and runs `npm ci --ignore-scripts`, adding
+`--offline` when an npm cache is present. The private directory is removed
+on exit, including after an error. `--tokenizer` may point at an existing
+install only when that install matches the lockfile version.
 
 `--repos` must contain one checkout per suite repo name, each at the
 pinned commit. Use a real clone, not a linked worktree: `repomem index`
@@ -857,3 +862,86 @@ Second run:
 | tomli-symbol | 4/4 | 6964 | 4/4 | 3560 | 3483 | no |
 | tomli-impact | 5/5 | 8814 | 5/5 | 12220 | 12109 | yes |
 | tomli-entrypoint | 4/4 | 3997 | 4/4 | 14552 | 14456 | yes |
+
+## PR G
+
+Binary: `build/repomem` from this branch, SHA-256
+`a86810ea4f585fa07da36db2dc856a376bfc2fd54c6bca02447dbf15b31504cd`.
+The WITH arm used this binary. Both runs used the default offline harness.
+The tokenizer directory was absent, so the token-count step was skipped
+with a clear message. Completeness and payload bytes are recorded below.
+The frozen suite, gold, needles, command lists, and MCP calls are unchanged.
+Each arm stores `payload_sha256`.
+
+WITH is complete 20/20. WITH uses fewer payload bytes than WITHOUT on 14/20
+tasks. 27 of 40 payload hashes matched across the two back-to-back runs.
+These 13 differed:
+
+| Payload | prG run 1 SHA-256 | prG run 2 SHA-256 |
+|---|---|---|
+| branchlore-orientation-WITH | `d501d37cd58bfebdbf8bb04deaf36c3b280ee51fcab1f1facbc8b3875160af40` | `2d72734dbfe6a2a9f51d1ddda8907b0b797d229fc23241dfdc68d3fbcc3cb262` |
+| branchlore-symbol-WITH | `37590cd75877618cef6495918e8fd775a765c250aa68aa7e1e64e51469f76f4f` | `990c66496187fdebf28992814a882e4a5f58560a53d0ea9f10d74302925b8249` |
+| branchlore-impact-WITHOUT | `31063ee5efd99345c39acf41558ebff2cbcd6a37dcf11e32131e7fb149fbd09e` | `e8263d3e21f32174d204204bfd805c91dec842ac3063d8530f277968c89dbebb` |
+| meldilorn-orientation-WITH | `84bbae5997bc1957cdb2ecd8dacfccc22d790ba774d6f8c2805bcf19daa05a79` | `23f70b547be3725ec7cbe0bf67654591ee1a000e3644ca0f63b03d4890c5c913` |
+| meldilorn-symbol-WITHOUT | `782ce92df017d590be1ee1d26da2aae8accf333c0669c485c692d632d042e8ab` | `bec6ab806759d2f683d443891cd8528c485d96720dcfae30b83371c2ace07c4b` |
+| meldilorn-symbol-WITH | `2a8f783475477ae9462050e9dd1eb89e4c797a0a4ee621d7d13cbf2fe590265d` | `9f944b73d1a3519e83393856998240c893a0ca115d4fc17a36e45545589d6d59` |
+| meldilorn-impact-WITHOUT | `8c736075f3d400210b738f6c1ffcdcb066f5ef016d2cce58ea622e9ef8ef3f51` | `4d102adbbcdbc6470186d2877bf9139644ff66c2c1b43d8302aee7cadeece9ff` |
+| perelandra-orientation-WITH | `3ecbde5fe586b758c2b1dbacaecf2bda5cc1cbbbdf4fe489ef36fb33d3e67a26` | `b2191aa6bda672ccc18c8ac60f76a634d154d2a53ebc0f1f0c344ca34b4ff163` |
+| perelandra-symbol-WITH | `6e55422b7f7bc95eb603b0e9eb15f858009a27c334e4731cb159a9a3d5d86eb0` | `a758bdce3ac009f4cac0fb9f0929c0c2df92d4e3d77b6676c0ec396aaa8a8423` |
+| ufo-orientation-WITH | `7c633553516c24f37caeb43a4e175cb5eb10324f75017fad4b687564c54064af` | `a69d3fac21d2f491f339e0862993121a4781706d8f2ec1a424fe3b7ab80da3ab` |
+| ufo-symbol-WITH | `0f2f97e84f44a9ae99e0813eca347468eea44ba2b5d142fa02193c0ca16206c2` | `24cf44af2f0db1249475cb5204c842f26e95723ea514d4124fd69b82b1c2e9a3` |
+| tomli-orientation-WITH | `ddbba1722c3eac5645b1cd0441c977dc4f5bacabe78311d8a79a827c29f4e5e5` | `cdecf9af8425baa7d07e2c037cc87ec1c2f2c209cadd3637c6a844f952f99a8f` |
+| tomli-symbol-WITH | `57712d9228945f27f8449240dc487f13a707733234604abb731e95a59749ce91` | `2bd60fa1cde1e6df47181dc9b7cf17471885aeb448fc7a382540f25e04bb37f5` |
+
+Raw rows are in [completeness_prG_results.json](completeness_prG_results.json)
+and [completeness_prG_rerun.json](completeness_prG_rerun.json).
+
+First run:
+
+| Task | WITHOUT | WITHOUT bytes | WITH | WITH bytes | WITH follow-up |
+|---|---|---|---|---|---|
+| branchlore-orientation | 5/5 | 100197 | 5/5 | 7769 | no |
+| branchlore-symbol | 5/5 | 52765 | 5/5 | 8821 | no |
+| branchlore-impact | 6/6 | 121002 | 6/6 | 4066 | no |
+| branchlore-entrypoint | 6/6 | 29580 | 6/6 | 168951 | yes |
+| meldilorn-orientation | 5/5 | 14115 | 5/5 | 7679 | no |
+| meldilorn-symbol | 5/5 | 20992 | 5/5 | 10298 | no |
+| meldilorn-impact | 5/5 | 60452 | 5/5 | 3927 | no |
+| meldilorn-entrypoint | 5/5 | 48680 | 5/5 | 8190 | no |
+| perelandra-orientation | 5/5 | 9443 | 5/5 | 7915 | no |
+| perelandra-symbol | 4/4 | 11518 | 4/4 | 8770 | no |
+| perelandra-impact | 6/6 | 45496 | 6/6 | 4084 | no |
+| perelandra-entrypoint | 6/6 | 24165 | 6/6 | 7241 | no |
+| ufo-orientation | 5/5 | 30544 | 5/5 | 82206 | yes |
+| ufo-symbol | 4/4 | 11182 | 4/4 | 90425 | yes |
+| ufo-impact | 5/5 | 29134 | 5/5 | 3996 | no |
+| ufo-entrypoint | 5/5 | 1571 | 5/5 | 194607 | yes |
+| tomli-orientation | 5/5 | 31900 | 5/5 | 7934 | no |
+| tomli-symbol | 4/4 | 27218 | 4/4 | 12257 | no |
+| tomli-impact | 5/5 | 34896 | 5/5 | 48315 | yes |
+| tomli-entrypoint | 4/4 | 14950 | 4/4 | 54551 | yes |
+
+Second run:
+
+| Task | WITHOUT | WITHOUT bytes | WITH | WITH bytes | WITH follow-up |
+|---|---|---|---|---|---|
+| branchlore-orientation | 5/5 | 100197 | 5/5 | 7769 | no |
+| branchlore-symbol | 5/5 | 52765 | 5/5 | 8821 | no |
+| branchlore-impact | 6/6 | 121002 | 6/6 | 4066 | no |
+| branchlore-entrypoint | 6/6 | 29580 | 6/6 | 168951 | yes |
+| meldilorn-orientation | 5/5 | 14115 | 5/5 | 7679 | no |
+| meldilorn-symbol | 5/5 | 20992 | 5/5 | 10298 | no |
+| meldilorn-impact | 5/5 | 60452 | 5/5 | 3927 | no |
+| meldilorn-entrypoint | 5/5 | 48680 | 5/5 | 8190 | no |
+| perelandra-orientation | 5/5 | 9443 | 5/5 | 7915 | no |
+| perelandra-symbol | 4/4 | 11518 | 4/4 | 8770 | no |
+| perelandra-impact | 6/6 | 45496 | 6/6 | 4084 | no |
+| perelandra-entrypoint | 6/6 | 24165 | 6/6 | 7241 | no |
+| ufo-orientation | 5/5 | 30544 | 5/5 | 82206 | yes |
+| ufo-symbol | 4/4 | 11182 | 4/4 | 90425 | yes |
+| ufo-impact | 5/5 | 29134 | 5/5 | 3996 | no |
+| ufo-entrypoint | 5/5 | 1571 | 5/5 | 194607 | yes |
+| tomli-orientation | 5/5 | 31900 | 5/5 | 7934 | no |
+| tomli-symbol | 4/4 | 27218 | 4/4 | 12257 | no |
+| tomli-impact | 5/5 | 34896 | 5/5 | 48315 | yes |
+| tomli-entrypoint | 4/4 | 14950 | 4/4 | 54551 | yes |
