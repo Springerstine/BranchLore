@@ -269,6 +269,7 @@ if(BUILD_TESTING)
     "${CMAKE_CURRENT_SOURCE_DIR}/tests/hybrid.py" $<TARGET_FILE:repomem> $<TARGET_FILE:repomem_stub> -v)
   set_tests_properties(hybrid PROPERTIES TIMEOUT 60)
   add_test(NAME evaluation COMMAND Python3::Interpreter -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/evaluation.py")
+  add_test(NAME completeness COMMAND Python3::Interpreter -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/completeness.py")
   add_test(NAME packaging COMMAND Python3::Interpreter -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/packaging.py")
   set_tests_properties(packaging PROPERTIES TIMEOUT 60)
   add_test(NAME changes COMMAND Python3::Interpreter

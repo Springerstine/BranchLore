@@ -1,0 +1,543 @@
+{
+  "name": "completeness-baseline-1d6210f5",
+  "frozen_branchlore": "1d6210f5a3b2b34e9dfa3fa84d70162d03e1bfbe",
+  "tokenizer": "o200k_base",
+  "tokenizer_note": "Counts use gpt-tokenizer 4.1.2 encoding o200k_base. This is not Grok's tokenizer.",
+  "binary": {
+    "path": "/opt/branchlore/bin/repomem",
+    "sha256": "25a51f040b02bdc1670361517f5b47fa2a67b0f4b96291c1f590d703b7de9eca",
+    "commit": "375bf4e44b662b7644d4310c47b13ad0bf69fe93",
+    "mode": "lexical_only",
+    "note": "Baked image binary. Engine sources match main 1d6210f5; Docker/docs pin files differ from 375bf4e4."
+  },
+  "repos": {
+    "BranchLore": {
+      "url": "https://github.com/Springerstine/BranchLore.git",
+      "commit": "1d6210f5a3b2b34e9dfa3fa84d70162d03e1bfbe"
+    },
+    "Meldilorn": {
+      "url": "https://github.com/Springerstine/Meldilorn.git",
+      "commit": "e941569c9ef5b94dc9d877923fdf6281ef003739"
+    },
+    "Perelandra": {
+      "url": "https://github.com/Springerstine/Perelandra.git",
+      "commit": "817326e3ff67788870d2cabd6c0485dc481aab89"
+    },
+    "ufo": {
+      "url": "https://github.com/unjs/ufo.git",
+      "commit": "f06c800d0c59f2a4a1b9ba65eb6cb61a84419be6"
+    },
+    "tomli": {
+      "url": "https://github.com/hukkin/tomli.git",
+      "commit": "43a86ade8b795c6ef9b4ec53372a607cd1ed426f"
+    }
+  },
+  "misses": [],
+  "rerecord": {
+    "id": "meldilorn-symbol",
+    "reason": "Zachary asked to correct the grant_id needle to match the source line '`apply_read` takes a grant id.' and re-record that one task.",
+    "needle": "`apply_read` takes a grant id."
+  },
+  "tasks": [
+    {
+      "id": "branchlore-orientation",
+      "repo": "BranchLore",
+      "kind": "orientation",
+      "WITHOUT": {
+        "completeness": "5/5",
+        "hits": 5,
+        "total": 5,
+        "complete": true,
+        "tokens": 25570,
+        "bytes": 100197,
+        "followup": false,
+        "missed": []
+      },
+      "WITH": {
+        "completeness": "5/5",
+        "hits": 5,
+        "total": 5,
+        "complete": true,
+        "tokens": 187369,
+        "bytes": 739602,
+        "followup": true,
+        "missed": []
+      }
+    },
+    {
+      "id": "branchlore-symbol",
+      "repo": "BranchLore",
+      "kind": "symbol",
+      "WITHOUT": {
+        "completeness": "5/5",
+        "hits": 5,
+        "total": 5,
+        "complete": true,
+        "tokens": 12989,
+        "bytes": 52765,
+        "followup": false,
+        "missed": []
+      },
+      "WITH": {
+        "completeness": "5/5",
+        "hits": 5,
+        "total": 5,
+        "complete": true,
+        "tokens": 2608,
+        "bytes": 9270,
+        "followup": false,
+        "missed": []
+      }
+    },
+    {
+      "id": "branchlore-impact",
+      "repo": "BranchLore",
+      "kind": "impact",
+      "WITHOUT": {
+        "completeness": "6/6",
+        "hits": 6,
+        "total": 6,
+        "complete": true,
+        "tokens": 29958,
+        "bytes": 121002,
+        "followup": false,
+        "missed": []
+      },
+      "WITH": {
+        "completeness": "6/6",
+        "hits": 6,
+        "total": 6,
+        "complete": true,
+        "tokens": 88123,
+        "bytes": 348181,
+        "followup": true,
+        "missed": []
+      }
+    },
+    {
+      "id": "branchlore-entrypoint",
+      "repo": "BranchLore",
+      "kind": "entrypoint",
+      "WITHOUT": {
+        "completeness": "6/6",
+        "hits": 6,
+        "total": 6,
+        "complete": true,
+        "tokens": 7906,
+        "bytes": 29580,
+        "followup": false,
+        "missed": []
+      },
+      "WITH": {
+        "completeness": "6/6",
+        "hits": 6,
+        "total": 6,
+        "complete": true,
+        "tokens": 121024,
+        "bytes": 484865,
+        "followup": true,
+        "missed": []
+      }
+    },
+    {
+      "id": "meldilorn-orientation",
+      "repo": "Meldilorn",
+      "kind": "orientation",
+      "WITHOUT": {
+        "completeness": "5/5",
+        "hits": 5,
+        "total": 5,
+        "complete": true,
+        "tokens": 4410,
+        "bytes": 14115,
+        "followup": false,
+        "missed": []
+      },
+      "WITH": {
+        "completeness": "5/5",
+        "hits": 5,
+        "total": 5,
+        "complete": true,
+        "tokens": 181582,
+        "bytes": 571555,
+        "followup": true,
+        "missed": []
+      }
+    },
+    {
+      "id": "meldilorn-symbol",
+      "repo": "Meldilorn",
+      "kind": "symbol",
+      "WITHOUT": {
+        "completeness": "5/5",
+        "hits": 5,
+        "total": 5,
+        "complete": true,
+        "tokens": 5101,
+        "bytes": 20992,
+        "followup": false,
+        "missed": []
+      },
+      "WITH": {
+        "completeness": "5/5",
+        "hits": 5,
+        "total": 5,
+        "complete": true,
+        "tokens": 3025,
+        "bytes": 10816,
+        "followup": false,
+        "missed": []
+      }
+    },
+    {
+      "id": "meldilorn-impact",
+      "repo": "Meldilorn",
+      "kind": "impact",
+      "WITHOUT": {
+        "completeness": "5/5",
+        "hits": 5,
+        "total": 5,
+        "complete": true,
+        "tokens": 15692,
+        "bytes": 60452,
+        "followup": false,
+        "missed": []
+      },
+      "WITH": {
+        "completeness": "5/5",
+        "hits": 5,
+        "total": 5,
+        "complete": true,
+        "tokens": 17668,
+        "bytes": 68143,
+        "followup": true,
+        "missed": []
+      }
+    },
+    {
+      "id": "meldilorn-entrypoint",
+      "repo": "Meldilorn",
+      "kind": "entrypoint",
+      "WITHOUT": {
+        "completeness": "5/5",
+        "hits": 5,
+        "total": 5,
+        "complete": true,
+        "tokens": 11325,
+        "bytes": 48680,
+        "followup": false,
+        "missed": []
+      },
+      "WITH": {
+        "completeness": "5/5",
+        "hits": 5,
+        "total": 5,
+        "complete": true,
+        "tokens": 114188,
+        "bytes": 482982,
+        "followup": true,
+        "missed": []
+      }
+    },
+    {
+      "id": "perelandra-orientation",
+      "repo": "Perelandra",
+      "kind": "orientation",
+      "WITHOUT": {
+        "completeness": "5/5",
+        "hits": 5,
+        "total": 5,
+        "complete": true,
+        "tokens": 3542,
+        "bytes": 9443,
+        "followup": false,
+        "missed": []
+      },
+      "WITH": {
+        "completeness": "5/5",
+        "hits": 5,
+        "total": 5,
+        "complete": true,
+        "tokens": 24936,
+        "bytes": 80885,
+        "followup": true,
+        "missed": []
+      }
+    },
+    {
+      "id": "perelandra-symbol",
+      "repo": "Perelandra",
+      "kind": "symbol",
+      "WITHOUT": {
+        "completeness": "4/4",
+        "hits": 4,
+        "total": 4,
+        "complete": true,
+        "tokens": 3327,
+        "bytes": 11518,
+        "followup": false,
+        "missed": []
+      },
+      "WITH": {
+        "completeness": "4/4",
+        "hits": 4,
+        "total": 4,
+        "complete": true,
+        "tokens": 2633,
+        "bytes": 8558,
+        "followup": false,
+        "missed": []
+      }
+    },
+    {
+      "id": "perelandra-impact",
+      "repo": "Perelandra",
+      "kind": "impact",
+      "WITHOUT": {
+        "completeness": "6/6",
+        "hits": 6,
+        "total": 6,
+        "complete": true,
+        "tokens": 12827,
+        "bytes": 45496,
+        "followup": false,
+        "missed": []
+      },
+      "WITH": {
+        "completeness": "6/6",
+        "hits": 6,
+        "total": 6,
+        "complete": true,
+        "tokens": 43728,
+        "bytes": 149090,
+        "followup": true,
+        "missed": []
+      }
+    },
+    {
+      "id": "perelandra-entrypoint",
+      "repo": "Perelandra",
+      "kind": "entrypoint",
+      "WITHOUT": {
+        "completeness": "6/6",
+        "hits": 6,
+        "total": 6,
+        "complete": true,
+        "tokens": 7875,
+        "bytes": 24165,
+        "followup": false,
+        "missed": []
+      },
+      "WITH": {
+        "completeness": "6/6",
+        "hits": 6,
+        "total": 6,
+        "complete": true,
+        "tokens": 74197,
+        "bytes": 247499,
+        "followup": true,
+        "missed": []
+      }
+    },
+    {
+      "id": "ufo-orientation",
+      "repo": "ufo",
+      "kind": "orientation",
+      "WITHOUT": {
+        "completeness": "5/5",
+        "hits": 5,
+        "total": 5,
+        "complete": true,
+        "tokens": 8925,
+        "bytes": 30544,
+        "followup": true,
+        "missed": []
+      },
+      "WITH": {
+        "completeness": "5/5",
+        "hits": 5,
+        "total": 5,
+        "complete": true,
+        "tokens": 30148,
+        "bytes": 97703,
+        "followup": true,
+        "missed": []
+      }
+    },
+    {
+      "id": "ufo-symbol",
+      "repo": "ufo",
+      "kind": "symbol",
+      "WITHOUT": {
+        "completeness": "4/4",
+        "hits": 4,
+        "total": 4,
+        "complete": true,
+        "tokens": 2953,
+        "bytes": 11182,
+        "followup": false,
+        "missed": []
+      },
+      "WITH": {
+        "completeness": "4/4",
+        "hits": 4,
+        "total": 4,
+        "complete": true,
+        "tokens": 26982,
+        "bytes": 88464,
+        "followup": true,
+        "missed": []
+      }
+    },
+    {
+      "id": "ufo-impact",
+      "repo": "ufo",
+      "kind": "impact",
+      "WITHOUT": {
+        "completeness": "5/5",
+        "hits": 5,
+        "total": 5,
+        "complete": true,
+        "tokens": 7676,
+        "bytes": 29134,
+        "followup": false,
+        "missed": []
+      },
+      "WITH": {
+        "completeness": "5/5",
+        "hits": 5,
+        "total": 5,
+        "complete": true,
+        "tokens": 7255,
+        "bytes": 27686,
+        "followup": true,
+        "missed": []
+      }
+    },
+    {
+      "id": "ufo-entrypoint",
+      "repo": "ufo",
+      "kind": "entrypoint",
+      "WITHOUT": {
+        "completeness": "5/5",
+        "hits": 5,
+        "total": 5,
+        "complete": true,
+        "tokens": 538,
+        "bytes": 1571,
+        "followup": false,
+        "missed": []
+      },
+      "WITH": {
+        "completeness": "5/5",
+        "hits": 5,
+        "total": 5,
+        "complete": true,
+        "tokens": 106325,
+        "bytes": 264926,
+        "followup": true,
+        "missed": []
+      }
+    },
+    {
+      "id": "tomli-orientation",
+      "repo": "tomli",
+      "kind": "orientation",
+      "WITHOUT": {
+        "completeness": "5/5",
+        "hits": 5,
+        "total": 5,
+        "complete": true,
+        "tokens": 8905,
+        "bytes": 31900,
+        "followup": true,
+        "missed": []
+      },
+      "WITH": {
+        "completeness": "5/5",
+        "hits": 5,
+        "total": 5,
+        "complete": true,
+        "tokens": 19271,
+        "bytes": 70612,
+        "followup": true,
+        "missed": []
+      }
+    },
+    {
+      "id": "tomli-symbol",
+      "repo": "tomli",
+      "kind": "symbol",
+      "WITHOUT": {
+        "completeness": "4/4",
+        "hits": 4,
+        "total": 4,
+        "complete": true,
+        "tokens": 6964,
+        "bytes": 27218,
+        "followup": false,
+        "missed": []
+      },
+      "WITH": {
+        "completeness": "4/4",
+        "hits": 4,
+        "total": 4,
+        "complete": true,
+        "tokens": 3518,
+        "bytes": 12251,
+        "followup": false,
+        "missed": []
+      }
+    },
+    {
+      "id": "tomli-impact",
+      "repo": "tomli",
+      "kind": "impact",
+      "WITHOUT": {
+        "completeness": "5/5",
+        "hits": 5,
+        "total": 5,
+        "complete": true,
+        "tokens": 8814,
+        "bytes": 34896,
+        "followup": false,
+        "missed": []
+      },
+      "WITH": {
+        "completeness": "5/5",
+        "hits": 5,
+        "total": 5,
+        "complete": true,
+        "tokens": 12195,
+        "bytes": 48257,
+        "followup": true,
+        "missed": []
+      }
+    },
+    {
+      "id": "tomli-entrypoint",
+      "repo": "tomli",
+      "kind": "entrypoint",
+      "WITHOUT": {
+        "completeness": "4/4",
+        "hits": 4,
+        "total": 4,
+        "complete": true,
+        "tokens": 3997,
+        "bytes": 14950,
+        "followup": false,
+        "missed": []
+      },
+      "WITH": {
+        "completeness": "4/4",
+        "hits": 4,
+        "total": 4,
+        "complete": true,
+        "tokens": 21352,
+        "bytes": 79967,
+        "followup": true,
+        "missed": []
+      }
+    }
+  ]
+}
