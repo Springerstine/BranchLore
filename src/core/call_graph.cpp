@@ -863,8 +863,9 @@ int row_hop(const json::object& row) {
 }
 
 // Stop as soon as the packet fits. Order: indirect text, mentions after the
-// first 6, those 6 cut to path:line, indirect rows, direct row text and
-// confidence, the first 6 mentions, then direct rows. Signature leaves last.
+// first 6, those 6 cut to path:line, indirect rows, confidence on direct rows,
+// the first 6 mentions, direct row text, then direct rows. Signature leaves
+// last. Direct text stays after confidence because it carries the call line.
 // New rows leave before existing rows. Every removed row is counted.
 // callers stays a list, including [].
 void fit_graph_packet(json::object& packet, int64_t budget, size_t keep_callers, size_t keep_callees) {
@@ -933,7 +934,7 @@ void fit_graph_packet(json::object& packet, int64_t budget, size_t keep_callers,
     drop_indirect_rows("callees", keep_callees, false);
     if (!over()) return;
 
-    auto drop_direct_fields = [&] {
+    auto drop_direct_field = [&](string_view field) {
         for (string_view key : {"callers", "callees"}) {
             if (!packet.contains(key) || !packet.at(key).is_array()) continue;
             for (auto& item : packet.at(key).as_array()) {
@@ -941,16 +942,17 @@ void fit_graph_packet(json::object& packet, int64_t budget, size_t keep_callers,
                 if (!item.is_object()) continue;
                 auto& row = item.as_object();
                 if (row_hop(row) > 1) continue;
-                row.erase("text");
-                if (!over()) return;
-                row.erase("confidence");
+                row.erase(string(field));
             }
         }
     };
-    drop_direct_fields();
+    drop_direct_field("confidence");
     if (!over()) return;
 
     drop_mentions_after(0);
+    if (!over()) return;
+
+    drop_direct_field("text");
     if (!over()) return;
 
     auto drop_new_rows = [&](string_view key, size_t keep) {
@@ -1263,8 +1265,10 @@ void attach_graph_impact(json::object& packet, Database& db, const Inventory& in
 
     auto callers = graph_callers(db, inv, symbol, file, hops);
     auto callees = graph_callees(db, inv, symbol, file, hops);
-    note_omitted(packet, "callers", cap_rows(callers));
-    note_omitted(packet, "callees", cap_rows(callees));
+    // Count the graph cap only when that list will supply the packet. A nonempty
+    // query-time list is only enriched, and impact already counted its own cap.
+    const size_t callers_dropped = cap_rows(callers);
+    const size_t callees_dropped = cap_rows(callees);
 
     enrich_existing(packet.at("callers").as_array(), callers);
     enrich_existing(packet.at("callees").as_array(), callees);
@@ -1284,11 +1288,13 @@ void attach_graph_impact(json::object& packet, Database& db, const Inventory& in
     // Fill from the stored graph when the query-time walk found nothing. Extra rows
     // would change existing impact lists that tests pin. Keep the query-time order.
     if (packet.at("callers").as_array().empty()) {
+        note_omitted(packet, "callers", callers_dropped);
         merge_rows(packet.at("callers").as_array(), callers);
         rank_rows(packet.at("callers").as_array());
         note_omitted(packet, "callers", cap_rows(packet.at("callers").as_array()));
     }
     if (packet.at("callees").as_array().empty()) {
+        note_omitted(packet, "callees", callees_dropped);
         merge_rows(packet.at("callees").as_array(), callees);
         rank_rows(packet.at("callees").as_array());
         note_omitted(packet, "callees", cap_rows(packet.at("callees").as_array()));

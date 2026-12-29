@@ -293,8 +293,8 @@ build/repomem task_context --root "$repo" --query 'ADR slice design' --budget-by
 slices, Markdown or ADR heading sections, direct callers of the top code symbol,
 related tests, a short `why` on each entry, and `*_omitted` counts. `callers` is
 always a list, including `[]` when none were found. Optional lists such as
-`callees` appear when the stored call graph has them. Callers are ordered with
-`confidence=exact` before `name-only`, then by hop. Planning words such as plan,
+`callees` appear when the stored call graph has them. Callers already in the
+packet keep their order, and new graph callers are appended after them. Planning words such as plan,
 design, slice, PR, ADR and spec raise Markdown sections. A pure code query still
 prefers definitions. When the packet is cut to the budget, `next` holds
 continuation handles, new graph fields are dropped first, and any remaining cut
@@ -344,9 +344,9 @@ the graph has them. New graph callers are appended after callers already in the 
 Optional fields are `signature`, `text`, `mentions`, `confidence`, and `call_graph_limit`.
 A file larger than the parse cap is skipped for the stored graph and sets
 `call_graph_limit`. Budget trim stops as soon as the packet fits, in this order: indirect
-row text, mentions after the first 6, those 6 cut to path and line, indirect rows, direct
-row text and confidence, the first 6 mentions, then direct rows. Signature leaves last.
-`call_graph_limit` stays through that trim.
+row text, mentions after the first 6, those 6 cut to path and line, indirect rows,
+confidence on direct rows, the first 6 mentions, direct row text, then direct rows.
+Signature leaves last. `call_graph_limit` stays through that trim.
 
 For a link by key, `reason` says what was found:
 

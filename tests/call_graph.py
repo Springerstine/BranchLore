@@ -222,24 +222,41 @@ class CallGraph(ProjectTest):
         self.assertIn("signature", wide)
         self.assertTrue(any(row.get("hop") == 1 and row.get("text") for row in wide["callers"]), wide)
         self.assertGreater(len(wide.get("mentions") or []), 6, wide)
+        def cut(packet):
+            if len(packet.get("mentions") or []) < len(wide.get("mentions") or []):
+                return True
+            if any("text" not in row for row in packet.get("mentions") or []):
+                return True
+            if any(row.get("hop", 1) > 1 and "text" not in row for row in packet["callers"]):
+                return True
+            return any(row.get("hop", 1) == 1 and "confidence" not in row for row in packet["callers"])
+
         tight = None
         for budget in range(900, 4096, 50):
             result = self.run_cli("impact", "--symbol", "helper", "--path", "app.py", "--hops", "2", "--budget-bytes", str(budget))
             if result.returncode:
                 continue
             packet = json.loads(result.stdout)
-            if packet.get("signature") and any(row.get("hop") == 1 and "helper()" in row.get("text", "") for row in packet["callers"]):
-                if not packet.get("mentions") or all(set(row) <= {"path", "line"} or "text" not in row for row in packet["mentions"][:6]):
-                    tight = packet
-                    break
-                if len(packet.get("mentions") or []) <= 6:
-                    tight = packet
-                    break
-        self.assertIsNotNone(tight, "no budget kept signature and direct call text")
+            direct = [row for row in packet["callers"] if row.get("hop", 1) == 1]
+            if not packet.get("signature") or not any("helper()" in row.get("text", "") for row in direct):
+                continue
+            if not cut(packet):
+                continue
+            # Confidence leaves before direct text. A row that still has confidence still has its call line.
+            if any("confidence" in row and "text" not in row for row in direct):
+                continue
+            # Mentions after the first 6 leave before the remaining mentions lose their text.
+            mentions = packet.get("mentions") or []
+            if len(mentions) > 6 and any("text" not in row for row in mentions):
+                continue
+            tight = packet
+            break
+        self.assertIsNotNone(tight, "no budget cut the packet while keeping signature and direct call text")
         self.assertIn("callers", tight)
         self.assertIsInstance(tight["callers"], list)
         self.assertIn("signature", tight)
-        self.assertTrue(any(row.get("hop") == 1 and "helper()" in row.get("text", "") for row in tight["callers"]), tight)
+        self.assertTrue(any(row.get("hop", 1) == 1 and "helper()" in row.get("text", "") for row in tight["callers"]), tight)
+        self.assertTrue(cut(tight), tight)
         if tight.get("complete") is False:
             omitted = sum(value for key, value in tight.items() if key.endswith("_omitted"))
             self.assertGreater(omitted, 0, tight)
