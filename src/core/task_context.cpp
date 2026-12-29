@@ -9,9 +9,11 @@
 #include <algorithm>
 #include <cctype>
 #include <cstdint>
+#include <functional>
 #include <map>
 #include <set>
 #include <tuple>
+#include <unordered_set>
 
 namespace lore {
 using json::array;
@@ -226,14 +228,32 @@ bool crate_name(string_view text) {
     return true;
 }
 
-void note_module(array& modules, std::set<string>& omitted, string_view name) {
+constexpr size_t most_omitted_names = 64;
+
+struct OmittedNames {
+    std::set<string> stored;
+    std::unordered_set<uint64_t> extra;
+    void add(string_view name) {
+        if (name.empty()) return;
+        string key(name);
+        if (stored.contains(key)) return;
+        const auto hashed = std::hash<string>{}(key);
+        if (extra.contains(hashed)) return;
+        if (stored.size() < most_omitted_names) stored.emplace(std::move(key));
+        else extra.insert(hashed);
+    }
+    size_t size() const { return stored.size() + extra.size(); }
+    bool empty() const { return stored.empty() && extra.empty(); }
+};
+
+void note_module(array& modules, OmittedNames& omitted, string_view name) {
     for (const auto& item : modules)
         if (item.is_string() && item.as_string() == name) return;
-    if (modules.size() >= 24) omitted.emplace(name);
+    if (modules.size() >= 24) omitted.add(name);
     else add_unique(modules, name);
 }
 
-void collect_modules(string_view text, array& modules, std::set<string>& omitted) {
+void collect_modules(string_view text, array& modules, OmittedNames& omitted) {
     string current;
     auto flush = [&] {
         const bool dir = current.ends_with('/') && current.find('.') == string::npos && current.size() >= 3;
@@ -503,7 +523,7 @@ object task_context(Database& db, const Inventory& inv, const object& args) {
     std::vector<string> arch_candidates;
     string readme_text, readme_file;
     size_t definition_total = 0, section_total = 0, file_total = 0, scanned = 0;
-    std::set<string> modules_left, subsystems_left;
+    OmittedNames modules_left, subsystems_left;
     bool skipped_for_cap = false;
     for (const auto& [path, text] : inv.files) {
         if (text.size() > most_source - scanned) {
@@ -517,7 +537,7 @@ object task_context(Database& db, const Inventory& inv, const object& args) {
                 for (const auto& item : subsystems)
                     if (item.is_string() && item.as_string() == name) return;
                 if (subsystems.size() >= 32) {
-                    subsystems_left.emplace(name);
+                    subsystems_left.add(name);
                     return;
                 }
                 subsystems.emplace_back(string(name));
@@ -813,6 +833,16 @@ object task_context(Database& db, const Inventory& inv, const object& args) {
                                                 packet.contains("modules")));
         if (!progressed) throw Error("budget_too_small");
         packet["more"] = more_handle(inv.snapshot, query, next_files, next_defs, next_secs);
+        auto note_removed = [&](string_view key) {
+            const auto note = string(key) + "_omitted";
+            int64_t prior = 0;
+            if (packet.contains(note)) {
+                const auto& value = packet.at(note);
+                prior = value.is_int64() ? value.as_int64() : static_cast<int64_t>(value.to_number<uint64_t>());
+            }
+            packet[note] = prior + 1;
+            packet["complete"] = false;
+        };
         auto drop_overview = [&] {
             if (!(packet.contains("architecture") || packet.contains("modules") || packet.contains("readme")))
                 return false;
@@ -838,12 +868,14 @@ object task_context(Database& db, const Inventory& inv, const object& args) {
                 if (entry && key == "files") break;
                 if (!packet.contains(key) || packet.at(key).as_array().empty()) continue;
                 packet.at(key).as_array().pop_back();
+                note_removed(key);
                 dropped = true;
                 break;
             }
             if (!dropped && entry) dropped = drop_overview();
             if (!dropped && entry && packet.contains("files") && !packet.at("files").as_array().empty()) {
                 packet.at("files").as_array().pop_back();
+                note_removed("files");
                 dropped = true;
             }
             if (!dropped && !entry) dropped = drop_overview();
@@ -926,6 +958,11 @@ object task_context(Database& db, const Inventory& inv, const object& args) {
         drop_tail(packet, "sections", budget);
         drop_tail(packet, "files", budget);
         refresh_more();
+        recount("files", remain_files);
+        recount("definitions", std::max(remain_defs, definition_total > page.definitions ? definition_total - page.definitions : 0));
+        recount("sections", std::max(remain_secs, section_total > page.sections ? section_total - page.sections : 0));
+        recount("callers", caller_remain());
+        recount("tests", test_total);
         packet["complete"] = false;
         if (!fits(packet, budget)) throw Error("budget_too_small");
     }

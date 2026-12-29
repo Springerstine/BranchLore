@@ -34,7 +34,14 @@ int main() {
     check(!entrypoint_query("get_user"), "code query is not an entry point");
     check(!entrypoint_query("entry_count"), "entry_count is not an entry point");
     check(entrypoint_query("entry point"), "entry as a word is an entry point");
+    check(entry_word_query("main entry"), "entry-word query");
+    check(!entry_word_query("get_user"), "code query is not an entry-word query");
+    check(query_names_file("CHANGELOG.md main entry", "CHANGELOG.md"), "basename names the file");
+    check(query_names_file("src/main.cpp main", "src/main.cpp"), "path names the file");
+    check(query_names_file("core main entry", "src/core/rank.cpp"), "path segment names the file");
+    check(!query_names_file("myapp.py main entry", "app.py"), "basename is not a raw substring");
+    check(!query_names_file("main entry", "src/main.cpp"), "entry word is not the basename");
     if (failed) return 1;
-    std::cout << "14 ok\n";
+    std::cout << "21 ok\n";
     return 0;
 }

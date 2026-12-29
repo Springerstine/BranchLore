@@ -705,15 +705,12 @@ std::vector<const Span*> select(Index& index, const Request& req, const Inventor
             const auto path = file.path;
             const auto slash = path.rfind('/');
             const auto name = slash == string_view::npos ? path : path.substr(slash + 1);
+            const auto folded_name = lower(string(name));
             const bool low = name == "CHANGELOG.md" || name == "package-lock.json" || name == "yarn.lock" ||
                              name == "pnpm-lock.yaml" || name == "Cargo.lock" || path.starts_with("test/") ||
                              path.starts_with("tests/") || path.find("/fixture/") != string_view::npos ||
                              path.find("/fixtures/") != string_view::npos;
-            const auto folded_query = lower(string(req.task));
-            const auto folded_path = lower(string(path));
-            const auto folded_name = lower(string(name));
-            const bool named_file = folded_query.find(folded_path) != string::npos ||
-                                    folded_query.find(folded_name) != string::npos;
+            const bool named_file = query_names_file(req.task, path);
             if (low && !(req.compact && entry_word_query(req.task) && named_file)) {
                 file.score *= 0.2;
                 file.top = std::max(1, file.top / 5);
@@ -743,15 +740,12 @@ std::vector<const Span*> select(Index& index, const Request& req, const Inventor
         }
     }
     if (req.compact && entry_word_query(req.task)) {
-        const auto folded_query = lower(string(req.task));
         for (auto& file : files) {
             const auto path = file.path;
             const auto slash = path.rfind('/');
             const auto name = slash == string_view::npos ? path : path.substr(slash + 1);
-            const auto folded_path = lower(string(path));
             const auto folded_name = lower(string(name));
-            const bool named_file = folded_query.find(folded_path) != string::npos ||
-                                    folded_query.find(folded_name) != string::npos;
+            const bool named_file = query_names_file(req.task, path);
             if (named_file) {
                 file.score += 100;
                 file.top += 100;
@@ -870,20 +864,13 @@ std::vector<const Span*> select(Index& index, const Request& req, const Inventor
             Span{file->path, file->raw(line), {}, file->lines[line].number, {}, file->source}));
     }
     if (!hybrid || entrypoint_query(req.task)) {
-        if (req.compact && entry_word_query(req.task)) {
+        if (req.compact && entry_word_query(req.task) && req.focus.empty()) {
             constexpr size_t entry_file_cap = 6;
-            const auto folded_query = lower(string(req.task));
-            auto named_file = [&](string_view path) {
-                const auto folded_path = lower(string(path));
-                const auto slash = folded_path.rfind('/');
-                const auto base = slash == string::npos ? folded_path : folded_path.substr(slash + 1);
-                return folded_query.find(folded_path) != string::npos || folded_query.find(base) != string::npos;
-            };
             std::vector<string> kept;
             std::vector<const Span*> capped_spans;
             size_t dropped = 0, unnamed = 0;
             for (auto* span : selected) {
-                const bool named_file_hit = named_file(span->path);
+                const bool named_file_hit = query_names_file(req.task, span->path);
                 const bool already = std::ranges::find(kept, span->path) != kept.end();
                 if (!already && !named_file_hit && unnamed >= entry_file_cap) {
                     ++dropped;
@@ -946,20 +933,13 @@ std::vector<const Span*> select(Index& index, const Request& req, const Inventor
                 Span{file.path, file.raw(static_cast<int>(i)), {}, file.lines[i].number, {}, file.source}));
         }
     }
-    if (req.compact && entry_word_query(req.task)) {
+    if (req.compact && entry_word_query(req.task) && req.focus.empty()) {
         constexpr size_t entry_file_cap = 6;
-        const auto folded_query = lower(string(req.task));
-        auto named_file = [&](string_view path) {
-            const auto folded_path = lower(string(path));
-            const auto slash = folded_path.rfind('/');
-            const auto base = slash == string::npos ? folded_path : folded_path.substr(slash + 1);
-            return folded_query.find(folded_path) != string::npos || folded_query.find(base) != string::npos;
-        };
         std::vector<string> kept;
         std::vector<const Span*> capped_spans;
         size_t dropped = 0, unnamed = 0;
         for (auto* span : selected) {
-            const bool named_file_hit = named_file(span->path);
+            const bool named_file_hit = query_names_file(req.task, span->path);
             const bool already = std::ranges::find(kept, span->path) != kept.end();
             if (!already && !named_file_hit && unnamed >= entry_file_cap) {
                 ++dropped;

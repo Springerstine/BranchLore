@@ -534,6 +534,88 @@ class TaskContext(ProjectTest):
         self.assertGreater(packet.get("sections_omitted", 0), 0, packet)
         self.assertIs(packet.get("complete"), False, packet)
 
+    def test_plain_text_retry_stays_in_budget_or_refuses(self):
+        body = "".join(f"def item_{i:02d}():\n    return {i}\n\n" for i in range(24))
+        self.write("many.py", body)
+        reply, = self.session([("tools/call", {"name": "task_context", "arguments": {
+            "query": "item", "plain_text": True, "budget": {"bytes": 900}}})])
+        if "error" in reply:
+            self.assertEqual(reply["error"]["data"]["error"], "budget_too_small", reply)
+        else:
+            texts = [item["text"] for item in reply["result"]["content"]]
+            self.assertLessEqual(sum(len(text.encode()) for text in texts), 900, texts)
+            packet = json.loads(texts[0])
+            self.assertTrue(packet.get("definitions"), packet)
+        tiny, = self.session([("tools/call", {"name": "task_context", "arguments": {
+            "query": "item", "plain_text": True, "budget": {"bytes": 256}}})])
+        self.assertIn("error", tiny, tiny)
+        self.assertEqual(tiny["error"]["data"]["error"], "budget_too_small", tiny)
+
+    def test_omitted_name_storage_stays_bounded(self):
+        for i in range(90):
+            self.write(f"crate-{i:03}/a.py", "value = 1\n")
+            self.write(f"crate-{i:03}/b.py", "value = 2\n")
+        packet = self.cli("task_context", "--query", "architecture overview", "--budget-bytes", "16384")
+        self.assertEqual(len(packet.get("modules", [])), 24, packet)
+        self.assertEqual(packet.get("modules_omitted"), 66, packet)
+        self.assertEqual(packet.get("subsystems_omitted"), 58, packet)
+
+    def test_refresh_more_recounts_removed_rows(self):
+        body = "".join(f"def item_{i:02d}():\n    return {i}\n\n" for i in range(24))
+        self.write("many.py", body)
+        first = self.cli("task_context", "--query", "item", "--budget-bytes", "700")
+        kept = len(first.get("definitions", []))
+        omitted = first.get("definitions_omitted", 0)
+        self.assertEqual(kept + omitted, 24, first)
+        if first.get("complete") is True:
+            self.assertNotIn("more", first)
+            self.assertFalse(any(key.endswith("_omitted") for key in first), first)
+        else:
+            self.assertTrue(first.get("more") or omitted, first)
+            self.assertIs(first.get("complete"), False, first)
+        seen = kept
+        packet = first
+        for _ in range(24):
+            if not packet.get("more"):
+                break
+            packet = self.cli("task_context", "--query", "item", "--more", packet["more"], "--budget-bytes", "700")
+            seen += len(packet.get("definitions", []))
+            if packet.get("complete") is True:
+                self.assertNotIn("more", packet)
+                self.assertFalse(any(key.endswith("_omitted") for key in packet), packet)
+        self.assertEqual(seen, 24, packet)
+        self.assertIs(packet.get("complete"), True, packet)
+
+    def test_focus_returns_a_capped_compact_line(self):
+        self.write("src/main.cpp", "int main() { return 0; } // entry\n")
+        for i in range(8):
+            self.write(f"src/extra_{i}.cpp", f"int entry_{i}() {{ return {i}; }} // entry main\n")
+        packet = self.cli("context", "--task", "main entry", "--compact", "--grouped", "--budget-bytes", "8192")
+        cited = []
+        current = None
+        for row in packet["rows"]:
+            if len(row) == 3:
+                current = row[0]
+            if current not in cited:
+                cited.append(current)
+        missing = [f"src/extra_{i}.cpp" for i in range(8) if f"src/extra_{i}.cpp" not in cited]
+        self.assertTrue(missing, packet)
+        focused = self.cli(
+            "context", "--task", "main entry", "--compact", "--grouped",
+            "--focus", f"{missing[0]}:1", "--budget-bytes", "8192")
+        self.assertEqual(focused["rows"][0][0], missing[0], focused)
+        tight = self.run_cli("context", "--task", "main entry", "--compact", "--budget-bytes", "280")
+        if tight.returncode == 0:
+            self.assertLessEqual(len(tight.stdout), 280, tight.stdout)
+            packed = json.loads(tight.stdout)
+            self.assertGreaterEqual(packed.get("omitted", 0), 0, packed)
+
+    def test_named_file_match_is_not_a_raw_substring(self):
+        self.write("app.py", "int main() { return 0; } // entry\n")
+        self.write("myapp.py", "int main() { return 1; } // entry\n")
+        packet = self.cli("context", "--task", "myapp.py main entry", "--compact", "--budget-bytes", "8192")
+        self.assertEqual(packet["lines"][0][0], "myapp.py", packet)
+
 
 if __name__ == "__main__":
     unittest.main()

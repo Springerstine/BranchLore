@@ -363,13 +363,18 @@ object invoke(const Project& project, Call& call, Quoted& quoted) {
                 walk(walk, packet, {});
                 return plain;
             };
+            const bool read_op = op != "propose";
             int64_t packet_budget = budget;
+            int retries = 0;
+            constexpr int most_plain_retries = 4;
             for (;;) {
                 string plain = plain_item(result);
                 content = packet_content(result);
                 if (plain.find('\n') != plain.size() - 1)
                     content.insert(content.begin() + 1, object{{"type", "text"}, {"text", plain}});
                 if (content_bytes(content) <= static_cast<size_t>(budget) || packet_budget <= 256) break;
+                if (!read_op || retries >= most_plain_retries) break;
+                ++retries;
                 const auto over = static_cast<int64_t>(content_bytes(content) - static_cast<size_t>(budget));
                 packet_budget = std::max<int64_t>(256, packet_budget - std::max<int64_t>(64, over));
                 call.args["budget"] = object{{"bytes", packet_budget}};
@@ -387,6 +392,8 @@ object invoke(const Project& project, Call& call, Quoted& quoted) {
                     text.erase(cut);
                 }
             }
+            if (content_bytes(packet_content(result)) > static_cast<size_t>(budget))
+                throw Error("budget_too_small");
         }
         return {{"result", object{
             {"content", std::move(content)},
