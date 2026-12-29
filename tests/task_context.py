@@ -53,7 +53,7 @@ class TaskContext(ProjectTest):
         self.assertTrue(planning["sections"])
         self.assertEqual(planning["sections"][0]["path"], "docs/adr.md")
         code = self.cli("task_context", "--query", "get_user")
-        self.assertEqual(code["query_kind"], "code")
+        self.assertEqual(code["query_kind"], "symbol")
         self.assertEqual(code["definitions"][0]["name"], "get_user")
         self.assertEqual(self.call("task_context", query="ADR slice design")["sections"][0]["path"], "docs/adr.md")
 
@@ -147,7 +147,14 @@ class TaskContext(ProjectTest):
         packet = self.cli("task_context", "--query", "item", "--budget-bytes", "16384")
         self.assertEqual(len(packet["definitions"]), 32)
         self.assertEqual(packet["definitions_omitted"], 8)
+        self.assertIs(packet.get("complete"), False)
         self.assertEqual(self.call("task_context", query="item", budget={"bytes": 16384})["definitions_omitted"], 8)
+        tight = self.run_cli("task_context", "--query", "item", "--budget-bytes", "4096")
+        self.assertEqual(tight.returncode, 0, tight.stderr)
+        cut = json.loads(tight.stdout)
+        self.assertTrue(cut.get("definitions_omitted") or cut.get("more"))
+        self.assertIs(cut.get("complete"), False)
+        self.assertLessEqual(len(tight.stdout), 4096)
         headings = "".join(f"# Head {i:02d}\nshared heading text\n\n" for i in range(40))
         self.write("docs/heads.md", headings)
         sections = self.cli("task_context", "--query", "Head", "--budget-bytes", "16384")
@@ -161,12 +168,15 @@ class TaskContext(ProjectTest):
         self.write("app/meldi-core/src/lib.rs", "pub fn helper() {}\n")
         self.write("src/core/engine.cpp", "void architecture_index() {}\n")
         packet = self.cli("task_context", "--query", "main subsystems crates architecture")
-        self.assertEqual(packet["query_kind"], "mixed")
+        self.assertEqual(packet["query_kind"], "orientation")
         blob = json.dumps(packet)
         self.assertIn("meldi-core", blob)
         self.assertIn("meldi-shell", blob)
         self.assertIn("docs/", blob)
         self.assertIn("meldi-core", packet.get("modules", []))
+        self.assertNotIn("human-reviewed", packet.get("modules", []))
+        if packet.get("definitions_omitted") or packet.get("sections_omitted") or packet.get("more"):
+            self.assertIs(packet.get("complete"), False)
         self.assertTrue(packet.get("architecture", {}).get("subsystems"))
         self.assertEqual(packet.get("readme", {}).get("path"), "README.md")
         self.assertTrue(packet.get("modules"))
@@ -193,6 +203,49 @@ class TaskContext(ProjectTest):
         self.assertIn("serial: yes", blob)
         self.assertIn("op->name == \\\"mcp\\\"", blob)
 
+    def test_entrypoint_ranks_query_files_and_handler_lines(self):
+        self.write("CMakeLists.txt", "add_executable(repomem src/cli/main.cpp)\n")
+        self.write(
+            "src/cli/main.cpp",
+            "int cli() {\n"
+            "    auto folder = home / \".local/share/branchlore\";\n"
+            + "".join(f"    int pad_{i} = {i};\n" for i in range(16))
+            + "    if (op->name == \"setup\") return 1;\n"
+            "    if (op->name == \"mcp\") return serve();\n"
+            "    return 0;\n"
+            "}\n",
+        )
+        self.write("app/meldi-core/Cargo.toml", "[package]\nname = \"meldi-core\"\n")
+        self.write("app/meldi-store/Cargo.toml", "[package]\nname = \"meldi-store\"\n")
+        self.write("app/meldi-ui/Cargo.toml", "[package]\nname = \"meldi-ui\"\n")
+        self.write("app/meldi-shell/Cargo.toml", "[package]\nname = \"meldi-shell\"\n")
+        self.write("app/Cargo.toml", "[workspace]\nmembers = [\"meldi-shell\"]\n")
+        self.write(
+            "app/meldi-shell/src/main.rs",
+            "fn main() {\n    run_shell();\n}\n"
+            + "".join(f"fn pad_{i}() {{}}\n" for i in range(16))
+            + "fn fail_startup() {\n    let _ = \"meldi_core\";\n}\n",
+        )
+        self.write("spikes/s1-laya/src/main.rs", "fn main() {\n    spike();\n}\n")
+        self.write("rust-toolchain.toml", "[toolchain]\nchannel = \"1.100.1\"\n")
+        handler = self.cli("task_context", "--query", "CMakeLists mcp.json install-branchlore entry point")
+        main_rows = [row for row in handler.get("files", []) if row["path"] == "src/cli/main.cpp"]
+        self.assertTrue(main_rows)
+        self.assertIn("op->name == \"mcp\"", main_rows[0]["text"])
+        ranked = self.cli("task_context", "--query", "meldi-shell main rust-toolchain entry point")
+        paths = [row["path"] for row in ranked.get("files", [])]
+        self.assertIn("rust-toolchain.toml", paths)
+        self.assertIn("app/meldi-shell/src/main.rs", paths)
+        self.assertIn("app/meldi-shell/Cargo.toml", paths)
+        self.assertIn("app/Cargo.toml", paths)
+        self.assertLess(paths.index("rust-toolchain.toml"), paths.index("spikes/s1-laya/src/main.rs"))
+        self.assertLess(paths.index("app/meldi-shell/src/main.rs"), paths.index("spikes/s1-laya/src/main.rs"))
+        self.assertLess(paths.index("app/meldi-shell/Cargo.toml"), paths.index("app/meldi-core/Cargo.toml"))
+        shell = [row for row in ranked.get("files", []) if row["path"] == "app/meldi-shell/src/main.rs"]
+        self.assertTrue(shell)
+        self.assertIn("fn main()", shell[0]["text"])
+        self.assertNotIn("fail_startup", shell[0]["text"])
+
     def test_more_continues_omitted_items(self):
         body = "".join(f"def item_{i:02d}():\n    return {i}\n\n" for i in range(24))
         self.write("many.py", body)
@@ -201,6 +254,7 @@ class TaskContext(ProjectTest):
         if not first.get("more"):
             self.skipTest("packet kept every hit")
         self.assertLessEqual(len(first["more"]), 24)
+        self.assertIs(first.get("complete"), False)
         second = self.cli("task_context", "--query", "item", "--more", first["more"], "--budget-bytes", "900")
         first_names = {row["name"] for row in first.get("definitions", [])}
         second_names = {row["name"] for row in second.get("definitions", [])}

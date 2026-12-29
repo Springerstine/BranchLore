@@ -179,6 +179,10 @@ void collect_modules(string_view text, array& modules) {
     auto flush = [&] {
         const bool dir = current.ends_with('/') && current.find('.') == string::npos && current.size() >= 3;
         if (dir) add_unique(modules, current);
+        if (current.find('/') == string::npos) {
+            current.clear();
+            return;
+        }
         string_view piece = current;
         while (!piece.empty()) {
             const auto slash = piece.find('/');
@@ -317,14 +321,17 @@ object file_row(string_view path, string_view text, string_view kind, const std:
             auto end = rest.find('\n');
             auto line = rest.substr(0, end);
             const auto folded_line = folded(line);
-            const int need = line_need(line, terms);
+            int need = line_need(line, terms);
+            const bool handler = folded_line.find("fn main") != string::npos || folded_line.find("int main") != string::npos ||
+                                 folded_line.find("fn _start") != string::npos || folded_line.find("__all__") != string::npos ||
+                                 folded_line.find("op->name == \"mcp\"") != string::npos ||
+                                 folded_line.find("handler(") != string::npos;
+            if (kind == "entry" && handler) need += 100;
             if (need > best) {
                 best = need;
                 best_line = number;
             }
-            if (!fallback && (folded_line.find("main") != string::npos || folded_line.find("mcp") != string::npos ||
-                              folded_line.find("__all__") != string::npos || folded_line.find("_start") != string::npos))
-                fallback = number;
+            if (!fallback && handler) fallback = number;
             if (end == string_view::npos) break;
             rest.remove_prefix(end + 1);
         }
@@ -385,6 +392,14 @@ object task_context(Database& db, const Inventory& inv, const object& args) {
                 const auto second = path.find('/', 4);
                 if (second != string::npos) add_unique(subsystems, string_view(path).substr(0, second));
             }
+            string_view piece = path;
+            while (!piece.empty()) {
+                const auto slash = piece.find('/');
+                const auto part = slash == string_view::npos ? piece : piece.substr(0, slash);
+                if (crate_name(part)) add_unique(modules, part);
+                if (slash == string_view::npos) break;
+                piece = piece.substr(slash + 1);
+            }
             if (arch_files.size() < 8 && !skip_auto_path(path) &&
                 (config_path(path) || entry_path(path) || (mixed && named_source(path, terms))))
                 add_unique(arch_files, path);
@@ -440,6 +455,7 @@ object task_context(Database& db, const Inventory& inv, const object& args) {
             if (entry && (entry_path(path) || config_path(path))) score += 90;
             if (mixed && (readme_path(path) || term_hits(path, terms))) score += 20;
             if (mixed && score < 40 && !term_hits(item.name, terms) && !term_hits(path, terms)) score -= 30;
+            if (mixed && !term_hits(item.name, terms) && !term_hits(path, terms)) continue;
             if (score < 20) continue;
             ++definition_total;
             string why = query == item.name ? "exact_name" : "name_match";
@@ -460,17 +476,44 @@ object task_context(Database& db, const Inventory& inv, const object& args) {
     sort_hits(code);
     sort_hits(docs);
     refresh_parsed(inv, code);
-    std::ranges::sort(files, [](const json::value& a, const json::value& b) {
+    std::ranges::sort(files, [&](const json::value& a, const json::value& b) {
         const auto& left = a.as_object();
         const auto& right = b.as_object();
+        const auto left_path = string(left.at("path").as_string());
+        const auto right_path = string(right.at("path").as_string());
+        auto file_score = [&](string_view path) {
+            int score = term_hits(file_name(path), terms) * 30 + term_hits(path, terms) * 10 + (entry_path(path) ? 8 : 0);
+            if (path == "Cargo.toml" || path == "app/Cargo.toml" || path == "CMakeLists.txt" || path == "package.json" ||
+                path == "pyproject.toml")
+                score += 80;
+            if (path.starts_with("spikes/")) score -= 40;
+            static constexpr string_view generic[] = {"main", "entry", "point", "rust", "toolchain", "package",
+                                                      "install", "json", "mcp", "unbuild", "cmakelists", "index"};
+            int distinctive = 0;
+            for (const auto& term : terms) {
+                bool skip = false;
+                for (auto word : generic)
+                    if (term == word) skip = true;
+                if (!skip && folded(path).find(term) != string::npos) ++distinctive;
+            }
+            score += distinctive * 40;
+            return score;
+        };
+        const int left_score = file_score(left_path);
+        const int right_score = file_score(right_path);
+        if (left_score != right_score) return left_score > right_score;
         const bool left_config = left.at("kind").as_string() == "config";
         const bool right_config = right.at("kind").as_string() == "config";
         if (left_config != right_config) return left_config;
-        return string(left.at("path").as_string()) < string(right.at("path").as_string());
+        return left_path < right_path;
     });
 
     auto packet = begin_packet(inv, budget);
-    packet["query_kind"] = planning ? "planning" : entry ? "entrypoint" : ident_query(query) ? "code" : mixed ? "mixed" : "code";
+    const auto folded_query = folded(query);
+    const bool orientation = mixed && !entry && (folded_query.find("architecture") != string::npos ||
+                                                 folded_query.find("subsystem") != string::npos ||
+                                                 folded_query.find("crates") != string::npos);
+    packet["query_kind"] = planning ? "planning" : entry ? "entrypoint" : ident_query(query) ? "symbol" : orientation ? "orientation" : mixed ? "mixed" : "code";
     if (skipped_for_cap) {
         packet["gaps"] = array{"extraction_limit"};
         auto& coverage = packet.at("coverage").as_object();
@@ -607,6 +650,21 @@ object task_context(Database& db, const Inventory& inv, const object& args) {
     if (shown < ranked && !packet.contains("more") && fits(packet, budget)) {
         packet["more"] = more_handle(inv.snapshot, shown);
         if (!fits(packet, budget)) packet.erase("more");
+    }
+    bool cut = shown < ranked;
+    for (const auto& [key, value] : packet)
+        if (key.ends_with("_omitted")) cut = true;
+    if (cut) packet["complete"] = false;
+    if (!fits(packet, budget)) {
+        packet.erase("more");
+        packet.erase("next");
+        drop_tail(packet, "tests", budget);
+        drop_tail(packet, "callers", budget);
+        drop_tail(packet, "definitions", budget);
+        drop_tail(packet, "sections", budget);
+        drop_tail(packet, "files", budget);
+        if (cut) packet["complete"] = false;
+        if (!fits(packet, budget)) throw Error("budget_too_small");
     }
     return packet;
 }
