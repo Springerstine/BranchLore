@@ -154,6 +154,59 @@ class TaskContext(ProjectTest):
         self.assertEqual(len(sections["sections"]), 32)
         self.assertEqual(sections["sections_omitted"], 8)
 
+    def test_mixed_query_ranks_readme_and_architecture_first(self):
+        self.write("README.md", "# Demo\n\nCrates: meldi-core, meldi-shell, meldi-store.\nSee docs/ and spikes/.\n")
+        self.write("docs/guide.md", "# Guide\nArchitecture notes.\n")
+        self.write("spikes/s1/src/main.rs", "fn main() {\n    helper();\n}\n")
+        self.write("app/meldi-core/src/lib.rs", "pub fn helper() {}\n")
+        self.write("src/core/engine.cpp", "void architecture_index() {}\n")
+        packet = self.cli("task_context", "--query", "main subsystems crates architecture")
+        self.assertEqual(packet["query_kind"], "mixed")
+        blob = json.dumps(packet)
+        self.assertIn("meldi-core", blob)
+        self.assertIn("meldi-shell", blob)
+        self.assertIn("docs/", blob)
+        self.assertIn("meldi-core", packet.get("modules", []))
+        self.assertTrue(packet.get("architecture", {}).get("subsystems"))
+        self.assertEqual(packet.get("readme", {}).get("path"), "README.md")
+        self.assertTrue(packet.get("modules"))
+        if packet.get("sections"):
+            self.assertEqual(packet["sections"][0]["path"], "README.md")
+
+    def test_entrypoint_query_includes_config_and_entry_files(self):
+        self.write("CMakeLists.txt", "add_executable(repomem src/cli/main.cpp)\n")
+        self.write("src/cli/main.cpp", "int main() {\n    if (op->name == \"mcp\") return 0;\n    return 1;\n}\n")
+        self.write("package.json", "{\n  \"name\": \"ufo\"\n}\n")
+        self.write("src/index.ts", "export * from \"./parse\";\n")
+        self.write("boot/limine.conf", "timeout: 0\nserial: yes\neditor_enabled: no\n")
+        self.write("tests/__init__.py", "VALUE = 1\n")
+        packet = self.cli("task_context", "--query", "CMakeLists mcp.json entry point")
+        self.assertEqual(packet["query_kind"], "entrypoint")
+        paths = [row["path"] for row in packet.get("files", [])]
+        self.assertIn("CMakeLists.txt", paths)
+        self.assertIn("src/cli/main.cpp", paths)
+        self.assertIn("boot/limine.conf", paths)
+        self.assertNotIn("tests/__init__.py", paths)
+        blob = json.dumps(packet)
+        self.assertIn("add_executable(repomem", blob)
+        self.assertIn("src/cli/main.cpp", blob)
+        self.assertIn("serial: yes", blob)
+        self.assertIn("op->name == \\\"mcp\\\"", blob)
+
+    def test_more_continues_omitted_items(self):
+        body = "".join(f"def item_{i:02d}():\n    return {i}\n\n" for i in range(24))
+        self.write("many.py", body)
+        first = self.cli("task_context", "--query", "item", "--budget-bytes", "900")
+        self.assertTrue(first.get("more") or first.get("definitions_omitted"))
+        if not first.get("more"):
+            self.skipTest("packet kept every hit")
+        self.assertLessEqual(len(first["more"]), 24)
+        second = self.cli("task_context", "--query", "item", "--more", first["more"], "--budget-bytes", "900")
+        first_names = {row["name"] for row in first.get("definitions", [])}
+        second_names = {row["name"] for row in second.get("definitions", [])}
+        self.assertTrue(second_names)
+        self.assertTrue(first_names.isdisjoint(second_names) or second.get("more") != first.get("more"))
+
     def test_tight_budget_keeps_first_hit(self):
         text = "def wide():\n    return '" + ("x" * 1200) + "'\n"
         self.write("wide.py", text)

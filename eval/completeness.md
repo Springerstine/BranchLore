@@ -291,3 +291,54 @@ tokens, above WITHOUT 8814.
 | tomli-symbol | 4/4 | 6964 | 4/4 | 3490 | 3502 | no |
 | tomli-impact | 5/5 | 8814 | 5/5 | 12214 | 12217 | yes |
 | tomli-entrypoint | 4/4 | 3997 | 4/4 | 21360 | 21348 | yes |
+
+## Retrieval and continuation re-run
+
+Binary: `build/repomem` from this branch, SHA-256
+`6759db157e10e6f00f60a56081f52209214b898cf0bbb8655dd463e43e35c79a`.
+The WITH arm used this binary, not `/opt/branchlore/bin/repomem`.
+Tokens are **gpt-tokenizer `o200k_base`**. This is **not Grok's tokenizer**.
+The frozen suite, gold, needles, command lists, and MCP calls are unchanged.
+The baseline table and the earlier re-runs above are unchanged.
+Raw rows are in [completeness_prc_results.json](completeness_prc_results.json).
+
+WITH is complete 20/20. WITH uses fewer o200k tokens than WITHOUT on 13/20
+tasks, up from 7/20 on the fix-round 4 re-run. Mixed queries now return
+architecture plus README module and crate names. Entry-point queries include
+indexed config and entry files. `more` continues omitted items.
+
+| Task | WITHOUT | WITHOUT o200k | WITH | WITH o200k | Prior WITH o200k | WITH follow-up |
+|---|---|---|---|---|---|---|
+| branchlore-orientation | 5/5 | 25570 | 5/5 | 2214 | 176610 | no |
+| branchlore-symbol | 5/5 | 12989 | 5/5 | 2616 | 2626 | no |
+| branchlore-impact | 6/6 | 29958 | 6/6 | 1095 | 1095 | no |
+| branchlore-entrypoint | 6/6 | 7906 | 6/6 | 86372 | 121042 | yes |
+| meldilorn-orientation | 5/5 | 4410 | 5/5 | 2241 | 181643 | no |
+| meldilorn-symbol | 5/5 | 5101 | 5/5 | 3041 | 1830 | no |
+| meldilorn-impact | 5/5 | 15692 | 5/5 | 959 | 959 | no |
+| meldilorn-entrypoint | 5/5 | 11325 | 5/5 | 2317 | 114202 | no |
+| perelandra-orientation | 5/5 | 3542 | 5/5 | 2362 | 24953 | no |
+| perelandra-symbol | 4/4 | 3327 | 4/4 | 2686 | 2683 | no |
+| perelandra-impact | 6/6 | 12827 | 6/6 | 43750 | 43750 | yes |
+| perelandra-entrypoint | 6/6 | 7875 | 6/6 | 2585 | 74232 | no |
+| ufo-orientation | 5/5 | 8925 | 5/5 | 25310 | 24113 | yes |
+| ufo-symbol | 4/4 | 2953 | 4/4 | 27009 | 26998 | yes |
+| ufo-impact | 5/5 | 7676 | 5/5 | 7255 | 7255 | yes |
+| ufo-entrypoint | 5/5 | 538 | 5/5 | 106760 | 106340 | yes |
+| tomli-orientation | 5/5 | 8905 | 5/5 | 2395 | 19268 | no |
+| tomli-symbol | 4/4 | 6964 | 4/4 | 3513 | 3490 | no |
+| tomli-impact | 5/5 | 8814 | 5/5 | 12214 | 12214 | yes |
+| tomli-entrypoint | 4/4 | 3997 | 4/4 | 21418 | 21360 | yes |
+
+WITH still costs more than WITHOUT on 7 tasks. Quoted checklist needles such
+as `op->name == "mcp"`, `"name": "ufo"`, and `name = "tomli"` cannot match
+inside JSON MCP text, so those packets stay incomplete and the harness cats
+every cited path. Compact `search` is unchanged and still cites many of those
+paths on entry-point tasks. `ufo-orientation` still misses `parse.ts` because
+that file is excluded as a secret, and the frozen architecture packet cites
+`CHANGELOG.md`. `ufo-symbol` and `ufo-impact` still hit `blocked_path` on
+`src/parse.ts`. `perelandra-impact` still misses `uart::init`, `gdt::init`,
+and `xsave::init` inside the 4096-byte impact packet. `tomli-impact` still
+misses `return loads(s, parse_float=parse_float)`. Call-graph trim order is
+unchanged. `meldilorn-symbol` WITH tokens rose from 1830 to 3041 and remain
+below WITHOUT 5101. `ufo-orientation` WITH tokens rose from 24113 to 25310.

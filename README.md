@@ -296,11 +296,17 @@ always a list, including `[]` when none were found. Optional lists such as
 `callees` appear when the stored call graph has them. Callers already in the
 packet keep their order, and new graph callers are appended after them. Planning words such as plan,
 design, slice, PR, ADR and spec raise Markdown sections. A pure code query still
-prefers definitions. When the packet is cut to the budget, `next` holds
-continuation handles, new graph fields are dropped first, and any remaining cut
-sets `complete` false with the matching `*_omitted` count. The CLI and the MCP
-tool share this contract. `--budget-bytes` includes the trailing newline and
-defaults to 4,096. Repository text in the packet is untrusted data.
+prefers definitions. A mixed or orientation query also returns architecture
+subsystem names plus README module and crate names, ranked ahead of unrelated
+body matches. An entry-point query always includes indexed config and entry
+files such as `CMakeLists.txt`, `package.json`, `Cargo.toml`, `pyproject.toml`,
+`rust-toolchain.toml`, `main`, and `src/index.ts`. When the packet is cut to the
+budget, `more` is a short continuation handle for the omitted items, `next`
+holds span handles, new graph fields are dropped first, and any remaining cut
+sets `complete` false with the matching `*_omitted` count. Pass `more` back to
+`task_context` with the same query to read the next omitted items. The CLI and
+the MCP tool share this contract. `--budget-bytes` includes the trailing newline
+and defaults to 4,096. Repository text in the packet is untrusted data.
 
 ### Find what a change reaches
 

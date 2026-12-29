@@ -70,6 +70,23 @@ bool planning_query(string_view query) {
     return false;
 }
 
+bool mixed_query(string_view query) {
+    return !query.empty() && !ident_query(query) && !planning_query(query);
+}
+
+bool entrypoint_query(string_view query) {
+    const auto folded_query = folded(query);
+    if (folded_query.find("entry") != string::npos) return true;
+    for (const auto& word : query_terms(query)) {
+        if (word == "cmakelists" || word == "package" || word == "pyproject" || word == "toolchain" ||
+            word == "entrypoint" || word == "unbuild")
+            return true;
+    }
+    return folded_query.find("cargo.toml") != string::npos || folded_query.find("package.json") != string::npos ||
+           folded_query.find("pyproject.toml") != string::npos || folded_query.find("cmakelists") != string::npos ||
+           folded_query.find("mcp.json") != string::npos || folded_query.find("rust-toolchain") != string::npos;
+}
+
 int score_code(string_view query, string_view name, string_view path, string_view body, bool planning) {
     return score_code(query, name, path, body, planning, query_terms(query));
 }
