@@ -74,6 +74,15 @@ bool mixed_query(string_view query) {
     return !query.empty() && !ident_query(query) && !planning_query(query);
 }
 
+bool entry_word_query(string_view query) {
+    for (const auto& word : query_terms(query)) {
+        if (word == "main" || word == "entry" || word == "start" || word == "run" || word == "cli" ||
+            word == "bin" || word == "binary" || word == "executable" || word == "launch")
+            return true;
+    }
+    return false;
+}
+
 bool entrypoint_query(string_view query) {
     if (planning_query(query)) return false;
     const auto folded_query = folded(query);

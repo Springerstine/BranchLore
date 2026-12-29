@@ -404,6 +404,65 @@ class TaskContext(ProjectTest):
         self.assertEqual(packet.get("callers"), [])
         self.assertEqual(packet.get("tests"), [])
 
+    def test_non_entry_compact_search_matches_prior_bytes(self):
+        self.write("app.py", "def helper():\n    return 1\n")
+        self.write("client.py", "from app import helper\n\ndef load():\n    return helper()\n")
+        self.write("CHANGELOG.md", "helper notes\n")
+        self.write("tests/test_app.py", "def test_helper():\n    assert helper() == 1\n")
+        result = self.run_cli("context", "--task", "helper", "--compact", "--budget-bytes", "4096")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(
+            result.stdout,
+            b'{"mode":"lexical_only","excluded":0,"partial_paths":0,"omitted":0,"lines":'
+            b'[["app.py",1,"def helper():"],["tests/test_app.py",1,"def test_helper():"],'
+            b'["client.py",4,"    return helper()"],["CHANGELOG.md",1,"helper notes"],'
+            b'["tests/test_app.py",2,"    assert helper() == 1"],["client.py",1,"from app import helper"],'
+            b'["client.py",3,"def load():"]]}\n',
+        )
+
+    def test_entry_word_compact_ranks_noise_below_source(self):
+        self.write("src/main.cpp", "int main() { return 0; } // entry\n")
+        self.write("package-lock.json", '{"name":"demo","entry":"main"}\n')
+        self.write("CHANGELOG.md", "entry notes\n")
+        self.write("CHANGES.md", "entry changes\n")
+        self.write("HISTORY.md", "entry history\n")
+        self.write("tests/test_app.py", "def test_entry():\n    assert True\n")
+        packet = self.cli("context", "--task", "main entry", "--compact", "--budget-bytes", "8192")
+        paths = []
+        for row in packet["lines"]:
+            if row[0] not in paths:
+                paths.append(row[0])
+        self.assertIn("src/main.cpp", paths, packet)
+        source = paths.index("src/main.cpp")
+        for noise in ("package-lock.json", "CHANGELOG.md", "CHANGES.md", "HISTORY.md", "tests/test_app.py"):
+            if noise in paths:
+                self.assertLess(source, paths.index(noise), packet)
+
+    def test_entry_word_compact_keeps_a_named_noise_file_first(self):
+        self.write("src/main.cpp", "int main() { return 0; } // entry\n")
+        self.write("CHANGELOG.md", "entry notes for the changelog\n")
+        self.write("package-lock.json", '{"name":"demo","entry":"main"}\n')
+        changelog = self.cli("context", "--task", "CHANGELOG.md main entry", "--compact", "--budget-bytes", "8192")
+        self.assertEqual(changelog["lines"][0][0], "CHANGELOG.md", changelog)
+        lock = self.cli("context", "--task", "package-lock.json main entry", "--compact", "--budget-bytes", "8192")
+        self.assertEqual(lock["lines"][0][0], "package-lock.json", lock)
+
+    def test_entry_word_compact_cap_reports_omitted_lines(self):
+        self.write("src/main.cpp", "int main() { return 0; } // entry\n")
+        for i in range(8):
+            self.write(f"src/extra_{i}.cpp", f"int entry_{i}() {{ return {i}; }} // entry main\n")
+        self.write("CHANGELOG.md", "CHANGELOG.md entry notes\n")
+        packet = self.cli("context", "--task", "CHANGELOG.md main entry", "--compact", "--budget-bytes", "8192")
+        paths = []
+        for row in packet["lines"]:
+            if row[0] not in paths:
+                paths.append(row[0])
+        self.assertIn("CHANGELOG.md", paths, packet)
+        unnamed = [path for path in paths if path != "CHANGELOG.md"]
+        self.assertLessEqual(len(unnamed), 6, packet)
+        self.assertGreater(packet["omitted"], 0, packet)
+        self.assertEqual(packet["omitted"], 9 - len(unnamed), packet)
+
     def test_entrypoint_search_keeps_a_named_changelog(self):
         self.write("CMakeLists.txt", "add_executable(demo src/main.cpp)\n")
         self.write("src/main.cpp", "int main() { return 0; }\n")

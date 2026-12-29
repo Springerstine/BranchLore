@@ -566,8 +566,9 @@ std::vector<std::pair<File*, const Passage*>> passages(std::deque<File>& files, 
 
 std::vector<const Span*> select(Index& index, const Request& req, const Inventory& inv,
                                 const std::vector<float>& query, json::array& errors, const string& retrieval, Room room,
-                                const Branch* branch) {
+                                const Branch* branch, size_t* capped) {
     std::vector<const Span*> selected;
+    if (capped) *capped = 0;
     if (!req.handles.empty()) {
         for (const auto& handle : req.handles) {
             auto it = std::ranges::find(index.spans, handle, &Span::handle);
@@ -708,16 +709,65 @@ std::vector<const Span*> select(Index& index, const Request& req, const Inventor
                              name == "pnpm-lock.yaml" || name == "Cargo.lock" || path.starts_with("test/") ||
                              path.starts_with("tests/") || path.find("/fixture/") != string_view::npos ||
                              path.find("/fixtures/") != string_view::npos;
-            if (low) {
+            const auto folded_query = lower(string(req.task));
+            const auto folded_path = lower(string(path));
+            const auto folded_name = lower(string(name));
+            const bool named_file = folded_query.find(folded_path) != string::npos ||
+                                    folded_query.find(folded_name) != string::npos;
+            if (low && !(req.compact && entry_word_query(req.task) && named_file)) {
                 file.score *= 0.2;
                 file.top = std::max(1, file.top / 5);
             }
-            if (entrypoint_query(req.task)) {
-                if (entry_file(path)) file.score += 2;
-                if (name.ends_with(".md") || name.ends_with(".markdown")) {
+            if (req.compact && entry_word_query(req.task) && !named_file) {
+                const bool noise = folded_name == "package-lock.json" || folded_name == "yarn.lock" ||
+                                   folded_name == "pnpm-lock.yaml" || folded_name == "cargo.lock" ||
+                                   folded_name == "poetry.lock" || folded_name == "pipfile.lock" ||
+                                   folded_name == "composer.lock" || folded_name.ends_with(".lock") ||
+                                   folded_name.starts_with("changelog") || folded_name.starts_with("changes") ||
+                                   folded_name.starts_with("history") || path.starts_with("test/") ||
+                                   path.starts_with("tests/") || path.find("/test/") != string_view::npos ||
+                                   path.find("/tests/") != string_view::npos || folded_name.starts_with("test_");
+                if (noise) {
                     file.score *= 0.2;
                     file.top = std::max(1, file.top / 5);
                 }
+            }
+            if (entrypoint_query(req.task)) {
+                if (entry_file(path)) file.score += 2;
+                if ((name.ends_with(".md") || name.ends_with(".markdown")) &&
+                    !(req.compact && entry_word_query(req.task) && named_file)) {
+                    file.score *= 0.2;
+                    file.top = std::max(1, file.top / 5);
+                }
+            }
+        }
+    }
+    if (req.compact && entry_word_query(req.task)) {
+        const auto folded_query = lower(string(req.task));
+        for (auto& file : files) {
+            const auto path = file.path;
+            const auto slash = path.rfind('/');
+            const auto name = slash == string_view::npos ? path : path.substr(slash + 1);
+            const auto folded_path = lower(string(path));
+            const auto folded_name = lower(string(name));
+            const bool named_file = folded_query.find(folded_path) != string::npos ||
+                                    folded_query.find(folded_name) != string::npos;
+            if (named_file) {
+                file.score += 100;
+                file.top += 100;
+                continue;
+            }
+            const bool noise = folded_name == "package-lock.json" || folded_name == "yarn.lock" ||
+                               folded_name == "pnpm-lock.yaml" || folded_name == "cargo.lock" ||
+                               folded_name == "poetry.lock" || folded_name == "pipfile.lock" ||
+                               folded_name == "composer.lock" || folded_name.ends_with(".lock") ||
+                               folded_name.starts_with("changelog") || folded_name.starts_with("changes") ||
+                               folded_name.starts_with("history") || path.starts_with("test/") ||
+                               path.starts_with("tests/") || path.find("/test/") != string_view::npos ||
+                               path.find("/tests/") != string_view::npos || folded_name.starts_with("test_");
+            if (noise) {
+                file.score *= 0.2;
+                file.top = std::max(1, file.top / 5);
             }
         }
     }
@@ -819,7 +869,37 @@ std::vector<const Span*> select(Index& index, const Request& req, const Inventor
         else selected.push_back(&index.spans.emplace_back(
             Span{file->path, file->raw(line), {}, file->lines[line].number, {}, file->source}));
     }
-    if (!hybrid || entrypoint_query(req.task)) return selected;
+    if (!hybrid || entrypoint_query(req.task)) {
+        if (req.compact && entry_word_query(req.task)) {
+            constexpr size_t entry_file_cap = 6;
+            const auto folded_query = lower(string(req.task));
+            auto named_file = [&](string_view path) {
+                const auto folded_path = lower(string(path));
+                const auto slash = folded_path.rfind('/');
+                const auto base = slash == string::npos ? folded_path : folded_path.substr(slash + 1);
+                return folded_query.find(folded_path) != string::npos || folded_query.find(base) != string::npos;
+            };
+            std::vector<string> kept;
+            std::vector<const Span*> capped_spans;
+            size_t dropped = 0, unnamed = 0;
+            for (auto* span : selected) {
+                const bool named_file_hit = named_file(span->path);
+                const bool already = std::ranges::find(kept, span->path) != kept.end();
+                if (!already && !named_file_hit && unnamed >= entry_file_cap) {
+                    ++dropped;
+                    continue;
+                }
+                if (!already) {
+                    kept.emplace_back(span->path);
+                    if (!named_file_hit) ++unnamed;
+                }
+                capped_spans.push_back(span);
+            }
+            selected.swap(capped_spans);
+            if (capped) *capped = dropped;
+        }
+        return selected;
+    }
 
     // Follow only literal, project-relative filename mentions, one hop.
     constexpr int linked_lines = 8;
@@ -865,6 +945,34 @@ std::vector<const Span*> select(Index& index, const Request& req, const Inventor
             else selected.push_back(&index.spans.emplace_back(
                 Span{file.path, file.raw(static_cast<int>(i)), {}, file.lines[i].number, {}, file.source}));
         }
+    }
+    if (req.compact && entry_word_query(req.task)) {
+        constexpr size_t entry_file_cap = 6;
+        const auto folded_query = lower(string(req.task));
+        auto named_file = [&](string_view path) {
+            const auto folded_path = lower(string(path));
+            const auto slash = folded_path.rfind('/');
+            const auto base = slash == string::npos ? folded_path : folded_path.substr(slash + 1);
+            return folded_query.find(folded_path) != string::npos || folded_query.find(base) != string::npos;
+        };
+        std::vector<string> kept;
+        std::vector<const Span*> capped_spans;
+        size_t dropped = 0, unnamed = 0;
+        for (auto* span : selected) {
+            const bool named_file_hit = named_file(span->path);
+            const bool already = std::ranges::find(kept, span->path) != kept.end();
+            if (!already && !named_file_hit && unnamed >= entry_file_cap) {
+                ++dropped;
+                continue;
+            }
+            if (!already) {
+                kept.emplace_back(span->path);
+                if (!named_file_hit) ++unnamed;
+            }
+            capped_spans.push_back(span);
+        }
+        selected.swap(capped_spans);
+        if (capped) *capped = dropped;
     }
     return selected;
 }
