@@ -88,3 +88,206 @@ Numbers are unrounded. Full rows are in
 `meldilorn-symbol` was re-recorded after Zachary corrected the
 `grant_id` needle to `` `apply_read` takes a grant id. ``. Both arms
 are now 5/5. Other tasks were not re-run.
+
+## Call-graph re-run
+
+Binary: `build/repomem` from this branch, SHA-256
+`1b6aeab2f30310438a846da8b130dc6c48fd6b7f49706ab77ad5f2c553393c2f`.
+The WITH arm used this binary, not `/opt/branchlore/bin/repomem`.
+Tokens are **gpt-tokenizer `o200k_base`**. This is **not Grok's tokenizer**.
+The frozen suite, gold, needles, command lists, and MCP calls are unchanged.
+The baseline table above is unchanged.
+
+WITH is complete 20/20. WITH uses fewer o200k tokens than WITHOUT on 9/20
+tasks, up from 5/20 on the baseline. Impact tasks except `ufo-impact` now
+finish inside the 4096-byte MCP packet, so follow-up cats do not run.
+
+| Task | WITHOUT | WITHOUT o200k | WITH | WITH o200k | Baseline WITH o200k | WITH follow-up |
+|---|---|---|---|---|---|---|
+| branchlore-orientation | 5/5 | 25570 | 5/5 | 187357 | 187369 | yes |
+| branchlore-symbol | 5/5 | 12989 | 5/5 | 2599 | 2608 | no |
+| branchlore-impact | 6/6 | 29958 | 6/6 | 1010 | 88123 | no |
+| branchlore-entrypoint | 6/6 | 7906 | 6/6 | 121050 | 121024 | yes |
+| meldilorn-orientation | 5/5 | 4410 | 5/5 | 181646 | 181582 | yes |
+| meldilorn-symbol | 5/5 | 5101 | 5/5 | 3027 | 3025 | no |
+| meldilorn-impact | 5/5 | 15692 | 5/5 | 890 | 17668 | no |
+| meldilorn-entrypoint | 5/5 | 11325 | 5/5 | 114178 | 114188 | yes |
+| perelandra-orientation | 5/5 | 3542 | 5/5 | 24949 | 24936 | yes |
+| perelandra-symbol | 4/4 | 3327 | 4/4 | 2607 | 2633 | no |
+| perelandra-impact | 6/6 | 12827 | 6/6 | 1148 | 43728 | no |
+| perelandra-entrypoint | 6/6 | 7875 | 6/6 | 74237 | 74197 | yes |
+| ufo-orientation | 5/5 | 8925 | 5/5 | 30161 | 30148 | yes |
+| ufo-symbol | 4/4 | 2953 | 4/4 | 26998 | 26982 | yes |
+| ufo-impact | 5/5 | 7676 | 5/5 | 7255 | 7255 | yes |
+| ufo-entrypoint | 5/5 | 538 | 5/5 | 106334 | 106325 | yes |
+| tomli-orientation | 5/5 | 8905 | 5/5 | 19249 | 19271 | yes |
+| tomli-symbol | 4/4 | 6964 | 4/4 | 3500 | 3518 | no |
+| tomli-impact | 5/5 | 8814 | 5/5 | 1076 | 12195 | no |
+| tomli-entrypoint | 4/4 | 3997 | 4/4 | 21342 | 21352 | yes |
+
+WITH still costs more than WITHOUT on the 11 tasks whose MCP packets miss
+checklist needles, so the harness cats cited files and `followup_files`.
+Orientation and entrypoint needles such as `repomem`, `no_std`, toolchain
+pins, and `add_executable(repomem` are not call-graph facts. `ufo-symbol`
+and `ufo-impact` miss `src/parse.ts` because that file is excluded as a
+secret (`assigned_secret` at line 137), so the frozen outline and impact
+calls return `blocked_path`.
+
+## Fix-round re-run
+
+Binary: `build/repomem` from this branch after the review fixes, SHA-256
+`ac6b68415b3f85492ac04f2a7494ab2035c952f09da857c7f9658c4ea37d7deb`.
+The WITH arm used this binary, not `/opt/branchlore/bin/repomem`.
+Tokens are **gpt-tokenizer `o200k_base`**. This is **not Grok's tokenizer**.
+The frozen suite, gold, needles, command lists, and MCP calls are unchanged.
+The baseline table and the earlier call-graph re-run above are unchanged.
+Raw rows are in [completeness_fix1_results.json](completeness_fix1_results.json).
+
+WITH is complete 20/20. WITH uses fewer o200k tokens than WITHOUT on 6/20
+tasks, down from 9/20 on the first call-graph re-run. Budget trim now drops
+new graph text, signature, and mentions before existing callers and callees.
+On `branchlore-impact`, `perelandra-impact`, and `tomli-impact` the 4096-byte
+MCP packet no longer holds those needles, so the harness cats cited files.
+
+| Task | WITHOUT | WITHOUT o200k | WITH | WITH o200k | Prior WITH o200k | WITH follow-up |
+|---|---|---|---|---|---|---|
+| branchlore-orientation | 5/5 | 25570 | 5/5 | 176610 | 187357 | yes |
+| branchlore-symbol | 5/5 | 12989 | 5/5 | 2614 | 2599 | no |
+| branchlore-impact | 6/6 | 29958 | 6/6 | 88136 | 1010 | yes |
+| branchlore-entrypoint | 6/6 | 7906 | 6/6 | 121052 | 121050 | yes |
+| meldilorn-orientation | 5/5 | 4410 | 5/5 | 181636 | 181646 | yes |
+| meldilorn-symbol | 5/5 | 5101 | 5/5 | 1830 | 3027 | no |
+| meldilorn-impact | 5/5 | 15692 | 5/5 | 1005 | 890 | no |
+| meldilorn-entrypoint | 5/5 | 11325 | 5/5 | 114199 | 114178 | yes |
+| perelandra-orientation | 5/5 | 3542 | 5/5 | 24967 | 24949 | yes |
+| perelandra-symbol | 4/4 | 3327 | 4/4 | 2687 | 2607 | no |
+| perelandra-impact | 6/6 | 12827 | 6/6 | 43743 | 1148 | yes |
+| perelandra-entrypoint | 6/6 | 7875 | 6/6 | 74236 | 74237 | yes |
+| ufo-orientation | 5/5 | 8925 | 5/5 | 24113 | 30161 | yes |
+| ufo-symbol | 4/4 | 2953 | 4/4 | 26994 | 26998 | yes |
+| ufo-impact | 5/5 | 7676 | 5/5 | 7255 | 7255 | yes |
+| ufo-entrypoint | 5/5 | 538 | 5/5 | 106337 | 106334 | yes |
+| tomli-orientation | 5/5 | 8905 | 5/5 | 19273 | 19249 | yes |
+| tomli-symbol | 4/4 | 6964 | 4/4 | 3505 | 3500 | no |
+| tomli-impact | 5/5 | 8814 | 5/5 | 12202 | 1076 | yes |
+| tomli-entrypoint | 4/4 | 3997 | 4/4 | 21363 | 21342 | yes |
+
+## Fix-round 2 re-run
+
+Binary: `build/repomem` from this branch after fix round 2, SHA-256
+`95aca91dad62e5251838badf4694a9e1687214ed3edb560bb79410c945eaa151`.
+The WITH arm used this binary, not `/opt/branchlore/bin/repomem`.
+Tokens are **gpt-tokenizer `o200k_base`**. This is **not Grok's tokenizer**.
+The frozen suite, gold, needles, command lists, and MCP calls are unchanged.
+The baseline table and the earlier re-runs above are unchanged.
+Raw rows are in [completeness_fix2_results.json](completeness_fix2_results.json).
+
+WITH is complete 20/20. WITH uses fewer o200k tokens than WITHOUT on 6/20
+tasks, the same count as the fix-round re-run. Budget trim now keeps
+signature and direct call text longer. `branchlore-impact` WITH tokens fell
+from 88136 to 57348 and `perelandra-impact` from 43743 to 34316, but those
+4096-byte MCP packets still miss checklist needles, so the harness cats
+cited files. `tomli-impact` is still 12200 WITH tokens, above WITHOUT 8814.
+
+| Task | WITHOUT | WITHOUT o200k | WITH | WITH o200k | Prior WITH o200k | WITH follow-up |
+|---|---|---|---|---|---|---|
+| branchlore-orientation | 5/5 | 25570 | 5/5 | 176610 | 176610 | yes |
+| branchlore-symbol | 5/5 | 12989 | 5/5 | 2625 | 2614 | no |
+| branchlore-impact | 6/6 | 29958 | 6/6 | 57348 | 88136 | yes |
+| branchlore-entrypoint | 6/6 | 7906 | 6/6 | 121037 | 121052 | yes |
+| meldilorn-orientation | 5/5 | 4410 | 5/5 | 181601 | 181636 | yes |
+| meldilorn-symbol | 5/5 | 5101 | 5/5 | 1830 | 1830 | no |
+| meldilorn-impact | 5/5 | 15692 | 5/5 | 959 | 1005 | no |
+| meldilorn-entrypoint | 5/5 | 11325 | 5/5 | 114193 | 114199 | yes |
+| perelandra-orientation | 5/5 | 3542 | 5/5 | 24953 | 24967 | yes |
+| perelandra-symbol | 4/4 | 3327 | 4/4 | 2664 | 2687 | no |
+| perelandra-impact | 6/6 | 12827 | 6/6 | 34316 | 43743 | yes |
+| perelandra-entrypoint | 6/6 | 7875 | 6/6 | 74225 | 74236 | yes |
+| ufo-orientation | 5/5 | 8925 | 5/5 | 24113 | 24113 | yes |
+| ufo-symbol | 4/4 | 2953 | 4/4 | 26996 | 26994 | yes |
+| ufo-impact | 5/5 | 7676 | 5/5 | 7255 | 7255 | yes |
+| ufo-entrypoint | 5/5 | 538 | 5/5 | 106333 | 106337 | yes |
+| tomli-orientation | 5/5 | 8905 | 5/5 | 19271 | 19273 | yes |
+| tomli-symbol | 4/4 | 6964 | 4/4 | 3505 | 3505 | no |
+| tomli-impact | 5/5 | 8814 | 5/5 | 12200 | 12202 | yes |
+| tomli-entrypoint | 4/4 | 3997 | 4/4 | 21335 | 21363 | yes |
+
+## Fix-round 3 re-run
+
+Binary: `build/repomem` from this branch after fix round 3, SHA-256
+`ffe656c5463ae9dc4feec1ee96b2644b536edd5dd7c5de2414d9ea26acec5099`.
+The WITH arm used this binary, not `/opt/branchlore/bin/repomem`.
+Tokens are **gpt-tokenizer `o200k_base`**. This is **not Grok's tokenizer**.
+The frozen suite, gold, needles, command lists, and MCP calls are unchanged.
+The baseline table and the earlier re-runs above are unchanged.
+Raw rows are in [completeness_fix3_results.json](completeness_fix3_results.json).
+
+WITH is complete 20/20. WITH uses fewer o200k tokens than WITHOUT on 6/20
+tasks, the same count as the fix-round 2 re-run. `branchlore-impact` WITH
+tokens rose from 57348 to 60434 and `perelandra-impact` from 34316 to 54377.
+Those 4096-byte MCP packets still miss checklist needles, so the harness
+cats cited files. `tomli-impact` is 12217 WITH tokens, above WITHOUT 8814.
+
+| Task | WITHOUT | WITHOUT o200k | WITH | WITH o200k | Prior WITH o200k | WITH follow-up |
+|---|---|---|---|---|---|---|
+| branchlore-orientation | 5/5 | 25570 | 5/5 | 176610 | 176610 | yes |
+| branchlore-symbol | 5/5 | 12989 | 5/5 | 2614 | 2625 | no |
+| branchlore-impact | 6/6 | 29958 | 6/6 | 60434 | 57348 | yes |
+| branchlore-entrypoint | 6/6 | 7906 | 6/6 | 121041 | 121037 | yes |
+| meldilorn-orientation | 5/5 | 4410 | 5/5 | 181629 | 181601 | yes |
+| meldilorn-symbol | 5/5 | 5101 | 5/5 | 1830 | 1830 | no |
+| meldilorn-impact | 5/5 | 15692 | 5/5 | 959 | 959 | no |
+| meldilorn-entrypoint | 5/5 | 11325 | 5/5 | 114201 | 114193 | yes |
+| perelandra-orientation | 5/5 | 3542 | 5/5 | 24958 | 24953 | yes |
+| perelandra-symbol | 4/4 | 3327 | 4/4 | 2670 | 2664 | no |
+| perelandra-impact | 6/6 | 12827 | 6/6 | 54377 | 34316 | yes |
+| perelandra-entrypoint | 6/6 | 7875 | 6/6 | 74220 | 74225 | yes |
+| ufo-orientation | 5/5 | 8925 | 5/5 | 24113 | 24113 | yes |
+| ufo-symbol | 4/4 | 2953 | 4/4 | 26994 | 26996 | yes |
+| ufo-impact | 5/5 | 7676 | 5/5 | 7255 | 7255 | yes |
+| ufo-entrypoint | 5/5 | 538 | 5/5 | 106325 | 106333 | yes |
+| tomli-orientation | 5/5 | 8905 | 5/5 | 19279 | 19271 | yes |
+| tomli-symbol | 4/4 | 6964 | 4/4 | 3502 | 3505 | no |
+| tomli-impact | 5/5 | 8814 | 5/5 | 12217 | 12200 | yes |
+| tomli-entrypoint | 4/4 | 3997 | 4/4 | 21348 | 21335 | yes |
+
+## Fix-round 4 re-run
+
+Binary: `build/repomem` from this branch after fix round 4, SHA-256
+`6fc812fae22e1ebb0cf48cdd1bd7442ed30bac6e36cc84f8b464cf3b6bce0472`.
+The WITH arm used this binary, not `/opt/branchlore/bin/repomem`.
+Tokens are **gpt-tokenizer `o200k_base`**. This is **not Grok's tokenizer**.
+The frozen suite, gold, needles, command lists, and MCP calls are unchanged.
+The baseline table and the earlier re-runs above are unchanged.
+Raw rows are in [completeness_fix4_results.json](completeness_fix4_results.json).
+
+WITH is complete 20/20. WITH uses fewer o200k tokens than WITHOUT on 7/20
+tasks, up from 6/20 on the fix-round 3 re-run. Direct call text now stays
+after confidence is dropped. `branchlore-impact` WITH tokens fell from 60434
+to 1095 and the 4096-byte packet holds the checklist, so follow-up cats do
+not run. `perelandra-impact` fell from 54377 to 43750 but still misses
+needles, so the harness cats cited files. `tomli-impact` is 12214 WITH
+tokens, above WITHOUT 8814.
+
+| Task | WITHOUT | WITHOUT o200k | WITH | WITH o200k | Prior WITH o200k | WITH follow-up |
+|---|---|---|---|---|---|---|
+| branchlore-orientation | 5/5 | 25570 | 5/5 | 176610 | 176610 | yes |
+| branchlore-symbol | 5/5 | 12989 | 5/5 | 2626 | 2614 | no |
+| branchlore-impact | 6/6 | 29958 | 6/6 | 1095 | 60434 | no |
+| branchlore-entrypoint | 6/6 | 7906 | 6/6 | 121042 | 121041 | yes |
+| meldilorn-orientation | 5/5 | 4410 | 5/5 | 181643 | 181629 | yes |
+| meldilorn-symbol | 5/5 | 5101 | 5/5 | 1830 | 1830 | no |
+| meldilorn-impact | 5/5 | 15692 | 5/5 | 959 | 959 | no |
+| meldilorn-entrypoint | 5/5 | 11325 | 5/5 | 114202 | 114201 | yes |
+| perelandra-orientation | 5/5 | 3542 | 5/5 | 24953 | 24958 | yes |
+| perelandra-symbol | 4/4 | 3327 | 4/4 | 2683 | 2670 | no |
+| perelandra-impact | 6/6 | 12827 | 6/6 | 43750 | 54377 | yes |
+| perelandra-entrypoint | 6/6 | 7875 | 6/6 | 74232 | 74220 | yes |
+| ufo-orientation | 5/5 | 8925 | 5/5 | 24113 | 24113 | yes |
+| ufo-symbol | 4/4 | 2953 | 4/4 | 26998 | 26994 | yes |
+| ufo-impact | 5/5 | 7676 | 5/5 | 7255 | 7255 | yes |
+| ufo-entrypoint | 5/5 | 538 | 5/5 | 106340 | 106325 | yes |
+| tomli-orientation | 5/5 | 8905 | 5/5 | 19268 | 19279 | yes |
+| tomli-symbol | 4/4 | 6964 | 4/4 | 3490 | 3502 | no |
+| tomli-impact | 5/5 | 8814 | 5/5 | 12214 | 12217 | yes |
+| tomli-entrypoint | 4/4 | 3997 | 4/4 | 21360 | 21348 | yes |

@@ -7,7 +7,6 @@ import { readFileSync } from "node:fs";
 const require = createRequire(import.meta.url);
 const candidates = [
   process.env.GPT_TOKENIZER_PATH,
-  "/tmp/eval-tok/node_modules/gpt-tokenizer",
   "gpt-tokenizer",
 ].filter(Boolean);
 

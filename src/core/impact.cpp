@@ -1,4 +1,5 @@
 #include "core/boundary.hpp"
+#include "core/call_graph.hpp"
 #include "core/code_map.hpp"
 #include "core/contract.hpp"
 #include "core/fuzzy.hpp"
@@ -177,11 +178,14 @@ object impact(Database& db, const Inventory& inv, const object& args) {
     const auto* given = args.if_contains("path");
     const string path = given ? string(given->as_string()) : string{};
     const auto* far = args.if_contains("hops");
-    const int hops = far ? static_cast<int>(far->as_int64()) : 2;
+    int hops = far ? static_cast<int>(far->as_int64()) : 2;
+    if (hops < 1) hops = 1;
+    if (hops > max_hops) hops = max_hops;
     const int64_t budget = args.at("budget").as_object().at("bytes").as_int64();
     // The same answer for a path that is missing, excluded or outside of the project.
     if (!path.empty() && !inv.files.contains(path)) throw Error("blocked_path");
 
+    ensure_call_graph(db, inv);
     const CodeMap map(inv, db, load_bindings(db, inv, scalar(db, "SELECT project FROM meta")), {}, path);
     const Boundaries boundaries(map);
     auto packet = begin_packet(inv, budget);
@@ -323,6 +327,7 @@ object impact(Database& db, const Inventory& inv, const object& args) {
     packet["complete"] = all;
     const string_view file = packet.contains("path") ? string_view(packet.at("path").as_string()) : string_view(path);
     attach_related(packet, inv, file, symbol, args, budget);
+    attach_graph_impact(packet, db, inv, symbol, file, hops, budget);
     if (!fits(packet, budget)) throw Error("budget_too_small");
     return packet;
 }
