@@ -862,17 +862,11 @@ int row_hop(const json::object& row) {
     return static_cast<int>(value.is_int64() ? value.as_int64() : value.to_number<int64_t>());
 }
 
-void drop_row_field(json::object& packet, string_view key, string_view field) {
-    if (!packet.contains(key) || !packet.at(key).is_array()) return;
-    for (auto& item : packet.at(key).as_array())
-        if (item.is_object()) item.as_object().erase(string(field));
-}
-
-// Drop new graph data first and stop as soon as the packet fits.
-// Order: indirect row text, mentions beyond the first 6, remaining mentions
-// cut to path:line, then indirect rows. Signature, direct call text and
-// call_graph_limit stay longest. Existing rows leave only after new ones,
-// and every removed row is counted. callers stays a list, including [].
+// Stop as soon as the packet fits. Order: indirect text, mentions after the
+// first 6, those 6 cut to path:line, indirect rows, direct row text and
+// confidence, the first 6 mentions, then direct rows. Signature leaves last.
+// New rows leave before existing rows. Every removed row is counted.
+// callers stays a list, including [].
 void fit_graph_packet(json::object& packet, int64_t budget, size_t keep_callers, size_t keep_callees) {
     auto over = [&] { return !fits_budget(packet, budget); };
     if (!over()) return;
@@ -891,16 +885,18 @@ void fit_graph_packet(json::object& packet, int64_t budget, size_t keep_callers,
     drop_indirect_text();
     if (!over()) return;
 
-    if (packet.contains("mentions") && packet.at("mentions").is_array()) {
+    auto drop_mentions_after = [&](size_t keep) {
+        if (!packet.contains("mentions") || !packet.at("mentions").is_array()) return;
         auto& rows = packet.at("mentions").as_array();
         size_t dropped = 0;
-        while (rows.size() > 6 && over()) {
+        while (rows.size() > keep && over()) {
             rows.pop_back();
             ++dropped;
         }
         note_omitted(packet, "mentions", dropped);
         if (rows.empty()) packet.erase("mentions");
-    }
+    };
+    drop_mentions_after(6);
     if (!over()) return;
 
     if (packet.contains("mentions") && packet.at("mentions").is_array()) {
@@ -913,20 +909,6 @@ void fit_graph_packet(json::object& packet, int64_t budget, size_t keep_callers,
             row = std::move(slim);
             if (!over()) return;
         }
-    }
-    if (!over()) return;
-
-    // The first 6 mentions stay through the required order. If the packet still
-    // does not fit, they leave before signature and direct call text.
-    if (packet.contains("mentions") && packet.at("mentions").is_array()) {
-        auto& rows = packet.at("mentions").as_array();
-        size_t dropped = 0;
-        while (!rows.empty() && over()) {
-            rows.pop_back();
-            ++dropped;
-        }
-        note_omitted(packet, "mentions", dropped);
-        if (rows.empty()) packet.erase("mentions");
     }
     if (!over()) return;
 
@@ -949,6 +931,26 @@ void fit_graph_packet(json::object& packet, int64_t budget, size_t keep_callers,
     if (!over()) return;
     drop_indirect_rows("callers", keep_callers, false);
     drop_indirect_rows("callees", keep_callees, false);
+    if (!over()) return;
+
+    auto drop_direct_fields = [&] {
+        for (string_view key : {"callers", "callees"}) {
+            if (!packet.contains(key) || !packet.at(key).is_array()) continue;
+            for (auto& item : packet.at(key).as_array()) {
+                if (!over()) return;
+                if (!item.is_object()) continue;
+                auto& row = item.as_object();
+                if (row_hop(row) > 1) continue;
+                row.erase("text");
+                if (!over()) return;
+                row.erase("confidence");
+            }
+        }
+    };
+    drop_direct_fields();
+    if (!over()) return;
+
+    drop_mentions_after(0);
     if (!over()) return;
 
     auto drop_new_rows = [&](string_view key, size_t keep) {
@@ -980,15 +982,7 @@ void fit_graph_packet(json::object& packet, int64_t budget, size_t keep_callers,
     if (!packet.contains("callers")) packet["callers"] = json::array{};
     if (!over()) return;
 
-    if (over()) {
-        drop_row_field(packet, "callers", "confidence");
-        drop_row_field(packet, "callees", "confidence");
-    }
-    if (!over()) return;
     if (packet.contains("signature")) packet.erase("signature");
-    if (!over()) return;
-    drop_row_field(packet, "callers", "text");
-    drop_row_field(packet, "callees", "text");
     // The skip flag stays through the trim above. Drop it only when the packet
     // still cannot fit, so a hard budget can still return an answer.
     if (over() && packet.contains("call_graph_limit")) packet.erase("call_graph_limit");
@@ -1269,8 +1263,8 @@ void attach_graph_impact(json::object& packet, Database& db, const Inventory& in
 
     auto callers = graph_callers(db, inv, symbol, file, hops);
     auto callees = graph_callees(db, inv, symbol, file, hops);
-    cap_rows(callers);
-    cap_rows(callees);
+    note_omitted(packet, "callers", cap_rows(callers));
+    note_omitted(packet, "callees", cap_rows(callees));
 
     enrich_existing(packet.at("callers").as_array(), callers);
     enrich_existing(packet.at("callees").as_array(), callees);
@@ -1339,11 +1333,12 @@ void attach_graph_context(json::object& packet, Database& db, const Inventory& i
     const size_t keep_callees = packet.contains("callees") ? packet.at("callees").as_array().size() : 0;
     auto callers = graph_callers(db, inv, symbol, path, 1);
     auto callees = graph_callees(db, inv, symbol, path, 1);
-    cap_rows(callers);
-    cap_rows(callees);
+    note_omitted(packet, "callers", cap_rows(callers));
+    note_omitted(packet, "callees", cap_rows(callees));
     enrich_existing(packet.at("callers").as_array(), callers);
+    // New graph callers stay after the callers already in the packet, so trim
+    // can drop those new rows before the existing ones.
     merge_rows(packet.at("callers").as_array(), callers);
-    rank_rows(packet.at("callers").as_array());
     note_omitted(packet, "callers", cap_rows(packet.at("callers").as_array()));
     if (!callees.empty()) {
         packet["callees"] = std::move(callees);

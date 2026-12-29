@@ -211,3 +211,42 @@ cited files. `tomli-impact` is still 12200 WITH tokens, above WITHOUT 8814.
 | tomli-symbol | 4/4 | 6964 | 4/4 | 3505 | 3505 | no |
 | tomli-impact | 5/5 | 8814 | 5/5 | 12200 | 12202 | yes |
 | tomli-entrypoint | 4/4 | 3997 | 4/4 | 21335 | 21363 | yes |
+
+## Fix-round 3 re-run
+
+Binary: `build/repomem` from this branch after fix round 3, SHA-256
+`ffe656c5463ae9dc4feec1ee96b2644b536edd5dd7c5de2414d9ea26acec5099`.
+The WITH arm used this binary, not `/opt/branchlore/bin/repomem`.
+Tokens are **gpt-tokenizer `o200k_base`**. This is **not Grok's tokenizer**.
+The frozen suite, gold, needles, command lists, and MCP calls are unchanged.
+The baseline table and the earlier re-runs above are unchanged.
+Raw rows are in [completeness_fix3_results.json](completeness_fix3_results.json).
+
+WITH is complete 20/20. WITH uses fewer o200k tokens than WITHOUT on 6/20
+tasks, the same count as the fix-round 2 re-run. `branchlore-impact` WITH
+tokens rose from 57348 to 60434 and `perelandra-impact` from 34316 to 54377.
+Those 4096-byte MCP packets still miss checklist needles, so the harness
+cats cited files. `tomli-impact` is 12217 WITH tokens, above WITHOUT 8814.
+
+| Task | WITHOUT | WITHOUT o200k | WITH | WITH o200k | Prior WITH o200k | WITH follow-up |
+|---|---|---|---|---|---|---|
+| branchlore-orientation | 5/5 | 25570 | 5/5 | 176610 | 176610 | yes |
+| branchlore-symbol | 5/5 | 12989 | 5/5 | 2614 | 2625 | no |
+| branchlore-impact | 6/6 | 29958 | 6/6 | 60434 | 57348 | yes |
+| branchlore-entrypoint | 6/6 | 7906 | 6/6 | 121041 | 121037 | yes |
+| meldilorn-orientation | 5/5 | 4410 | 5/5 | 181629 | 181601 | yes |
+| meldilorn-symbol | 5/5 | 5101 | 5/5 | 1830 | 1830 | no |
+| meldilorn-impact | 5/5 | 15692 | 5/5 | 959 | 959 | no |
+| meldilorn-entrypoint | 5/5 | 11325 | 5/5 | 114201 | 114193 | yes |
+| perelandra-orientation | 5/5 | 3542 | 5/5 | 24958 | 24953 | yes |
+| perelandra-symbol | 4/4 | 3327 | 4/4 | 2670 | 2664 | no |
+| perelandra-impact | 6/6 | 12827 | 6/6 | 54377 | 34316 | yes |
+| perelandra-entrypoint | 6/6 | 7875 | 6/6 | 74220 | 74225 | yes |
+| ufo-orientation | 5/5 | 8925 | 5/5 | 24113 | 24113 | yes |
+| ufo-symbol | 4/4 | 2953 | 4/4 | 26994 | 26996 | yes |
+| ufo-impact | 5/5 | 7676 | 5/5 | 7255 | 7255 | yes |
+| ufo-entrypoint | 5/5 | 538 | 5/5 | 106325 | 106333 | yes |
+| tomli-orientation | 5/5 | 8905 | 5/5 | 19279 | 19271 | yes |
+| tomli-symbol | 4/4 | 6964 | 4/4 | 3502 | 3505 | no |
+| tomli-impact | 5/5 | 8814 | 5/5 | 12217 | 12200 | yes |
+| tomli-entrypoint | 4/4 | 3997 | 4/4 | 21348 | 21335 | yes |
