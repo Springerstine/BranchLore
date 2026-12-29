@@ -488,17 +488,15 @@ BranchLore. `--records off` leaves them out.
 Use `--compact` for source-only lookups. For a mixed or entry-point query,
 compact and non-compact search rank lockfiles, tests, fixtures, and
 `CHANGELOG.md` lower. An entry-point query also ranks config and entry files
-higher and ranks Markdown files lower. Search keeps a file the query names,
-such as `CHANGELOG.md` or `package.json`. The entry-file filter applies only
+higher and ranks Markdown files lower. The entry-file filter applies only
 to the `task_context` entry route. The compact result shape is unchanged.
-
-### Search behavior change: entry-point queries
 
 When a compact query contains one of `main`, `entry`, `start`, `run`, `cli`,
 `bin`, `binary`, `executable`, or `launch`, compact search ranks lockfiles,
 `CHANGELOG`/`CHANGES`/`HISTORY` files, and test files lower. It does not drop
-them. A file whose path or basename the query names, matched case-folded, is
-not penalized and stays available. Those queries cite at most 6 files that the
+them. A file is named when the query contains its path, a path segment, or
+its basename as a whole token, matched case-folded. A named file is not
+penalized and stays available. Those queries cite at most 6 files that the
 query does not name. Named files still appear past that cap. Lines left out by
 the cap are counted in `omitted`.
 

@@ -327,6 +327,12 @@ json::object compact_answer(const Inventory& inv, const Request& req, const Embe
         auto& omitted = packet["omitted"];
         const auto prior = omitted.is_null() ? 0 : omitted.to_number<int64_t>();
         omitted = prior + static_cast<int64_t>(capped);
+        auto& rows = packet.at(key).as_array();
+        while (json_size(packet) + 1 > static_cast<size_t>(req.budget) && !rows.empty()) {
+            rows.pop_back();
+            omitted = omitted.to_number<int64_t>() + 1;
+        }
+        if (json_size(packet) + 1 > static_cast<size_t>(req.budget)) throw Error("budget_too_small");
     }
     // Expanded windows can crowd later matches out of a 4 KiB compact budget.
     // If any match was omitted, retry with the matching lines alone so the citation survives.
@@ -480,6 +486,7 @@ json::object answer(Database& db, const Project& project, const Request& req, co
             });
             if (hit == spans.end()) throw Error("invalid_focus");
             spans = {*hit};
+            capped = 0;
         }
         return compact_answer(inv, ranked, model, project.grouped, spans, changed, capped);
     }

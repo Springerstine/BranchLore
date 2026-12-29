@@ -83,6 +83,34 @@ bool entry_word_query(string_view query) {
     return false;
 }
 
+bool query_names_file(string_view query, string_view path) {
+    const auto folded_query = folded(query);
+    const auto folded_path = folded(path);
+    auto path_char = [](unsigned char c) {
+        return (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c == '.' || c == '/' || c == '-';
+    };
+    auto bounded = [&](string_view needle) {
+        if (needle.empty()) return false;
+        for (size_t at = 0; (at = folded_query.find(needle, at)) != string::npos; ++at) {
+            const bool left = at == 0 || !path_char(static_cast<unsigned char>(folded_query[at - 1]));
+            const auto end = at + needle.size();
+            const bool right = end == folded_query.size() || !path_char(static_cast<unsigned char>(folded_query[end]));
+            if (left && right) return true;
+        }
+        return false;
+    };
+    if (bounded(folded_path)) return true;
+    string_view rest = folded_path;
+    while (!rest.empty()) {
+        const auto slash = rest.find('/');
+        const auto segment = slash == string_view::npos ? rest : rest.substr(0, slash);
+        if (bounded(segment)) return true;
+        if (slash == string_view::npos) break;
+        rest = rest.substr(slash + 1);
+    }
+    return false;
+}
+
 bool entrypoint_query(string_view query) {
     if (planning_query(query)) return false;
     const auto folded_query = folded(query);
