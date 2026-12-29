@@ -111,7 +111,7 @@ bool identifier(string_view name) {
     return true;
 }
 
-string clean_text(string_view text, size_t cap = call_graph_most_text) {
+string clean_text_impl(string_view text, size_t cap = call_graph_most_text) {
     string out;
     size_t i = 0;
     while (i < text.size() && out.size() < cap) {
@@ -1003,6 +1003,8 @@ void fit_graph_packet(json::object& packet, int64_t budget, size_t keep_callers,
 }
 
 }  // namespace
+
+string clean_text(string_view text, size_t cap) { return clean_text_impl(text, cap); }
 
 void ensure_call_graph(Database& db, const Inventory& inv) {
     create_tables(db);

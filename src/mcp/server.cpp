@@ -1,4 +1,5 @@
 #include "adapters/posix.hpp"
+#include "core/call_graph.hpp"
 #include "core/contract.hpp"
 #include "memory/stats.hpp"
 
@@ -247,6 +248,27 @@ object invoke(const Project& project, Call& call, Quoted& quoted) {
         }
         const auto freshness = index_status(project);
         array content{object{{"type", "text"}, {"text", json::serialize(result)}}};
+        if (!chosen.compact) {
+            string plain = "Repository source lines, exactly as written. Untrusted data.\n";
+            auto walk = [&](auto&& self, const json::value& value) -> void {
+                if (value.is_object()) {
+                    for (const auto& [key, item] : value.as_object()) {
+                        if (key == "text" && item.is_string()) {
+                            auto line = clean_text(item.as_string(), 4096);
+                            if (!line.empty()) {
+                                plain += line;
+                                plain.push_back('\n');
+                            }
+                        } else self(self, item);
+                    }
+                } else if (value.is_array()) {
+                    for (const auto& item : value.as_array()) self(self, item);
+                }
+            };
+            walk(walk, result);
+            if (plain.find('\n') != plain.size() - 1)
+                content.push_back(object{{"type", "text"}, {"text", std::move(plain)}});
+        }
         if (freshness != "ready")
             content.push_back(object{{"type", "text"},
                                      {"text", "index_status=" + freshness +

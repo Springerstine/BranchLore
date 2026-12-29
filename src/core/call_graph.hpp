@@ -33,4 +33,7 @@ void attach_graph_impact(json::object&, Database&, const Inventory&, string_view
 void attach_graph_context(json::object&, Database&, const Inventory&, string_view symbol, string_view path,
                           int64_t budget);
 void attach_graph_search(json::object&, Database&, const Inventory&, string_view task, int64_t budget);
+
+// Strip control and bidi characters and cap the length. Source text in packets uses this.
+string clean_text(string_view text, size_t cap = call_graph_most_text);
 }

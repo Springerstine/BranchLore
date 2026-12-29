@@ -75,6 +75,7 @@ bool mixed_query(string_view query) {
 }
 
 bool entrypoint_query(string_view query) {
+    if (planning_query(query)) return false;
     const auto folded_query = folded(query);
     for (const auto& word : query_terms(query)) {
         if (word == "entry" || word == "entrypoint" || word == "cmakelists" || word == "package" ||

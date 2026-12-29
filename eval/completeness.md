@@ -446,7 +446,55 @@ the 4096-byte packet. `perelandra-impact` still misses `uart::init`,
 `tomli-impact` still misses `return loads(s, parse_float=parse_float)`.
 Call-graph trim order is unchanged.
 
-## PR C fix round 1
+## PR C fix round 2
+
+Binary: `build/repomem` from this branch, SHA-256
+`8d567be6382a59e02dfe88ce7f16f9c1e0e8995ce967e385fe77474b9a01f025`.
+The WITH arm used this binary, not `/opt/branchlore/bin/repomem`.
+Tokens are **gpt-tokenizer `o200k_base`**. This is **not Grok's tokenizer**.
+The frozen suite, gold, needles, command lists, MCP calls, and grader are unchanged.
+The tables above are historical.
+Raw rows are in [completeness_prC_fix2_results.json](completeness_prC_fix2_results.json).
+
+WITH is complete 20/20. WITH uses fewer o200k tokens than WITHOUT on 14/20
+tasks. Entry-point packets now answer with ranked config and entry files.
+Compact search for an entry-point query cites those files.
+
+| Task | WITHOUT | WITHOUT o200k | WITH | WITH o200k | Prior fix1 WITH | WITH follow-up |
+|---|---|---|---|---|---|---|
+| branchlore-orientation | 5/5 | 25570 | 5/5 | 2157 | 2118 | no |
+| branchlore-symbol | 5/5 | 12989 | 5/5 | 2525 | 2626 | no |
+| branchlore-impact | 6/6 | 29958 | 6/6 | 1070 | 1041 | no |
+| branchlore-entrypoint | 6/6 | 7906 | 6/6 | 14068 | 90991 | yes |
+| meldilorn-orientation | 5/5 | 4410 | 5/5 | 2185 | 1978 | no |
+| meldilorn-symbol | 5/5 | 5101 | 5/5 | 2883 | 3038 | no |
+| meldilorn-impact | 5/5 | 15692 | 5/5 | 983 | 983 | no |
+| meldilorn-entrypoint | 5/5 | 11325 | 5/5 | 2434 | 2352 | no |
+| perelandra-orientation | 5/5 | 3542 | 5/5 | 2429 | 2400 | no |
+| perelandra-symbol | 4/4 | 3327 | 4/4 | 2732 | 2682 | no |
+| perelandra-impact | 6/6 | 12827 | 6/6 | 1171 | 1153 | no |
+| perelandra-entrypoint | 6/6 | 7875 | 6/6 | 1968 | 2604 | no |
+| ufo-orientation | 5/5 | 8925 | 5/5 | 26114 | 27978 | yes |
+| ufo-symbol | 4/4 | 2953 | 4/4 | 27599 | 27544 | yes |
+| ufo-impact | 5/5 | 7676 | 5/5 | 1039 | 1022 | no |
+| ufo-entrypoint | 5/5 | 538 | 5/5 | 1540 | 108005 | yes |
+| tomli-orientation | 5/5 | 8905 | 5/5 | 2324 | 2297 | no |
+| tomli-symbol | 4/4 | 6964 | 4/4 | 3555 | 3520 | no |
+| tomli-impact | 5/5 | 8814 | 5/5 | 12220 | 12220 | yes |
+| tomli-entrypoint | 4/4 | 3997 | 4/4 | 6446 | 23569 | yes |
+
+WITH still costs more than WITHOUT on 6 tasks. Quoted checklist needles are a
+harness limit: `grade()` searches the raw MCP JSON string, so a quote inside a
+source line is stored as `\"` and cannot match a needle such as
+`op->name == "mcp"`, `"name": "ufo"`, `name = "tomli"`, or
+`export * from "./parse"`. A later MCP text item can carry the unescaped line
+for an agent, and the frozen harness still reads only `content[0]`. The frozen
+suite is unchanged. `ufo-entrypoint` WITHOUT is 538 tokens. WITH is 1540 and
+still needs follow-up because the quoted needles miss. `tomli-impact` MCP text
+now includes `return loads(s, parse_float=parse_float)` and still misses
+`tests/test_misc.py`. Call-graph trim order is unchanged.
+
+## PR C fix round 1 (historical)
 
 Binary: `build/repomem` from this branch, SHA-256
 `80282898482fbef62f9fdd1766a20b249ddc2ad0e4edebd49ed34999d2c9cb27`.
