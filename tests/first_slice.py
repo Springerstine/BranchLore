@@ -34,7 +34,10 @@ class Slice(unittest.TestCase):
         self.root = shutil.copytree(HERE / "fixtures/registry", self.base / "sample")
 
     def command(self, op, *args):
-        return [EXE, op, "--root", str(self.root), "--state-dir", str(self.state), *args]
+        extra = []
+        if op == "mcp" and "--compact" not in args and "--grouped" not in args and "--mcp-full" not in args:
+            extra = ["--mcp-full"]
+        return [EXE, op, "--root", str(self.root), "--state-dir", str(self.state), *extra, *args]
 
     def cli(self, op, *args, error=None):
         result = subprocess.run(self.command(op, "--json", *args), capture_output=True,
@@ -1041,7 +1044,7 @@ class Slice(unittest.TestCase):
             self.assertEqual(response["result"]["protocolVersion"], VERSION)
             self.send("notifications/initialized", {}, False)
             tools = self.send("tools/list", {})["result"]["tools"]
-            self.assertEqual({t["name"] for t in tools}, {"context", "expand", "explore", "propose", "read_symbol", "impact", "setup", "stats", "task_context"})
+            self.assertEqual({t["name"] for t in tools}, {"context", "expand", "explore", "propose", "read_symbol", "impact", "setup", "stats", "task_context", "outline", "architecture"})
             for tool in tools:
                 self.assertFalse(tool["inputSchema"]["additionalProperties"])
             proposal = dict(lesson="pending-marker", rationale="demo", scope="registry", anchors=["check.txt"],

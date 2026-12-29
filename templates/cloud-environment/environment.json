@@ -1,0 +1,9 @@
+{
+  "build": {
+    "dockerfile": "Dockerfile"
+  },
+  "install": "bash .cursor/install-branchlore.sh",
+  "start": "bash .cursor/install-branchlore.sh --background",
+  "user": "ubuntu",
+  "agentCanUpdateSnapshot": false
+}

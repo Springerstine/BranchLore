@@ -1,0 +1,18 @@
+{
+  "mcpServers": {
+    "branchlore": {
+      "type": "stdio",
+      "command": "/opt/branchlore/bin/repomem",
+      "args": [
+        "mcp",
+        "--root",
+        "${workspaceFolder}",
+        "--state-dir",
+        "${userHome}/.local/share/branchlore"
+      ],
+      "env": {
+        "BRANCHLORE_GRAMMARS": "/opt/branchlore/build-deps/grammars"
+      }
+    }
+  }
+}

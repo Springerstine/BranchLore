@@ -10,8 +10,9 @@ Apply the [boundaries](../branchlore/references/boundaries.md). Check
 and [Node client](../../../tests/client.mjs).
 
 1. Launch the trusted binary against an inert fixture. Try a pre-initialization
-   list, negotiate `2025-06-18`, notify initialized, then list tools. Check
-   `context`, `expand`, `read_symbol`, `impact`, `stats`, `propose` only. No approval or runtime path override.
+   list, negotiate `2025-06-18`, notify initialized, then list tools. Default
+   tools are `task_context`, `outline`, `impact`, `search`, `architecture`.
+   `--mcp-full` restores the earlier tools. No approval or runtime path override.
 2. Test a valid invocation, malformed argument, unknown field and insufficient
    budget. Distinguish protocol errors from `result.isError`. Decode
    `content[0].text` before comparing to CLI. Verify request IDs, notification

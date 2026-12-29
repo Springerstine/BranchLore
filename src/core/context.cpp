@@ -5,6 +5,7 @@
 #include "core/boundary.hpp"
 #include "core/select.hpp"
 #include "adapters/git.hpp"
+#include "adapters/posix.hpp"
 #ifdef BRANCHLORE_STRUCTURE
 #include "adapters/structure.hpp"
 #endif
@@ -12,12 +13,21 @@
 #include <algorithm>
 #include <array>
 #include <cctype>
+#include <cerrno>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
+#include <fstream>
 #include <initializer_list>
 #include <set>
 #include <sstream>
+#include <vector>
+#ifdef _WIN32
+#include <process.h>
+#else
+#include <sys/file.h>
+#include <unistd.h>
+#endif
 
 namespace lore {
 namespace {
@@ -575,6 +585,45 @@ json::object answer(Database& db, const Project& project, const Request& req, co
 }
 }
 
+void write_index_ready(const Project& project) {
+    const auto dir = project.database.parent_path();
+#ifndef _WIN32
+    // The boot indexer holds this lock for the whole run. A manual index or status
+    // must not replace in_progress while that lock is held.
+    const int lockfd = lore_open(utf8_path(dir / "index.lock").c_str(), O_RDWR | O_CREAT | O_NOFOLLOW | O_CLOEXEC, 0600);
+    if (lockfd < 0) return;
+    struct stat lockst{};
+    if (lore_fstat(lockfd, &lockst) || !S_ISREG(lockst.st_mode) || ::flock(lockfd, LOCK_EX | LOCK_NB) != 0) {
+        lore_close(lockfd);
+        return;
+    }
+#endif
+    const auto tmp = dir / ("index.status." + std::to_string(
+#ifdef _WIN32
+        static_cast<long>(_getpid())
+#else
+        static_cast<long>(::getpid())
+#endif
+        ) + ".tmp");
+    const int fd = lore_open(utf8_path(tmp).c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW | O_CLOEXEC, 0600);
+    if (fd >= 0) {
+        struct stat st{};
+        if (!lore_fstat(fd, &st) && S_ISREG(st.st_mode)) {
+            const char ready[] = "ready\n";
+            lore_write(fd, ready, sizeof(ready) - 1);
+            lore_close(fd);
+            std::error_code ec;
+            fs::rename(tmp, dir / "index.status", ec);
+        } else {
+            lore_close(fd);
+        }
+    }
+#ifndef _WIN32
+    ::flock(lockfd, LOCK_UN);
+    lore_close(lockfd);
+#endif
+}
+
 json::object run(const Project& project, string_view op, const json::object& args) {
     Quoted quoted;
     return run(project, op, args, quoted);
@@ -584,6 +633,78 @@ json::object run(const Project& project, string_view op, const json::object& arg
     // It does not need the index, so it answers even while that is locked.
     if (op == "stats") return usage_report(project);
     if (op == "setup") return setup_report(project);
+    if (op == "usage") {
+        const auto dir = project.database.parent_path();
+        json::object out{{"schema_version", 1}, {"log", utf8_path(dir / "mcp-usage.jsonl")}};
+        if (!directory_is_private(dir)) throw Error("usage_unreadable");
+        json::array rows;
+        json::object by_tool;
+        std::vector<double> durations;
+        int64_t errors = 0;
+        auto read_log = [&](const fs::path& path) {
+            int fd = lore_open(utf8_path(path).c_str(), O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
+            if (fd < 0) {
+                if (errno == ENOENT) return;
+                throw Error("usage_unreadable");
+            }
+            struct stat st{};
+            if (lore_fstat(fd, &st) || !S_ISREG(st.st_mode) || st.st_size < 0 || st.st_size > 2'000'000) {
+                lore_close(fd);
+                throw Error("usage_unreadable");
+            }
+            string data(static_cast<size_t>(st.st_size), '\0');
+            size_t got = 0;
+            while (got < data.size()) {
+                const auto n = lore_read(fd, data.data() + got, data.size() - got);
+                if (n <= 0) break;
+                got += static_cast<size_t>(n);
+            }
+            lore_close(fd);
+            data.resize(got);
+            size_t at = 0;
+            while (at < data.size()) {
+                auto end = data.find('\n', at);
+                if (end == string::npos) end = data.size();
+                if (end - at > 4096) throw Error("usage_malformed");
+                string line = data.substr(at, end - at);
+                at = end + (end < data.size() ? 1 : 0);
+                if (line.empty()) continue;
+                boost::system::error_code ec;
+                auto parsed = json::parse(line, ec);
+                if (ec || !parsed.is_object()) throw Error("usage_malformed");
+                const auto& row = parsed.as_object();
+                if (!row.contains("tool") || !row.at("tool").is_string() || !row.contains("bytes") ||
+                    !row.contains("duration_ms") || !row.contains("freshness"))
+                    throw Error("usage_malformed");
+                const string tool(row.at("tool").as_string());
+                const auto bytes = row.at("bytes").is_int64() ? row.at("bytes").as_int64() : 0;
+                const double ms = row.at("duration_ms").is_double() ? row.at("duration_ms").as_double()
+                    : row.at("duration_ms").is_int64() ? static_cast<double>(row.at("duration_ms").as_int64()) : 0;
+                durations.push_back(ms);
+                if (row.at("freshness").is_string() && row.at("freshness").as_string() == "error") ++errors;
+                auto& slot = by_tool[tool];
+                if (!slot.is_object()) slot = json::object{{"count", 0}, {"bytes", 0}};
+                slot.as_object()["count"] = slot.as_object()["count"].as_int64() + 1;
+                slot.as_object()["bytes"] = slot.as_object()["bytes"].as_int64() + bytes;
+                rows.push_back(parsed);
+                if (rows.size() > 50) rows.erase(rows.begin());
+            }
+        };
+        read_log(dir / "mcp-usage.jsonl.1");
+        read_log(dir / "mcp-usage.jsonl");
+        std::sort(durations.begin(), durations.end());
+        auto pct = [&](double p) {
+            if (durations.empty()) return 0.0;
+            const auto i = static_cast<size_t>(p * static_cast<double>(durations.size() - 1));
+            return durations[i];
+        };
+        out["recent"] = std::move(rows);
+        out["summary"] = json::object{{"calls", static_cast<int64_t>(durations.size())}, {"errors", errors},
+                                      {"by_tool", std::move(by_tool)}, {"duration_ms_p50", pct(0.50)},
+                                      {"duration_ms_p95", pct(0.95)}};
+        out["about"] = "Each row has tool, bytes, duration_ms and freshness. No file contents and no secrets.";
+        return out;
+    }
     using clock = std::chrono::steady_clock;
     const bool profile = std::getenv("BRANCHLORE_PROFILE") != nullptr;
     auto t0 = clock::now();
@@ -618,12 +739,34 @@ json::object run(const Project& project, string_view op, const json::object& arg
     };
     if (op == "propose" || op == "review" || op == "inspect" || op == "revoke" ||
         op == "import" || op == "purge") return publish(operate(db,inv,op,args));
-    if (op == "slice" || op == "impact" || op == "task_context") {
+    if (op == "slice" || op == "impact" || op == "task_context" || op == "outline" || op == "architecture") {
         db.store_passed(inv);
         if (op == "task_context") {
             Embeddings& model = Embeddings::shared({});
             refresh(db, inv, model, {}, {}, Spans::stored);
             return publish(task_context(db, inv, args));
+        }
+        if (op == "outline") return publish(slice(db, inv, args));
+        if (op == "architecture") {
+            Embeddings& model = Embeddings::shared({});
+            auto index = refresh(db, inv, model, {}, {}, Spans::stored);
+#ifdef BRANCHLORE_STRUCTURE
+            auto report = architecture_report(inv, index, load_bindings(db, inv, index.project), &db, snapshot_changes(db, inv));
+            const auto budget = args.contains("budget") && args.at("budget").is_object() && args.at("budget").as_object().contains("bytes")
+                ? static_cast<size_t>(args.at("budget").as_object().at("bytes").as_int64()) : 4096;
+            trim_architecture(report, budget > 256 ? budget - 256 : budget);
+#else
+            json::object report{{"gaps", json::array{"structure_unavailable"}}};
+#endif
+            report["schema_version"] = 1;
+            report["snapshot"] = inv.snapshot;
+            const auto budget_now = args.contains("budget") && args.at("budget").is_object() && args.at("budget").as_object().contains("bytes")
+                ? static_cast<size_t>(args.at("budget").as_object().at("bytes").as_int64()) : 4096;
+#ifdef BRANCHLORE_STRUCTURE
+            if (json_size(report) + 1 > budget_now) trim_architecture(report, budget_now > 1 ? budget_now - 1 : budget_now);
+#endif
+            if (json_size(report) + 1 > budget_now) throw Error("budget_too_small");
+            return publish(std::move(report));
         }
         return publish(op == "slice" ? slice(db, inv, args) : impact(db, inv, args));
     }
@@ -651,12 +794,16 @@ json::object run(const Project& project, string_view op, const json::object& arg
     try {
         Embeddings& model = Embeddings::shared(
             project.retrieval == "hybrid" || project.retrieval == "dense" ? project.model : fs::path{});
-        return publish(answer(db, project, req, inv, model,args));
+        auto packet = publish(answer(db, project, req, inv, model,args));
+        if (op == "index" || op == "status") write_index_ready(project);
+        return packet;
     } catch (const ModelError& e) {
         db.exec("ROLLBACK TO inference");
         Embeddings fallback({});
         fallback.reason = e.what();
-        return publish(answer(db, project, req, inv, fallback,args));
+        auto packet = publish(answer(db, project, req, inv, fallback,args));
+        if (op == "index" || op == "status") write_index_ready(project);
+        return packet;
     }
 }
 }

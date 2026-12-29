@@ -1,7 +1,12 @@
+#include "adapters/posix.hpp"
 #include "core/contract.hpp"
 #include "memory/stats.hpp"
 
+#include <cerrno>
+#include <chrono>
 #include <condition_variable>
+#include <csignal>
+#include <cstdlib>
 #include <deque>
 #include <exception>
 #include <iostream>
@@ -52,22 +57,149 @@ struct Call {
     bool cancelled = false;
 };
 
-const Operation* find_tool(const object& params, bool compact) {
+bool cloud_tool(string_view name) {
+    return name == "task_context" || name == "outline" || name == "impact" || name == "search" || name == "architecture";
+}
+
+const Operation* find_tool(const object& params, const Project& project) {
     auto* name = params.if_contains("name");
     auto* args = params.if_contains("arguments");
     if (!name || !name->is_string() || (args && !args->is_object())) return nullptr;
     const auto& wanted = name->as_string();
-    if (compact) return wanted == search_operation().tool ? &search_operation() : nullptr;
+    if (project.compact) return wanted == search_operation().tool ? &search_operation() : nullptr;
+    // Compact-only search stays off the --mcp-full list, which matches the earlier tools.
+    if (wanted == search_operation().tool) return project.mcp_full ? nullptr : &search_operation();
     auto* op = find_operation(wanted);
-    return op && op->tool == wanted ? op : nullptr;
+    if (!op || op->tool != wanted) return nullptr;
+    if (!project.mcp_full && !cloud_tool(wanted)) return nullptr;
+    return op;
 }
 
 array tool_list(const Project& project) {
     if (project.compact) return {tool_schema(search_operation(), project)};
     array tools;
+    if (!project.mcp_full) {
+        for (const auto& op : operations())
+            if (cloud_tool(op.tool)) tools.emplace_back(tool_schema(op, project));
+        tools.emplace_back(tool_schema(search_operation(), project));
+        return tools;
+    }
     for (const auto& op : operations())
         if (!op.tool.empty()) tools.emplace_back(tool_schema(op, project));
     return tools;
+}
+
+fs::path project_state(const Project& project) {
+    return project.database.parent_path();
+}
+
+// Opens a status file without following a link, and reads at most `limit` bytes.
+std::optional<string> read_status_file(const fs::path& path, size_t limit) {
+    const int fd = lore_open(utf8_path(path).c_str(), O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
+    if (fd < 0) return std::nullopt;
+    struct stat st{};
+    if (lore_fstat(fd, &st) || !S_ISREG(st.st_mode) || st.st_size < 0 || static_cast<size_t>(st.st_size) > limit) {
+        lore_close(fd);
+        return std::nullopt;
+    }
+    string data(static_cast<size_t>(st.st_size), '\0');
+    size_t got = 0;
+    while (got < data.size()) {
+        const auto n = lore_read(fd, data.data() + got, data.size() - got);
+        if (n <= 0) break;
+        got += static_cast<size_t>(n);
+    }
+    lore_close(fd);
+    data.resize(got);
+    while (!data.empty() && (data.back() == '\n' || data.back() == '\r')) data.pop_back();
+    return data;
+}
+
+bool indexer_alive(const fs::path& dir) {
+    auto pid_text = read_status_file(dir / "index.pid", 32);
+    if (!pid_text || pid_text->empty()) return false;
+    char* end = nullptr;
+    const long pid = std::strtol(pid_text->c_str(), &end, 10);
+    if (!end || *end || pid <= 1) return false;
+#ifdef _WIN32
+    (void)pid;
+    return false;
+#else
+    if (::kill(static_cast<pid_t>(pid), 0) == 0) return true;
+    return errno == EPERM;
+#endif
+}
+
+string index_status(const Project& project) {
+    const auto dir = project_state(project);
+    auto line = read_status_file(dir / "index.status", 64);
+    if (!line) return "stale";
+    if (*line == "ready" || *line == "stale") return *line;
+    if (*line == "in_progress") return indexer_alive(dir) ? "in_progress" : "stale";
+    return "stale";
+}
+
+const char* health_text(string_view code) {
+    if (code == "missing_binary") return "BranchLore setup failed: repomem is missing.";
+    if (code == "index_failed") return "BranchLore index failed. Queries still reread file bytes.";
+    if (code == "setup_failed") return "BranchLore setup check failed.";
+    if (code == "state_not_ready") return "BranchLore setup reports state_ready false.";
+    return nullptr;
+}
+
+string server_instructions(const Project& project) {
+    string text = project.compact
+        ? "Call search. This server advertises only search."
+        : "Call task_context first. Then outline, impact, search or architecture. "
+          "Answers reread file bytes. While index_status is in_progress or stale, do not treat a result as a finished index.";
+    if (auto code = read_status_file(project_state(project) / "health.txt", 64))
+        if (const char* note = health_text(*code)) {
+            text += " ";
+            text += note;
+        }
+    return text;
+}
+
+bool regular_or_absent(const fs::path& path) {
+    struct stat st{};
+    if (lore_lstat(utf8_path(path).c_str(), &st)) return errno == ENOENT;
+    return S_ISREG(st.st_mode);
+}
+
+void rotate_usage(const fs::path& path) {
+    const int fd = lore_open(utf8_path(path).c_str(), O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
+    if (fd < 0) return;
+    struct stat st{};
+    const bool big = lore_fstat(fd, &st) == 0 && S_ISREG(st.st_mode) && st.st_size >= 1'000'000;
+    lore_close(fd);
+    if (!big) return;
+    const auto bak = fs::path(path.string() + ".1");
+    if (!regular_or_absent(path) || !regular_or_absent(bak)) return;
+    std::error_code ec;
+    fs::remove(bak, ec);
+    fs::rename(path, bak, ec);
+}
+
+void log_usage(const Project& project, string_view tool, size_t bytes, double ms, string_view freshness) {
+    try {
+        const auto dir = project_state(project);
+        if (!directory_is_private(dir)) return;
+        const auto path = dir / "mcp-usage.jsonl";
+        rotate_usage(path);
+        const int fd = lore_open(utf8_path(path).c_str(), O_WRONLY | O_APPEND | O_CREAT | O_NOFOLLOW | O_CLOEXEC, 0600);
+        if (fd < 0) return;
+        struct stat st{};
+        if (lore_fstat(fd, &st) || !S_ISREG(st.st_mode)) {
+            lore_close(fd);
+            return;
+        }
+        const auto line = json::serialize(object{{"tool", string(tool)}, {"bytes", static_cast<int64_t>(bytes)},
+                                                 {"duration_ms", ms}, {"freshness", string(freshness)}}) +
+                          "\n";
+        lore_write(fd, line.data(), line.size());
+        lore_close(fd);
+    } catch (...) {
+    }
 }
 
 string joined(const value& names) {
@@ -92,12 +224,37 @@ object refusal(const Error& error, const Operation* op, const Project& project) 
 
 object invoke(const Project& project, Call& call, Quoted& quoted) {
     try {
-        const auto chosen = prepare(*call.op, call.args, project, true);
-        if (project.compact) call.args["budget"] = object{{"bytes", compact_budget}};
-        auto result = run(chosen, project.compact ? "context" : call.op->name, call.args, quoted);
+        auto chosen = prepare(*call.op, call.args, project, true);
+        string_view op = call.op->name;
+        if (project.compact || call.op->tool == "search") {
+            chosen.compact = true;
+            call.args["budget"] = object{{"bytes", compact_budget}};
+            if (!call.args.contains("task") && call.args.contains("query")) call.args["task"] = call.args["query"];
+            op = "context";
+        } else if (call.op->tool == "outline") {
+            op = "slice";
+        }
+        json::object result;
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(30);
+        for (;;) {
+            try {
+                result = run(chosen, op, call.args, quoted);
+                break;
+            } catch (const Error& e) {
+                if (string_view(e.what()) != "storage_busy" || std::chrono::steady_clock::now() >= deadline) throw;
+                std::this_thread::sleep_for(std::chrono::milliseconds(50));
+            }
+        }
+        const auto freshness = index_status(project);
+        array content{object{{"type", "text"}, {"text", json::serialize(result)}}};
+        if (freshness != "ready")
+            content.push_back(object{{"type", "text"},
+                                     {"text", "index_status=" + freshness +
+                                                  ". Do not treat this result as a finished index."}});
         return {{"result", object{
-            {"content", array{object{{"type", "text"}, {"text", json::serialize(result)}}}},
-            {"isError", result.contains("errors")}
+            {"content", std::move(content)},
+            {"isError", result.contains("errors")},
+            {"index_status", freshness}
         }}};
     } catch (const fs::filesystem_error&) {
         return refusal(Error("filesystem_unavailable"), call.op, project);
@@ -129,14 +286,19 @@ void serve(const Project& project) {
             if (!call.cancelled) {
                 lock.unlock();
                 Quoted quoted;
+                const auto started = std::chrono::steady_clock::now();
                 auto response = invoke(project, call, quoted);
+                const auto ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count();
                 const bool failed = response.contains("error") || response.at("result").at("isError").as_bool();
                 const auto name = call.op->name;
+                const auto freshness = response.contains("result") && response.at("result").as_object().contains("index_status")
+                    ? string(response.at("result").as_object().at("index_status").as_string()) : index_status(project);
                 lock.lock();
                 const auto sent = call.cancelled ? 0 : send(call.id, std::move(response));
                 if (sent) {
                     lock.unlock();
                     usage.add(name, sent, failed, quoted);
+                    log_usage(project, call.op->tool.empty() ? name : call.op->tool, sent, ms, failed ? "error" : freshness);
                     lock.lock();
                 }
             }
@@ -201,7 +363,8 @@ void serve(const Project& project) {
             state = State::negotiated;
             send(*id, {{"result", object{
                 {"protocolVersion", "2025-06-18"}, {"capabilities", object{{"tools", object{}}}},
-                {"serverInfo", object{{"name", "BranchLore"}, {"version", "0.1.0"}}}
+                {"serverInfo", object{{"name", "BranchLore"}, {"version", "0.1.0"}}},
+                {"instructions", server_instructions(project)}
             }}});
         } else if (method == "ping") {
             send(*id, {{"result", object{}}});
@@ -212,13 +375,17 @@ void serve(const Project& project) {
             lock.unlock();
             usage.add("tools/list", sent, false, {});
         } else if (method == "tools/call") {
-            auto* op = find_tool(params, project.compact);
+            auto* op = find_tool(params, project);
             if (!op) {
                 string names;
                 for (const auto& tool : tool_list(project))
                     names += (names.empty() ? "" : ", ") + string(tool.at("name").as_string());
-                const auto sent = send(*id, refusal(UsageError("invalid_tool", "Call one of these tools with an object of arguments: " +
-                                                                               names + "."), nullptr, project));
+                string hint = "Call one of these tools with an object of arguments: " + names + ".";
+                if (project.compact)
+                    hint += " This server advertises only search. Start it without --compact to use the default tools.";
+                else if (!project.mcp_full)
+                    hint += " Pass --mcp-full when starting the server to advertise the earlier tools.";
+                const auto sent = send(*id, refusal(UsageError("invalid_tool", hint), nullptr, project));
                 lock.unlock();
                 usage.add("tools/call", sent, true, {});
                 continue;

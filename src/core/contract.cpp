@@ -28,6 +28,8 @@ const Parameter as_json{.key = "json", .flag = "--json", .kind = Kind::flag,
     .about = "Output is always JSON; accepted for scripts.", .setting = true};
 const Parameter compact{.key = "compact", .flag = "--compact", .kind = Kind::flag,
     .about = "Return only [path, line, text] rows.", .setting = true};
+const Parameter mcp_full{.key = "mcp_full", .flag = "--mcp-full", .kind = Kind::flag,
+    .about = "Advertise the earlier MCP tools as well as the default five.", .setting = true};
 const Parameter grouped{.key = "grouped", .flag = "--grouped", .kind = Kind::flag,
     .about = "Like --compact, without repeated paths.", .setting = true};
 const Parameter excluded{.key = "excluded", .flag = "--excluded", .kind = Kind::flag,
@@ -160,7 +162,7 @@ const Uses ordinary{{&anchors, both | without_compact}, {&phase, both | without_
     {&proposed, both | without_compact}, {&receipt, both | without_compact | with_delta}};
 const Uses branch{{&since, both}, {&since_mode, both}};
 const Uses compact_only{{&scope, both | with_compact}, {&around, both | with_compact}, {&focus, both | with_grouped}};
-const Uses layout{{&compact, in_cli}, {&grouped, in_cli}};
+const Uses layout{{&compact, in_cli}, {&grouped, in_cli}, {&mcp_full, in_cli}};
 const Uses written{{&as_json, in_cli}};
 const Uses large{{&budget, both, "16384"}, {&tokens, in_cli}};
 
@@ -182,6 +184,12 @@ const std::vector<Operation> table{
            limit, place, written})},
     {"impact", "impact", "List what a change reaches: callers, callees, and users of a command, event or route. Found by name or key, so others can exist, even if `complete` is true.",
      join({{{&affected, both | required}, {&affected_path, both}, {&hops, both}, {&reached, both}}, limit, place, written})},
+    {"outline", "outline", "List the definitions or Markdown headings in one file.",
+     join({{{&file_path, both | required}}, limit, place, written})},
+    {"architecture", "architecture", "Report call-connected subsystems and documented constraints.",
+     join({limit, place, written})},
+    {"usage", {}, "Summarize the local MCP usage log. No file contents are stored.",
+     join({place, written})},
     {"path", {}, "Follow calls from one symbol to another.",
      join({{{&from, in_cli | required}, {&destination, in_cli | required}}, large, {{&phase, in_cli}}, place, written})},
     {"explain", {}, "Show the direct callers and callees of a symbol.",
@@ -527,6 +535,7 @@ Project configure(Project project, const object& settings) {
     on(architecture, project.architecture);
     on(compact, project.compact);
     on(grouped, project.grouped);
+    on(mcp_full, project.mcp_full);
     on(excluded, project.list_excluded);
     project.compact |= project.grouped;
     if (auto* hops = settings.if_contains(impact_hops.key)) project.impact_hops = static_cast<int>(hops->as_int64());
@@ -710,6 +719,9 @@ object problem(const Error& failure, const Operation* op, const Project& project
             {"state_inside_root", "The state directory must be outside the project."},
             {"state_not_private", "The state directory must belong to you, with mode 0700."},
             {"storage_unavailable", "The index is in use or cannot be written. Try again."},
+            {"storage_busy", "The index is locked by another writer. Try again."},
+            {"usage_unreadable", "The usage log cannot be read as a private regular file."},
+            {"usage_malformed", "The usage log has a line that is not a usage record."},
             {"symbol_not_found", "No indexed source file defines this name, and no fuzzy candidate matched. Search for it with context, or give a path alone "
                                  "to list what a file defines."},
             {"too_many_terms", "Use at most 128 different words."},
