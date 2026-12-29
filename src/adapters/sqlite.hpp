@@ -43,8 +43,11 @@ public:
     void erase();
     sqlite3* get() const { return db.get(); }
     void exec(const char* sql) {
-        if (sqlite3_exec(get(), sql, nullptr, nullptr, nullptr) != SQLITE_OK)
+        if (sqlite3_exec(get(), sql, nullptr, nullptr, nullptr) != SQLITE_OK) {
+            const int rc = sqlite3_errcode(get());
+            if (rc == SQLITE_BUSY || rc == SQLITE_LOCKED) throw Error("storage_busy");
             throw Error("storage_unavailable");
+        }
     }
 };
 

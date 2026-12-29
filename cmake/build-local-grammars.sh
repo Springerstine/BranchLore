@@ -25,9 +25,15 @@ grammar() {
         git -c advice.detachedHead=false clone -q --depth 1 --single-branch --branch "$2" \
             "https://github.com/tree-sitter/tree-sitter-$1.git" "$src"
     fi
-    if [ "$(git -C "$src" rev-parse HEAD)" != "$3" ] ||
-       [ -n "$(git -C "$src" status --porcelain)" ]; then
-        echo "Unexpected source revision or local changes in $src" >&2
+    # A verified commit archive has no .git. The parser checksum below is then the integrity check.
+    if [ -e "$src/.git" ]; then
+        if [ "$(git -C "$src" rev-parse HEAD)" != "$3" ] ||
+           [ -n "$(git -C "$src" status --porcelain)" ]; then
+            echo "Unexpected source revision or local changes in $src" >&2
+            exit 1
+        fi
+    elif [ ! -f "$src/src/parser.c" ]; then
+        echo "Missing grammar sources in $src" >&2
         exit 1
     fi
     sum=$(cat "$src"/src/parser.c "$src"/src/scanner.c 2>/dev/null | digest)

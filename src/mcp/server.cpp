@@ -1,11 +1,14 @@
+#include "adapters/posix.hpp"
 #include "core/contract.hpp"
 #include "memory/stats.hpp"
 
+#include <cerrno>
 #include <chrono>
 #include <condition_variable>
+#include <csignal>
+#include <cstdlib>
 #include <deque>
 #include <exception>
-#include <fstream>
 #include <iostream>
 #include <mutex>
 #include <thread>
@@ -86,52 +89,115 @@ array tool_list(const Project& project) {
     return tools;
 }
 
-fs::path state_root(const Project& project) {
-    return project.database.parent_path().parent_path();
+fs::path project_state(const Project& project) {
+    return project.database.parent_path();
+}
+
+// Opens a status file without following a link, and reads at most `limit` bytes.
+std::optional<string> read_status_file(const fs::path& path, size_t limit) {
+    const int fd = lore_open(utf8_path(path).c_str(), O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
+    if (fd < 0) return std::nullopt;
+    struct stat st{};
+    if (lore_fstat(fd, &st) || !S_ISREG(st.st_mode) || st.st_size < 0 || static_cast<size_t>(st.st_size) > limit) {
+        lore_close(fd);
+        return std::nullopt;
+    }
+    string data(static_cast<size_t>(st.st_size), '\0');
+    size_t got = 0;
+    while (got < data.size()) {
+        const auto n = lore_read(fd, data.data() + got, data.size() - got);
+        if (n <= 0) break;
+        got += static_cast<size_t>(n);
+    }
+    lore_close(fd);
+    data.resize(got);
+    while (!data.empty() && (data.back() == '\n' || data.back() == '\r')) data.pop_back();
+    return data;
+}
+
+bool indexer_alive(const fs::path& dir) {
+    auto pid_text = read_status_file(dir / "index.pid", 32);
+    if (!pid_text || pid_text->empty()) return false;
+    char* end = nullptr;
+    const long pid = std::strtol(pid_text->c_str(), &end, 10);
+    if (!end || *end || pid <= 1) return false;
+#ifdef _WIN32
+    (void)pid;
+    return false;
+#else
+    if (::kill(static_cast<pid_t>(pid), 0) == 0) return true;
+    return errno == EPERM;
+#endif
 }
 
 string index_status(const Project& project) {
-    const auto path = state_root(project) / "index.status";
-    std::ifstream in(path);
-    string line;
-    if (in && std::getline(in, line)) {
-        if (line == "in_progress" || line == "stale" || line == "ready") return line;
-    }
-    std::error_code ec;
-    if (!fs::exists(project.database, ec)) return "stale";
-    return "ready";
+    const auto dir = project_state(project);
+    auto line = read_status_file(dir / "index.status", 64);
+    if (!line) return "stale";
+    if (*line == "ready" || *line == "stale") return *line;
+    if (*line == "in_progress") return indexer_alive(dir) ? "in_progress" : "stale";
+    return "stale";
+}
+
+const char* health_text(string_view code) {
+    if (code == "missing_binary") return "BranchLore setup failed: repomem is missing.";
+    if (code == "index_failed") return "BranchLore index failed. Queries still reread file bytes.";
+    if (code == "setup_failed") return "BranchLore setup check failed.";
+    if (code == "state_not_ready") return "BranchLore setup reports state_ready false.";
+    return nullptr;
 }
 
 string server_instructions(const Project& project) {
-    string text = "Call task_context first. Then outline, impact, search or architecture. "
-                  "Answers reread file bytes. While index_status is in_progress or stale, do not treat a result as a finished index.";
-    const auto health = state_root(project) / "health.txt";
-    std::ifstream in(health);
-    string note;
-    if (in && std::getline(in, note) && !note.empty()) text += " " + note;
+    string text = project.compact
+        ? "Call search. This server advertises only search."
+        : "Call task_context first. Then outline, impact, search or architecture. "
+          "Answers reread file bytes. While index_status is in_progress or stale, do not treat a result as a finished index.";
+    if (auto code = read_status_file(project_state(project) / "health.txt", 64))
+        if (const char* note = health_text(*code)) {
+            text += " ";
+            text += note;
+        }
     return text;
 }
 
+bool regular_or_absent(const fs::path& path) {
+    struct stat st{};
+    if (lore_lstat(utf8_path(path).c_str(), &st)) return errno == ENOENT;
+    return S_ISREG(st.st_mode);
+}
+
 void rotate_usage(const fs::path& path) {
+    const int fd = lore_open(utf8_path(path).c_str(), O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
+    if (fd < 0) return;
+    struct stat st{};
+    const bool big = lore_fstat(fd, &st) == 0 && S_ISREG(st.st_mode) && st.st_size >= 1'000'000;
+    lore_close(fd);
+    if (!big) return;
+    const auto bak = fs::path(path.string() + ".1");
+    if (!regular_or_absent(path) || !regular_or_absent(bak)) return;
     std::error_code ec;
-    const auto size = fs::file_size(path, ec);
-    if (ec || size < 1'000'000) return;
-    const auto bak = path.string() + ".1";
     fs::remove(bak, ec);
     fs::rename(path, bak, ec);
 }
 
 void log_usage(const Project& project, string_view tool, size_t bytes, double ms, string_view freshness) {
     try {
-        const auto dir = state_root(project);
-        fs::create_directories(dir);
+        const auto dir = project_state(project);
+        if (!directory_is_private(dir)) return;
         const auto path = dir / "mcp-usage.jsonl";
         rotate_usage(path);
-        std::ofstream out(path, std::ios::app);
-        if (!out) return;
-        out << json::serialize(object{{"tool", string(tool)}, {"bytes", static_cast<int64_t>(bytes)},
-                                      {"duration_ms", ms}, {"freshness", string(freshness)}})
-            << '\n';
+        const int fd = lore_open(utf8_path(path).c_str(), O_WRONLY | O_APPEND | O_CREAT | O_NOFOLLOW | O_CLOEXEC, 0600);
+        if (fd < 0) return;
+        struct stat st{};
+        if (lore_fstat(fd, &st) || !S_ISREG(st.st_mode)) {
+            lore_close(fd);
+            return;
+        }
+        const auto line = json::serialize(object{{"tool", string(tool)}, {"bytes", static_cast<int64_t>(bytes)},
+                                                 {"duration_ms", ms}, {"freshness", string(freshness)}}) +
+                          "\n";
+        lore_write(fd, line.data(), line.size());
+        lore_close(fd);
     } catch (...) {
     }
 }
@@ -175,13 +241,18 @@ object invoke(const Project& project, Call& call, Quoted& quoted) {
                 result = run(chosen, op, call.args, quoted);
                 break;
             } catch (const Error& e) {
-                if (string_view(e.what()) != "storage_unavailable" || std::chrono::steady_clock::now() >= deadline) throw;
+                if (string_view(e.what()) != "storage_busy" || std::chrono::steady_clock::now() >= deadline) throw;
                 std::this_thread::sleep_for(std::chrono::milliseconds(50));
             }
         }
         const auto freshness = index_status(project);
+        array content{object{{"type", "text"}, {"text", json::serialize(result)}}};
+        if (freshness != "ready")
+            content.push_back(object{{"type", "text"},
+                                     {"text", "index_status=" + freshness +
+                                                  ". Do not treat this result as a finished index."}});
         return {{"result", object{
-            {"content", array{object{{"type", "text"}, {"text", json::serialize(result)}}}},
+            {"content", std::move(content)},
             {"isError", result.contains("errors")},
             {"index_status", freshness}
         }}};
@@ -309,8 +380,9 @@ void serve(const Project& project) {
                 string names;
                 for (const auto& tool : tool_list(project))
                     names += (names.empty() ? "" : ", ") + string(tool.at("name").as_string());
-                const auto sent = send(*id, refusal(UsageError("invalid_tool", "Call one of these tools with an object of arguments: " +
-                                                                               names + "."), nullptr, project));
+                string hint = "Call one of these tools with an object of arguments: " + names + ".";
+                if (project.compact) hint += " Pass --mcp-full when starting the server to advertise the other tools.";
+                const auto sent = send(*id, refusal(UsageError("invalid_tool", hint), nullptr, project));
                 lock.unlock();
                 usage.add("tools/call", sent, true, {});
                 continue;

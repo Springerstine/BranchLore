@@ -512,7 +512,7 @@ class SecretFilter(unittest.TestCase):
         read()
         result = subprocess.run([EXE, "status", "--root", str(self.root), "--state-dir", str(self.state)],
                                 capture_output=True, text=True, timeout=30)
-        self.assertIn('"storage_unavailable"', result.stderr)
+        self.assertIn('"storage_busy"', result.stderr)
         pending()
         reader.execute("COMMIT")
         self.assertIs(self.erases(), True)

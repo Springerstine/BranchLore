@@ -27,9 +27,17 @@ The Dockerfile installs `git` and `sudo` and does not `COPY` the project.
 
 ## What the image contains
 
-`.cursor/Dockerfile` clones BranchLore at the commit in `BRANCHLORE_COMMIT`,
-builds libgit2 v1.9.3 and Tree-sitter v0.25.10, builds the eight pinned
-grammar archives, and installs a Release `repomem` to `/opt/branchlore`.
+`.cursor/Dockerfile` starts from
+`ubuntu:24.04@sha256:541f4bc68ba6724c7bbf055e3f8e9fd1be134f690a5521a22e7904249ed82f09`.
+It fetches commit archives for BranchLore, libgit2, Tree-sitter, the five
+downloaded grammars, and llama.cpp when `BRANCHLORE_WITH_LLAMA=1`. Each
+archive is checked with SHA-256 before it is unpacked. Vendored Rust,
+TypeScript and TSX grammars come from that BranchLore archive and are
+checked by the parser checksums in `cmake/build-local-grammars.sh`.
+`apt-get` keeps signature verification on. `/opt/branchlore` stays
+root-owned and mode `0755`. The image does not `chown` that tree to
+`ubuntu`.
+
 llama.cpp stays off unless `BRANCHLORE_WITH_LLAMA=1`.
 
 The Docker image cannot hold an index of `main`. The schema and the Docker
@@ -43,24 +51,60 @@ defines `agentCanUpdateSnapshot`. It defaults to true for snapshot-based and
 default-base environments, and it is always false when the base is `build`
 or `image`. This file sets `"agentCanUpdateSnapshot": false`.
 
+## Passwordless sudo
+
+Cloud Agent images run as `ubuntu` and expect passwordless `sudo` for
+platform setup. This Dockerfile writes
+`ubuntu ALL=(ALL) NOPASSWD:ALL` because that is the platform default.
+The platform does not offer a narrower sudoers scope for the later clone
+and privileged setup steps. Boot does not call `sudo`.
+
+## Integrity and the remaining transport gap
+
+The base image pull, `apt-get`, and HTTPS fetches cannot force TLS 1.3 with
+`X25519MLKEM768`. Those peers are third-party. Integrity does not depend on
+that transport:
+
+- the Ubuntu image is pinned by manifest digest
+- every fetched source archive is checked with SHA-256
+- `apt-get` verifies package signatures
+
+A downgraded TLS session can still hide traffic metadata. It cannot replace
+a pinned digest or a signed apt package without failing those checks. That
+remaining transport gap is a known third-party fallback.
+
 ## Boot
 
 `.cursor/environment.json` runs `bash .cursor/install-branchlore.sh` as
-`install` during the Build. That step rebuilds `repomem` when this checkout
-is BranchLore and `HEAD` differs from `/opt/branchlore/COMMIT`, then runs a
-full or incremental `repomem index` of the cloned tree, then `repomem setup`.
+`install` during the Build. That step runs a full or incremental
+`repomem index` of the cloned tree, then `repomem setup`. It does not
+rebuild `repomem` into `/opt/branchlore` and does not run `sudo ldconfig`.
 On `main`, that baked index is the index of `main`.
 
 `start` runs `bash .cursor/install-branchlore.sh --background`. The MCP
 server can start at once. Incremental indexing of the branch diff runs in
-the background under `flock` on `index.lock`. Status is written by rename
-to `index.status`. SQLite `BEGIN IMMEDIATE` remains the single database
-writer. An MCP call retries `storage_unavailable` for up to 30 seconds
-while that writer finishes. CLI commands keep the earlier 3 second wait.
+the background. The script sets `umask 077`, refuses a symlinked state
+directory, and writes logs under a `mktemp` directory in the state tree.
 
-The script always exits 0. A failed index or setup writes a short note to
-`health.txt`. The MCP `initialize` result includes that note in
-`instructions`. The agent can still work.
+The per-project directory is
+`${HOME}/.local/share/branchlore/<sha256 of the canonical root>`.
+`index.status`, `index.pid`, `health.txt` and `mcp-usage.jsonl` live in
+that directory, not in the shared parent.
+
+The indexer holds `flock` on `index.lock` for the whole run, including
+status writes. Status and health files are written to a per-run temp file
+and then renamed. If the lock is busy, the background indexer retries with
+backoff. SQLite `BEGIN IMMEDIATE` remains the single database writer. An
+MCP call retries `storage_busy` for up to 30 seconds while that writer
+finishes. A real disk error stays `storage_unavailable` and is not retried.
+CLI commands keep the earlier 3 second wait.
+
+The script always exits 0. A failed index or setup writes a fixed health
+code to `health.txt`: `missing_binary`, `index_failed`, `setup_failed` or
+`state_not_ready`. MCP `initialize` maps that code to a static sentence.
+Free text from the file is never copied into `instructions`. The agent can
+still work. A later successful index clears the health file. The boot log
+under the state directory still holds the earlier failure.
 
 Grok Build documents that `install` runs during a Build and that agents
 start from the finished snapshot. `start` refreshes the index after
@@ -70,16 +114,32 @@ checkout.
 
 A stale baked index must never give wrong answers. Every query still scans
 the tree, refreshes changed files, and calls `verify_snapshot` before it
-returns. While `index.status` is `in_progress` or `stale`, each MCP result
-carries `index_status` with that value. The server instructions say not to
-treat such a result as a finished index. Packet JSON stays the same as the
-CLI so existing byte checks still hold.
+returns.
+
+`index.status` is one of `ready`, `stale` or `in_progress`.
+
+- A missing or invalid status file is `stale`. It is not `ready`.
+- `in_progress` is reported only while `index.pid` names a live process.
+- If that process is gone, the status is `stale`. A killed indexer does
+  not stay `in_progress`.
+
+While the status is `in_progress` or `stale`, each MCP result carries
+`index_status` with that value and a second content text:
+`index_status=.... Do not treat this result as a finished index.`
+Packet JSON stays in `content[0]` so existing byte checks still hold.
+
+Status files are opened with `O_NOFOLLOW|O_NONBLOCK`, checked with
+`fstat` for a regular file, and capped in size.
 
 ## Refresh the snapshot after a merge to main
 
-1. Merge to `main` only after Zachary approves.
-2. If the engine commit changed, set `BRANCHLORE_COMMIT` in
-   `.cursor/Dockerfile` to that merge SHA.
+1. Do not merge until Zachary approves.
+2. After the merge, set `BRANCHLORE_COMMIT` to the merge SHA and set
+   `BRANCHLORE_SHA256` to the SHA-256 of
+   `https://github.com/Springerstine/BranchLore/archive/<merge SHA>.tar.gz`.
+   The pin in this PR is still `eac1c8841016eb138e4ec1a48518a4c143c33eb3`,
+   because a commit cannot name its own merge SHA. The bump is what makes
+   the image contain this PR's engine.
 3. Start a new environment Build so the image, the baked index of `main`,
    and the snapshot are rebuilt.
 4. Do not reuse a snapshot whose baked index is older than `main` without
@@ -101,7 +161,8 @@ Confirmed from `src/mcp/server.cpp`: `initialize` returns an `instructions`
 field. The default server advertises `task_context`, `outline`, `impact`,
 `search` and `architecture`. Call `task_context` first. `--mcp-full`
 advertises the earlier tools plus `outline` and `architecture`. `--compact`
-advertises only `search`.
+advertises only `search`, and compact instructions name only `search`. An
+unknown tool in compact mode tells the client to pass `--mcp-full`.
 
 `.cursor/mcp.json` starts one stdio server. `${workspaceFolder}` is the
 project root.
@@ -113,9 +174,12 @@ project file is not picked up.
 ## Usage log
 
 Each MCP `tools/call` appends one JSON line to
-`${HOME}/.local/share/branchlore/mcp-usage.jsonl`: `tool`, `bytes`,
+`mcp-usage.jsonl` in the per-project state directory: `tool`, `bytes`,
 `duration_ms`, `freshness`. The line holds no file contents and no secrets.
-The file rotates at 1,000,000 bytes to `mcp-usage.jsonl.1`.
+The directory must be private (`0700`). The file is opened with
+`O_NOFOLLOW|O_CLOEXEC` and mode `0600`, and must be a regular file. The
+file rotates at 1,000,000 bytes to `mcp-usage.jsonl.1`. Rotation refuses a
+symlink.
 
 Read it with:
 
@@ -123,7 +187,9 @@ Read it with:
 repomem usage --root DIR --state-dir DIR
 ```
 
-or by reading the JSONL file. Query text is not stored.
+The report includes the latest rows, the rotated log, and a summary with
+call count and bytes per tool plus p50 and p95 duration. An unreadable or
+malformed log is an error. Query text is not stored.
 
 ## Add this to another repository
 
@@ -134,16 +200,43 @@ repository. Replace:
 |---|---|---|
 | `BRANCHLORE_GIT_URL` | Engine source | `https://github.com/Springerstine/BranchLore.git` |
 | `BRANCHLORE_COMMIT` | Pinned engine commit | the merge SHA on `main` |
+| `BRANCHLORE_SHA256` | SHA-256 of that commit archive | the hash of the archive for that SHA |
 | `BRANCHLORE_WITH_LLAMA` | `0` lexical-only, `1` link llama.cpp | `0` |
 | workspace root | Indexed project | the other repo's checkout |
+
+Until this PR merges, the template pin is
+`eac1c8841016eb138e4ec1a48518a4c143c33eb3`. After merge, bump
+`BRANCHLORE_COMMIT` and `BRANCHLORE_SHA256` to the merge commit before the
+next environment Build.
 
 Rust product trees such as Meldilorn and a Rust kernel such as Perelandra
 use the same files. Only the working tree changes. Keep `--state-dir`
 outside that tree. Do not add GitHub Actions for this path.
+
+### Rust toolchain hook
+
+The BranchLore image does not install Rust. A Rust repository can add a
+pinned toolchain in a second stage:
+
+```dockerfile
+FROM <the image built from this Dockerfile>
+ARG RUSTUP_INIT_SHA256=<sha256 of the pinned rustup-init binary>
+ARG RUST_TOOLCHAIN=1.84.0
+RUN curl -fsSL -o /tmp/rustup-init https://static.rust-lang.org/rustup/archive/1.27.1/x86_64-unknown-linux-gnu/rustup-init \
+    && echo "${RUSTUP_INIT_SHA256}  /tmp/rustup-init" | sha256sum -c - \
+    && chmod 0755 /tmp/rustup-init \
+    && /tmp/rustup-init -y --default-toolchain "${RUST_TOOLCHAIN}" \
+    && rm -f /tmp/rustup-init
+```
+
+Pin the rustup-init digest and the toolchain version in that second stage.
+`BRANCHLORE_EXTRA_STAGE=1` is reserved so a derived build can mark that the
+hook ran. Leave it `0` in this image.
 
 ## Invariants
 
 C++20, GPL-3.0-or-later, SQLite schema version 5, no excluded file bodies
 in the database, byte-fresh queries, packet budget at most 4096 bytes,
 unchanged secret filter, fail-closed path safety. MCP usage logging records
-tool name, bytes, duration and freshness only.
+tool name, bytes, duration and freshness only. Architecture answers run a
+final budget check after the report is assembled.

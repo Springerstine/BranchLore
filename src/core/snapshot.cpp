@@ -1561,6 +1561,7 @@ Project bind(fs::path root, fs::path state, fs::path model) {
         state = fs::path(home) / ".local/share/branchlore";
 #endif
     }
+    if (fs::is_symlink(fs::absolute(state))) throw Error("state_unavailable");
     state = fs::weakly_canonical(fs::absolute(state));
     auto relative = state.lexically_relative(root);
     if (relative.empty() || *relative.begin() != "..") throw Error("state_inside_root");
@@ -1588,6 +1589,7 @@ Project locate(fs::path root, fs::path state, fs::path model) {
         state = fs::path(home) / ".local/share/branchlore";
 #endif
     }
+    if (fs::is_symlink(fs::absolute(state))) throw Error("state_unavailable");
     state = fs::weakly_canonical(fs::absolute(state));
     auto relative = state.lexically_relative(root);
     if (relative.empty() || *relative.begin() != "..") throw Error("state_inside_root");
