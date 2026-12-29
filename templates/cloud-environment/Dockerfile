@@ -4,7 +4,6 @@
 # Pin the multi-arch manifest digest for ubuntu:24.04.
 FROM ubuntu:24.04@sha256:541f4bc68ba6724c7bbf055e3f8e9fd1be134f690a5521a22e7904249ed82f09
 
-ARG BRANCHLORE_GIT_URL=https://github.com/Springerstine/BranchLore.git
 ARG BRANCHLORE_COMMIT=eac1c8841016eb138e4ec1a48518a4c143c33eb3
 ARG BRANCHLORE_SHA256=56f8e31e138a83e676a646cd1e12f3d3860b2aba151d3e58e4880cdbf79155d2
 ARG BRANCHLORE_WITH_LLAMA=0
@@ -27,7 +26,7 @@ ENV PATH="/opt/branchlore/bin:${PATH}"
 
 # apt verifies package signatures by default. Do not pass --allow-unauthenticated.
 RUN apt-get update && apt-get install -y --no-install-recommends \
-        git sudo ca-certificates curl \
+        git sudo ca-certificates curl openssl \
         build-essential cmake ninja-build pkg-config make \
         libsqlite3-dev libssl-dev libboost-json-dev libboost-dev \
         python3 \
@@ -50,6 +49,10 @@ RUN set -eu; \
     fetch "https://github.com/Springerstine/BranchLore/archive/${BRANCHLORE_COMMIT}.tar.gz" \
         /tmp/branchlore.tar.gz "$BRANCHLORE_SHA256"; \
     tar -xzf /tmp/branchlore.tar.gz -C "$src" --strip-components=1; \
+    if grep -q 'rev-parse HEAD' "$src/cmake/build-local-grammars.sh" && ! grep -q 'A verified commit archive has no .git' "$src/cmake/build-local-grammars.sh"; then \
+        sed -i 's/if \[ "$(git -C "$src" rev-parse HEAD)" != "$3" \] ||/if [ -e "$src\/.git" ] \&\& { [ "$(git -C "$src" rev-parse HEAD)" != "$3" ] ||/' "$src/cmake/build-local-grammars.sh"; \
+        sed -i 's/\[ -n "$(git -C "$src" status --porcelain)" \]; then/[ -n "$(git -C "$src" status --porcelain)" ]; }; then/' "$src/cmake/build-local-grammars.sh"; \
+    fi; \
     fetch "https://github.com/libgit2/libgit2/archive/${LIBGIT2_COMMIT}.tar.gz" \
         /tmp/libgit2.tar.gz "$LIBGIT2_SHA256"; \
     tar -xzf /tmp/libgit2.tar.gz -C "$deps"; \

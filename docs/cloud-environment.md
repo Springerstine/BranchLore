@@ -31,9 +31,13 @@ The Dockerfile installs `git` and `sudo` and does not `COPY` the project.
 `ubuntu:24.04@sha256:541f4bc68ba6724c7bbf055e3f8e9fd1be134f690a5521a22e7904249ed82f09`.
 It fetches commit archives for BranchLore, libgit2, Tree-sitter, the five
 downloaded grammars, and llama.cpp when `BRANCHLORE_WITH_LLAMA=1`. Each
-archive is checked with SHA-256 before it is unpacked. Vendored Rust,
-TypeScript and TSX grammars come from that BranchLore archive and are
-checked by the parser checksums in `cmake/build-local-grammars.sh`.
+archive is checked with SHA-256 before it is unpacked. The default pin is
+still `eac1c8841016eb138e4ec1a48518a4c143c33eb3`. That commit's
+`cmake/build-local-grammars.sh` requires a Git checkout, and the unpacked
+archives have none. After the engine archive is verified, the image makes
+that script archive-aware: a tree with no `.git` skips the Git checkout
+test, and the parser checksum remains the integrity check. Vendored Rust, TypeScript and TSX grammars come from that BranchLore
+archive and are checked by the parser checksums in the same script.
 `apt-get` keeps signature verification on. `/opt/branchlore` stays
 root-owned and mode `0755`. The image does not `chown` that tree to
 `ubuntu`.
@@ -61,9 +65,11 @@ and privileged setup steps. Boot does not call `sudo`.
 
 ## Integrity and the remaining transport gap
 
-The base image pull, `apt-get`, and HTTPS fetches cannot force TLS 1.3 with
-`X25519MLKEM768`. Those peers are third-party. Integrity does not depend on
-that transport:
+The base image pull, `apt-get`, and HTTPS fetches are third-party. The
+negotiated TLS group for those pulls is not verified, and
+`X25519MLKEM768` is not guaranteed. The same is true of the optional
+`static.rust-lang.org` download in the Rust second stage. Integrity does
+not depend on that transport:
 
 - the Ubuntu image is pinned by manifest digest
 - every fetched source archive is checked with SHA-256
@@ -81,10 +87,13 @@ remaining transport gap is a known third-party fallback.
 rebuild `repomem` into `/opt/branchlore` and does not run `sudo ldconfig`.
 On `main`, that baked index is the index of `main`.
 
-`start` runs `bash .cursor/install-branchlore.sh --background`. The MCP
-server can start at once. Incremental indexing of the branch diff runs in
-the background. The script sets `umask 077`, refuses a symlinked state
-directory, and writes logs under a `mktemp` directory in the state tree.
+`start` runs `bash .cursor/install-branchlore.sh --background`. That
+command writes `in_progress` before it returns, so MCP can start at once.
+Incremental indexing of the branch diff runs in the background. The script
+sets `umask 077`, refuses a symlinked state directory, and writes logs
+under a `mktemp` directory in the state tree. If `repomem index` returns
+`storage_busy`, the script retries with bounded backoff before it writes
+`stale`.
 
 The per-project directory is
 `${HOME}/.local/share/branchlore/<sha256 of the canonical root>`.
@@ -94,10 +103,12 @@ that directory, not in the shared parent.
 The indexer holds `flock` on `index.lock` for the whole run, including
 status writes. Status and health files are written to a per-run temp file
 and then renamed. If the lock is busy, the background indexer retries with
-backoff. SQLite `BEGIN IMMEDIATE` remains the single database writer. An
-MCP call retries `storage_busy` for up to 30 seconds while that writer
-finishes. A real disk error stays `storage_unavailable` and is not retried.
-CLI commands keep the earlier 3 second wait.
+backoff. A manual `repomem index` or `repomem status` takes the same lock
+before it writes `ready`. If the lock is held, that write is skipped, so
+`in_progress` stays. SQLite `BEGIN IMMEDIATE` remains the single database
+writer. An MCP call retries `storage_busy` for up to 30 seconds while that
+writer finishes. A real disk error stays `storage_unavailable` and is not
+retried. CLI commands keep the earlier 3 second wait.
 
 The script always exits 0. A failed index or setup writes a fixed health
 code to `health.txt`: `missing_binary`, `index_failed`, `setup_failed` or
@@ -122,6 +133,9 @@ returns.
 - `in_progress` is reported only while `index.pid` names a live process.
 - If that process is gone, the status is `stale`. A killed indexer does
   not stay `in_progress`.
+- `ready` stays after later file edits. Queries still reread file bytes
+  and call `verify_snapshot`. `ready` means the last finished index, not
+  that the working tree is unchanged.
 
 While the status is `in_progress` or `stale`, each MCP result carries
 `index_status` with that value and a second content text:
@@ -162,7 +176,10 @@ field. The default server advertises `task_context`, `outline`, `impact`,
 `search` and `architecture`. Call `task_context` first. `--mcp-full`
 advertises the earlier tools plus `outline` and `architecture`. `--compact`
 advertises only `search`, and compact instructions name only `search`. An
-unknown tool in compact mode tells the client to pass `--mcp-full`.
+unknown tool in default mode tells the client to pass `--mcp-full`. An
+unknown tool in compact mode tells the client to start the server without
+`--compact`. `--mcp-full` restores the earlier tools and does not advertise
+`search`.
 
 `.cursor/mcp.json` starts one stdio server. `${workspaceFolder}` is the
 project root.
@@ -198,7 +215,6 @@ repository. Replace:
 
 | Parameter | Meaning | Example |
 |---|---|---|
-| `BRANCHLORE_GIT_URL` | Engine source | `https://github.com/Springerstine/BranchLore.git` |
 | `BRANCHLORE_COMMIT` | Pinned engine commit | the merge SHA on `main` |
 | `BRANCHLORE_SHA256` | SHA-256 of that commit archive | the hash of the archive for that SHA |
 | `BRANCHLORE_WITH_LLAMA` | `0` lexical-only, `1` link llama.cpp | `0` |
@@ -230,6 +246,9 @@ RUN curl -fsSL -o /tmp/rustup-init https://static.rust-lang.org/rustup/archive/1
 ```
 
 Pin the rustup-init digest and the toolchain version in that second stage.
+The negotiated TLS group for `static.rust-lang.org` is not verified, and
+`X25519MLKEM768` is not guaranteed. The SHA-256 check is the integrity
+check for that download.
 `BRANCHLORE_EXTRA_STAGE=1` is reserved so a derived build can mark that the
 hook ran. Leave it `0` in this image.
 

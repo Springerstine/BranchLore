@@ -25,6 +25,7 @@
 #ifdef _WIN32
 #include <process.h>
 #else
+#include <sys/file.h>
 #include <unistd.h>
 #endif
 
@@ -586,6 +587,17 @@ json::object answer(Database& db, const Project& project, const Request& req, co
 
 void write_index_ready(const Project& project) {
     const auto dir = project.database.parent_path();
+#ifndef _WIN32
+    // The boot indexer holds this lock for the whole run. A manual index or status
+    // must not replace in_progress while that lock is held.
+    const int lockfd = lore_open(utf8_path(dir / "index.lock").c_str(), O_RDWR | O_CREAT | O_NOFOLLOW | O_CLOEXEC, 0600);
+    if (lockfd < 0) return;
+    struct stat lockst{};
+    if (lore_fstat(lockfd, &lockst) || !S_ISREG(lockst.st_mode) || ::flock(lockfd, LOCK_EX | LOCK_NB) != 0) {
+        lore_close(lockfd);
+        return;
+    }
+#endif
     const auto tmp = dir / ("index.status." + std::to_string(
 #ifdef _WIN32
         static_cast<long>(_getpid())
@@ -594,17 +606,22 @@ void write_index_ready(const Project& project) {
 #endif
         ) + ".tmp");
     const int fd = lore_open(utf8_path(tmp).c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW | O_CLOEXEC, 0600);
-    if (fd < 0) return;
-    struct stat st{};
-    if (lore_fstat(fd, &st) || !S_ISREG(st.st_mode)) {
-        lore_close(fd);
-        return;
+    if (fd >= 0) {
+        struct stat st{};
+        if (!lore_fstat(fd, &st) && S_ISREG(st.st_mode)) {
+            const char ready[] = "ready\n";
+            lore_write(fd, ready, sizeof(ready) - 1);
+            lore_close(fd);
+            std::error_code ec;
+            fs::rename(tmp, dir / "index.status", ec);
+        } else {
+            lore_close(fd);
+        }
     }
-    const char ready[] = "ready\n";
-    lore_write(fd, ready, sizeof(ready) - 1);
-    lore_close(fd);
-    std::error_code ec;
-    fs::rename(tmp, dir / "index.status", ec);
+#ifndef _WIN32
+    ::flock(lockfd, LOCK_UN);
+    lore_close(lockfd);
+#endif
 }
 
 json::object run(const Project& project, string_view op, const json::object& args) {

@@ -381,7 +381,10 @@ void serve(const Project& project) {
                 for (const auto& tool : tool_list(project))
                     names += (names.empty() ? "" : ", ") + string(tool.at("name").as_string());
                 string hint = "Call one of these tools with an object of arguments: " + names + ".";
-                if (project.compact) hint += " Pass --mcp-full when starting the server to advertise the other tools.";
+                if (project.compact)
+                    hint += " This server advertises only search. Start it without --compact to use the default tools.";
+                else if (!project.mcp_full)
+                    hint += " Pass --mcp-full when starting the server to advertise the earlier tools.";
                 const auto sent = send(*id, refusal(UsageError("invalid_tool", hint), nullptr, project));
                 lock.unlock();
                 usage.add("tools/call", sent, true, {});

@@ -6,7 +6,6 @@ into the target repository as `.cursor/Dockerfile`, `.cursor/environment.json`,
 
 | Parameter | Where | Default |
 |---|---|---|
-| `BRANCHLORE_GIT_URL` | Dockerfile `ARG` | `https://github.com/Springerstine/BranchLore.git` |
 | `BRANCHLORE_COMMIT` | Dockerfile `ARG` | `eac1c8841016eb138e4ec1a48518a4c143c33eb3` |
 | `BRANCHLORE_SHA256` | Dockerfile `ARG` | `56f8e31e138a83e676a646cd1e12f3d3860b2aba151d3e58e4880cdbf79155d2` |
 | `BRANCHLORE_WITH_LLAMA` | Dockerfile `ARG` | `0` |

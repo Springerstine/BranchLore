@@ -1,6 +1,6 @@
-#!/usr/bin/env bash
 # Copy to .cursor/install-branchlore.sh in the target repository.
-# Incremental BranchLore index. Idempotent, fail-soft, state outside the repo.
+# Incremental BranchLore index for a Cloud Agent workspace.
+# Idempotent, fail-soft, and silent on git status: state stays outside the repo.
 # Pass --background to start the index and return at once.
 set +e
 umask 077
@@ -60,6 +60,30 @@ indexer_running() {
   [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null
 }
 
+index_busy() {
+  grep -q 'storage_busy' "$logdir/index.err" "$logdir/index.json" 2>/dev/null
+}
+
+run_index_with_retry() {
+  delay=1
+  tries=0
+  while [ "$tries" -lt 6 ]; do
+    "$exe" index --root "$root" --state-dir "$state" >"$logdir/index.json" 2>"$logdir/index.err"
+    index_rc=$?
+    if [ "$index_rc" -eq 0 ]; then
+      return 0
+    fi
+    if index_busy; then
+      tries=$((tries + 1))
+      sleep "$delay"
+      delay=$((delay * 2))
+      continue
+    fi
+    return "$index_rc"
+  done
+  return 1
+}
+
 run_locked() {
   write_atomic "$proj/index.pid" "$BASHPID"
   write_status in_progress
@@ -72,7 +96,7 @@ run_locked() {
     return 0
   fi
 
-  "$exe" index --root "$root" --state-dir "$state" >"$logdir/index.json" 2>"$logdir/index.err"
+  run_index_with_retry
   index_rc=$?
   if [ "$index_rc" -ne 0 ]; then
     warn "index failed; the agent can still work without a warm index"
@@ -130,7 +154,13 @@ run_index() {
 }
 
 if [ "$background" -eq 1 ]; then
+  write_status in_progress
   ( run_index ) >"$logdir/boot.log" 2>&1 &
+  child=$!
+  if kill -0 "$child" 2>/dev/null; then
+    write_atomic "$proj/index.pid" "$child"
+    write_status in_progress
+  fi
   exit 0
 fi
 
