@@ -1,0 +1,8 @@
+{
+  "name": "branchlore-eval-tokenizer",
+  "private": true,
+  "description": "Pinned gpt-tokenizer for the completeness eval counter.",
+  "dependencies": {
+    "gpt-tokenizer": "4.1.2"
+  }
+}

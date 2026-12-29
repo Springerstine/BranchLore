@@ -38,10 +38,13 @@ int main() {
     check(!entry_word_query("get_user"), "code query is not an entry-word query");
     check(query_names_file("CHANGELOG.md main entry", "CHANGELOG.md"), "basename names the file");
     check(query_names_file("src/main.cpp main", "src/main.cpp"), "path names the file");
-    check(query_names_file("core main entry", "src/core/rank.cpp"), "path segment names the file");
+    check(!query_names_file("core main entry", "src/core/rank.cpp"), "bare directory word does not name the file");
+    check(!query_names_file("run tests", "tests/rank.cpp"), "bare tests word does not name the directory");
+    check(query_names_file("src/core main entry", "src/core/rank.cpp"), "directory path names the file");
+    check(query_names_file("cli/ main", "src/cli/main.cpp"), "directory written with a slash names the file");
     check(!query_names_file("myapp.py main entry", "app.py"), "basename is not a raw substring");
     check(!query_names_file("main entry", "src/main.cpp"), "entry word is not the basename");
     if (failed) return 1;
-    std::cout << "21 ok\n";
+    std::cout << "24 ok\n";
     return 0;
 }

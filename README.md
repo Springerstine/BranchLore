@@ -494,8 +494,10 @@ to the `task_context` entry route. The compact result shape is unchanged.
 When a compact query contains one of `main`, `entry`, `start`, `run`, `cli`,
 `bin`, `binary`, `executable`, or `launch`, compact search ranks lockfiles,
 `CHANGELOG`/`CHANGES`/`HISTORY` files, and test files lower. It does not drop
-them. A file is named when the query contains its path, a path segment, or
-its basename as a whole token, matched case-folded. A named file is not
+them. A file is named when the query contains its path or its basename as a
+whole token, matched case-folded. A directory counts as named only when the
+query writes it as a path, such as `cli/` or `src/cli`, not as a bare word.
+A named file is not
 penalized and stays available. Those queries cite at most 6 files that the
 query does not name. Named files still appear past that cap. Lines left out by
 the cap are counted in `omitted`.

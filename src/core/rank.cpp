@@ -100,15 +100,34 @@ bool query_names_file(string_view query, string_view path) {
         return false;
     };
     if (bounded(folded_path)) return true;
-    string_view rest = folded_path;
-    while (!rest.empty()) {
-        const auto slash = rest.find('/');
-        const auto segment = slash == string_view::npos ? rest : rest.substr(0, slash);
-        if (bounded(segment)) return true;
-        if (slash == string_view::npos) break;
-        rest = rest.substr(slash + 1);
+    const auto slash = folded_path.rfind('/');
+    const auto basename = slash == string::npos ? string_view(folded_path) : string_view(folded_path).substr(slash + 1);
+    if (bounded(basename)) return true;
+    // A directory counts as named only when the query writes it as a path.
+    if (folded_query.find('/') == string::npos) return false;
+    auto directory_named = [&](string_view token) {
+        if (token.size() < 2 || token.find('/') == string_view::npos) return false;
+        string_view dir = token;
+        if (dir.ends_with('/')) dir.remove_suffix(1);
+        if (dir.empty() || (dir.find('/') == string_view::npos && token.back() != '/')) return false;
+        if (folded_path == dir) return true;
+        const auto prefix = string(dir) + "/";
+        if (string_view(folded_path).starts_with(prefix)) return true;
+        const auto nested = "/" + prefix;
+        if (folded_path.find(nested) != string::npos) return true;
+        return string_view(folded_path).ends_with("/" + string(dir));
+    };
+    string token;
+    auto flush = [&] {
+        const bool named = directory_named(token);
+        token.clear();
+        return named;
+    };
+    for (unsigned char c : folded_query) {
+        if (path_char(c)) token.push_back(static_cast<char>(c));
+        else if (flush()) return true;
     }
-    return false;
+    return flush();
 }
 
 bool entrypoint_query(string_view query) {
