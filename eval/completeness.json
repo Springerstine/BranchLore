@@ -1,0 +1,536 @@
+{
+  "name": "completeness-baseline-1d6210f5",
+  "frozen_branchlore": "1d6210f5a3b2b34e9dfa3fa84d70162d03e1bfbe",
+  "tokenizer": "o200k_base",
+  "tokenizer_note": "Counts use gpt-tokenizer o200k_base. This is not Grok's tokenizer.",
+  "mcp_budget": "MCP default 4096 bytes",
+  "method": "WITHOUT runs the frozen grep/cat/ls list, then cats followup_files if the checklist is incomplete. WITH calls the frozen MCP tools first, then cats cited files and followup_files, then the WITHOUT list, stopping as soon as the checklist is complete. Tokens are o200k of the counted payload, including follow-up reads.",
+  "repos": {
+    "BranchLore": {
+      "url": "https://github.com/Springerstine/BranchLore.git",
+      "commit": "1d6210f5a3b2b34e9dfa3fa84d70162d03e1bfbe",
+      "language": "C++"
+    },
+    "Meldilorn": {
+      "url": "https://github.com/Springerstine/Meldilorn.git",
+      "commit": "e941569c9ef5b94dc9d877923fdf6281ef003739",
+      "language": "Rust"
+    },
+    "Perelandra": {
+      "url": "https://github.com/Springerstine/Perelandra.git",
+      "commit": "817326e3ff67788870d2cabd6c0485dc481aab89",
+      "language": "Rust"
+    },
+    "ufo": {
+      "url": "https://github.com/unjs/ufo.git",
+      "commit": "f06c800d0c59f2a4a1b9ba65eb6cb61a84419be6",
+      "language": "TypeScript"
+    },
+    "tomli": {
+      "url": "https://github.com/hukkin/tomli.git",
+      "commit": "43a86ade8b795c6ef9b4ec53372a607cd1ed426f",
+      "language": "Python"
+    }
+  },
+  "tasks": [
+    {
+      "id": "branchlore-orientation",
+      "repo": "BranchLore",
+      "kind": "orientation",
+      "query": "main subsystems architecture CLI MCP index",
+      "gold": "BranchLore is a local code-search engine. The binary is repomem. Sources live under src/, including src/core, src/cli, src/mcp, src/adapters, and src/memory. The CLI and MCP server share one C++20 engine. CMakeLists.txt builds the repomem target. Default MCP tools include task_context.",
+      "facts": [
+        {"id": "binary", "needles": ["repomem"]},
+        {"id": "src_core", "needles": ["src/core"]},
+        {"id": "src_mcp", "needles": ["src/mcp"]},
+        {"id": "cmake", "needles": ["CMakeLists.txt"]},
+        {"id": "task_context_tool", "needles": ["task_context"]}
+      ],
+      "followup_files": ["README.md", "CMakeLists.txt"],
+      "without": [
+        ["ls", "-la"],
+        ["cat", "README.md"],
+        ["cat", "CMakeLists.txt"],
+        ["ls", "-la", "src", "src/core", "src/adapters", "src/cli", "src/mcp", "src/memory"]
+      ],
+      "with": [
+        {"tool": "architecture", "arguments": {}},
+        {"tool": "task_context", "arguments": {"query": "main subsystems architecture CLI MCP index"}}
+      ]
+    },
+    {
+      "id": "branchlore-symbol",
+      "repo": "BranchLore",
+      "kind": "symbol",
+      "query": "task_context",
+      "gold": "task_context is defined in src/core/task_context.cpp as object task_context(Database& db, const Inventory& inv, const object& args). The declaration is in src/core/task_context.hpp. The function starts at line 114. src/core/context.cpp calls task_context(db, inv, args) from run.",
+      "facts": [
+        {"id": "file", "needles": ["src/core/task_context.cpp"]},
+        {"id": "signature", "needles": ["object task_context(Database& db, const Inventory& inv, const object& args)"]},
+        {"id": "header", "needles": ["src/core/task_context.hpp"]},
+        {"id": "caller_file", "needles": ["src/core/context.cpp"]},
+        {"id": "caller_invoke", "needles": ["task_context(db, inv, args)"]}
+      ],
+      "followup_files": ["src/core/task_context.hpp", "src/core/task_context.cpp", "src/core/context.cpp"],
+      "without": [
+        ["rg", "-n", "--glob", "!third_party/**", "task_context", "src"],
+        ["cat", "src/core/task_context.hpp"],
+        ["cat", "src/core/task_context.cpp"],
+        ["cat", "src/core/context.cpp"]
+      ],
+      "with": [
+        {"tool": "search", "arguments": {"task": "task_context"}},
+        {"tool": "task_context", "arguments": {"query": "task_context"}},
+        {"tool": "outline", "arguments": {"path": "src/core/task_context.cpp"}}
+      ]
+    },
+    {
+      "id": "branchlore-impact",
+      "repo": "BranchLore",
+      "kind": "impact",
+      "query": "task_context",
+      "gold": "A change to object task_context(Database& db, const Inventory& inv, const object& args) reaches its caller run in src/core/context.cpp, which invokes task_context(db, inv, args). Direct callees include planning_query and query_terms. src/core/contract.cpp registers the task_context operation. src/mcp/server.cpp lists task_context among the default cloud tools.",
+      "facts": [
+        {"id": "definition", "needles": ["object task_context(Database& db, const Inventory& inv, const object& args)"]},
+        {"id": "caller", "needles": ["src/core/context.cpp", "task_context(db, inv, args)"]},
+        {"id": "callee_planning", "needles": ["planning_query"]},
+        {"id": "callee_terms", "needles": ["query_terms"]},
+        {"id": "contract", "needles": ["src/core/contract.cpp"]},
+        {"id": "mcp", "needles": ["src/mcp/server.cpp"]}
+      ],
+      "followup_files": ["src/core/task_context.hpp", "src/core/task_context.cpp", "src/core/context.cpp", "src/core/contract.cpp", "src/mcp/server.cpp"],
+      "without": [
+        ["rg", "-n", "--glob", "!third_party/**", "task_context", "src", "tests"],
+        ["cat", "src/core/task_context.hpp"],
+        ["cat", "src/core/task_context.cpp"],
+        ["cat", "src/core/context.cpp"],
+        ["cat", "src/core/contract.cpp"],
+        ["cat", "src/mcp/server.cpp"]
+      ],
+      "with": [
+        {"tool": "impact", "arguments": {"symbol": "task_context", "path": "src/core/task_context.cpp", "hops": 2}}
+      ]
+    },
+    {
+      "id": "branchlore-entrypoint",
+      "repo": "BranchLore",
+      "kind": "entrypoint",
+      "query": "CMakeLists mcp.json install-branchlore entry point",
+      "gold": "CMakeLists.txt builds add_executable(repomem with src/cli/main.cpp. main.cpp starts the MCP server when op->name == \"mcp\". The cloud MCP config is .cursor/mcp.json and launches /opt/branchlore/bin/repomem. .cursor/install-branchlore.sh indexes a Cloud Agent workspace.",
+      "facts": [
+        {"id": "cmake_target", "needles": ["add_executable(repomem"]},
+        {"id": "cli_main", "needles": ["src/cli/main.cpp"]},
+        {"id": "mcp_branch", "needles": ["op->name == \"mcp\""]},
+        {"id": "mcp_json", "needles": [".cursor/mcp.json"]},
+        {"id": "baked_bin", "needles": ["/opt/branchlore/bin/repomem"]},
+        {"id": "install", "needles": ["install-branchlore.sh"]}
+      ],
+      "followup_files": ["CMakeLists.txt", "src/cli/main.cpp", ".cursor/mcp.json", ".cursor/environment.json", ".cursor/install-branchlore.sh"],
+      "without": [
+        ["cat", "CMakeLists.txt"],
+        ["cat", "src/cli/main.cpp"],
+        ["cat", ".cursor/mcp.json"],
+        ["cat", ".cursor/environment.json"],
+        ["cat", ".cursor/install-branchlore.sh"]
+      ],
+      "with": [
+        {"tool": "task_context", "arguments": {"query": "CMakeLists mcp.json install-branchlore entry point"}},
+        {"tool": "search", "arguments": {"task": "CMakeLists mcp.json install-branchlore entry point"}}
+      ]
+    },
+    {
+      "id": "meldilorn-orientation",
+      "repo": "Meldilorn",
+      "kind": "orientation",
+      "query": "main subsystems crates architecture",
+      "gold": "Meldilorn is a modular AI agent harness in Rust. Product crates live under app/: meldi-core, meldi-local, meldi-store, meldi-keystore, meldi-sandbox, meldi-ui, and meldi-shell. docs/ holds vision, PRD, and ADRs. spikes/ holds experiments. The root Cargo.toml excludes app.",
+      "facts": [
+        {"id": "core", "needles": ["meldi-core"]},
+        {"id": "shell", "needles": ["meldi-shell"]},
+        {"id": "store", "needles": ["meldi-store"]},
+        {"id": "docs", "needles": ["docs/"]},
+        {"id": "spikes", "needles": ["spikes/"]}
+      ],
+      "followup_files": ["README.md", "Cargo.toml", "app/Cargo.toml"],
+      "without": [
+        ["ls", "-la"],
+        ["cat", "README.md"],
+        ["cat", "Cargo.toml"],
+        ["cat", "app/Cargo.toml"],
+        ["ls", "-la", "app", "docs", "spikes"]
+      ],
+      "with": [
+        {"tool": "architecture", "arguments": {}},
+        {"tool": "task_context", "arguments": {"query": "main subsystems crates architecture"}}
+      ]
+    },
+    {
+      "id": "meldilorn-symbol",
+      "repo": "Meldilorn",
+      "kind": "symbol",
+      "query": "apply_read",
+      "gold": "apply_read is defined in app/meldi-core/src/grant.rs as pub fn apply_read(. It takes a grant id and calls apply_read_to. app/meldi-core/src/lib.rs documents that apply_read takes a grant id.",
+      "facts": [
+        {"id": "file", "needles": ["app/meldi-core/src/grant.rs"]},
+        {"id": "signature", "needles": ["pub fn apply_read("]},
+        {"id": "helper", "needles": ["apply_read_to"]},
+        {"id": "lib", "needles": ["app/meldi-core/src/lib.rs"]},
+        {"id": "grant_id", "needles": ["apply_read takes a grant id"]}
+      ],
+      "followup_files": ["app/meldi-core/src/grant.rs", "app/meldi-core/src/lib.rs"],
+      "without": [
+        ["rg", "-n", "apply_read", "app"],
+        ["cat", "app/meldi-core/src/grant.rs"],
+        ["cat", "app/meldi-core/src/lib.rs"]
+      ],
+      "with": [
+        {"tool": "search", "arguments": {"task": "apply_read"}},
+        {"tool": "task_context", "arguments": {"query": "apply_read"}},
+        {"tool": "outline", "arguments": {"path": "app/meldi-core/src/grant.rs"}}
+      ]
+    },
+    {
+      "id": "meldilorn-impact",
+      "repo": "Meldilorn",
+      "kind": "impact",
+      "query": "apply_read",
+      "gold": "pub fn apply_read( in app/meldi-core/src/grant.rs calls apply_read_to, which calls checked_open and bind_checked_fd. Tests in app/meldi-core/src/tests.rs call apply_read_to.",
+      "facts": [
+        {"id": "definition", "needles": ["pub fn apply_read("]},
+        {"id": "callee_to", "needles": ["apply_read_to"]},
+        {"id": "callee_open", "needles": ["checked_open"]},
+        {"id": "callee_bind", "needles": ["bind_checked_fd"]},
+        {"id": "tests", "needles": ["app/meldi-core/src/tests.rs"]}
+      ],
+      "followup_files": ["app/meldi-core/src/grant.rs", "app/meldi-core/src/lib.rs", "app/meldi-core/src/tests.rs"],
+      "without": [
+        ["rg", "-n", "apply_read", "app"],
+        ["cat", "app/meldi-core/src/grant.rs"],
+        ["cat", "app/meldi-core/src/lib.rs"],
+        ["cat", "app/meldi-core/src/tests.rs"]
+      ],
+      "with": [
+        {"tool": "impact", "arguments": {"symbol": "apply_read", "path": "app/meldi-core/src/grant.rs", "hops": 2}}
+      ]
+    },
+    {
+      "id": "meldilorn-entrypoint",
+      "repo": "Meldilorn",
+      "kind": "entrypoint",
+      "query": "meldi-shell main rust-toolchain entry point",
+      "gold": "The desktop entry is app/meldi-shell/src/main.rs with fn main(). rust-toolchain.toml pins channel 1.100.1. app/Cargo.toml is the app workspace. app/meldi-shell/Cargo.toml names package meldi-shell.",
+      "facts": [
+        {"id": "main_file", "needles": ["app/meldi-shell/src/main.rs"]},
+        {"id": "fn_main", "needles": ["fn main()"]},
+        {"id": "toolchain", "needles": ["1.100.1"]},
+        {"id": "shell_pkg", "needles": ["meldi-shell"]},
+        {"id": "app_workspace", "needles": ["app/Cargo.toml"]}
+      ],
+      "followup_files": ["rust-toolchain.toml", "app/Cargo.toml", "app/meldi-shell/Cargo.toml", "app/meldi-shell/src/main.rs"],
+      "without": [
+        ["cat", "rust-toolchain.toml"],
+        ["cat", "app/Cargo.toml"],
+        ["cat", "app/meldi-shell/Cargo.toml"],
+        ["cat", "app/meldi-shell/src/main.rs"]
+      ],
+      "with": [
+        {"tool": "task_context", "arguments": {"query": "meldi-shell main rust-toolchain entry point"}},
+        {"tool": "search", "arguments": {"task": "meldi-shell main rust-toolchain entry point"}}
+      ]
+    },
+    {
+      "id": "perelandra-orientation",
+      "repo": "Perelandra",
+      "kind": "orientation",
+      "query": "kernel subsystems boot Limine architecture",
+      "gold": "Perelandra is an AI-native x86-64 OS in Rust. The kernel lives in kernel/. Boot uses Limine and boot/limine.conf. scripts/run.sh builds and boots the guest. The kernel is no_std.",
+      "facts": [
+        {"id": "kernel", "needles": ["kernel/"]},
+        {"id": "limine", "needles": ["Limine"]},
+        {"id": "run", "needles": ["scripts/run.sh"]},
+        {"id": "nostd", "needles": ["no_std"]},
+        {"id": "boot_conf", "needles": ["limine.conf"]}
+      ],
+      "followup_files": ["README.md", "Cargo.toml"],
+      "without": [
+        ["ls", "-la"],
+        ["cat", "README.md"],
+        ["cat", "Cargo.toml"],
+        ["ls", "-la", "kernel", "kernel/src", "boot", "scripts"]
+      ],
+      "with": [
+        {"tool": "architecture", "arguments": {}},
+        {"tool": "task_context", "arguments": {"query": "kernel subsystems boot Limine architecture"}}
+      ]
+    },
+    {
+      "id": "perelandra-symbol",
+      "repo": "Perelandra",
+      "kind": "symbol",
+      "query": "kernel_main",
+      "gold": "kernel_main is defined in kernel/src/main.rs as extern \"C\" fn kernel_main() -> !. fn _start() calls it with main = sym kernel_main.",
+      "facts": [
+        {"id": "file", "needles": ["kernel/src/main.rs"]},
+        {"id": "signature", "needles": ["fn kernel_main()"]},
+        {"id": "start", "needles": ["fn _start()"]},
+        {"id": "asm_call", "needles": ["main = sym kernel_main"]}
+      ],
+      "followup_files": ["kernel/src/main.rs"],
+      "without": [
+        ["rg", "-n", "kernel_main", "kernel"],
+        ["cat", "kernel/src/main.rs"]
+      ],
+      "with": [
+        {"tool": "search", "arguments": {"task": "kernel_main"}},
+        {"tool": "task_context", "arguments": {"query": "kernel_main"}},
+        {"tool": "outline", "arguments": {"path": "kernel/src/main.rs"}}
+      ]
+    },
+    {
+      "id": "perelandra-impact",
+      "repo": "Perelandra",
+      "kind": "impact",
+      "query": "kernel_main",
+      "gold": "fn kernel_main() in kernel/src/main.rs calls x86::cli_and_if_clear, uart::init, gdt::init, and later xsave::init. sched/mod.rs notes that kernel_main does not call that module's start path in the same way as boot setup. The asm caller is _start.",
+      "facts": [
+        {"id": "definition", "needles": ["fn kernel_main()"]},
+        {"id": "cli", "needles": ["cli_and_if_clear"]},
+        {"id": "uart", "needles": ["uart::init"]},
+        {"id": "gdt", "needles": ["gdt::init"]},
+        {"id": "xsave", "needles": ["xsave::init"]},
+        {"id": "start", "needles": ["_start"]}
+      ],
+      "followup_files": ["kernel/src/main.rs", "kernel/src/xsave.rs", "kernel/src/sched/mod.rs"],
+      "without": [
+        ["rg", "-n", "kernel_main", "kernel"],
+        ["cat", "kernel/src/main.rs"],
+        ["cat", "kernel/src/xsave.rs"],
+        ["cat", "kernel/src/sched/mod.rs"]
+      ],
+      "with": [
+        {"tool": "impact", "arguments": {"symbol": "kernel_main", "path": "kernel/src/main.rs", "hops": 2}}
+      ]
+    },
+    {
+      "id": "perelandra-entrypoint",
+      "repo": "Perelandra",
+      "kind": "entrypoint",
+      "query": "kernel_main limine.conf run.sh entry point",
+      "gold": "Limine enters _start, which calls kernel_main in kernel/src/main.rs. boot/limine.conf sets serial: yes. scripts/run.sh builds and boots the guest. rust-toolchain.toml pins channel 1.100.0. kernel/Cargo.toml names the kernel package.",
+      "facts": [
+        {"id": "kernel_main", "needles": ["kernel_main"]},
+        {"id": "start", "needles": ["_start"]},
+        {"id": "limine_conf", "needles": ["boot/limine.conf"]},
+        {"id": "serial", "needles": ["serial: yes"]},
+        {"id": "run_sh", "needles": ["scripts/run.sh"]},
+        {"id": "toolchain", "needles": ["1.100.0"]}
+      ],
+      "followup_files": ["rust-toolchain.toml", "kernel/Cargo.toml", "boot/limine.conf", "scripts/run.sh", "kernel/src/main.rs"],
+      "without": [
+        ["cat", "rust-toolchain.toml"],
+        ["cat", "kernel/Cargo.toml"],
+        ["cat", "boot/limine.conf"],
+        ["cat", "scripts/run.sh"],
+        ["cat", "kernel/src/main.rs"]
+      ],
+      "with": [
+        {"tool": "task_context", "arguments": {"query": "kernel_main limine.conf run.sh entry point"}},
+        {"tool": "search", "arguments": {"task": "kernel_main limine.conf run.sh entry point"}}
+      ]
+    },
+    {
+      "id": "ufo-orientation",
+      "repo": "ufo",
+      "kind": "orientation",
+      "query": "URL utils parse encoding query architecture",
+      "gold": "ufo is a TypeScript URL utils library. Source modules include parse.ts, encoding.ts, and query.ts. src/index.ts re-exports parse with export * from \"./parse\". package.json has \"name\": \"ufo\".",
+      "facts": [
+        {"id": "parse", "needles": ["parse.ts"]},
+        {"id": "encoding", "needles": ["encoding.ts"]},
+        {"id": "query", "needles": ["query.ts"]},
+        {"id": "index", "needles": ["src/index.ts"]},
+        {"id": "pkg", "needles": ["\"name\": \"ufo\""]}
+      ],
+      "followup_files": ["README.md", "package.json", "src/index.ts"],
+      "without": [
+        ["ls", "-la"],
+        ["cat", "README.md"],
+        ["cat", "package.json"],
+        ["ls", "-la", "src", "test"]
+      ],
+      "with": [
+        {"tool": "architecture", "arguments": {}},
+        {"tool": "task_context", "arguments": {"query": "URL utils parse encoding query architecture"}}
+      ]
+    },
+    {
+      "id": "ufo-symbol",
+      "repo": "ufo",
+      "kind": "symbol",
+      "query": "parseURL",
+      "gold": "parseURL is defined in src/parse.ts as export function parseURL(input = \"\", defaultProto?: string): ParsedURL. src/index.ts re-exports parse. Callers include src/url.ts.",
+      "facts": [
+        {"id": "file", "needles": ["src/parse.ts"]},
+        {"id": "signature", "needles": ["export function parseURL(input = \"\", defaultProto?: string): ParsedURL"]},
+        {"id": "index", "needles": ["src/index.ts"]},
+        {"id": "caller", "needles": ["src/url.ts"]}
+      ],
+      "followup_files": ["src/parse.ts", "src/index.ts", "src/url.ts"],
+      "without": [
+        ["rg", "-n", "parseURL", "src", "test"],
+        ["cat", "src/parse.ts"],
+        ["cat", "src/index.ts"],
+        ["cat", "src/url.ts"]
+      ],
+      "with": [
+        {"tool": "search", "arguments": {"task": "parseURL"}},
+        {"tool": "task_context", "arguments": {"query": "parseURL"}},
+        {"tool": "outline", "arguments": {"path": "src/parse.ts"}}
+      ]
+    },
+    {
+      "id": "ufo-impact",
+      "repo": "ufo",
+      "kind": "impact",
+      "query": "parseURL",
+      "gold": "export function parseURL( in src/parse.ts calls hasProtocol and parsePath, and may recurse into parseURL. src/url.ts constructs $URL by calling parseURL. src/utils.ts also calls parseURL.",
+      "facts": [
+        {"id": "definition", "needles": ["export function parseURL("]},
+        {"id": "hasProtocol", "needles": ["hasProtocol"]},
+        {"id": "parsePath", "needles": ["parsePath"]},
+        {"id": "url_caller", "needles": ["src/url.ts"]},
+        {"id": "utils_caller", "needles": ["src/utils.ts"]}
+      ],
+      "followup_files": ["src/parse.ts", "src/url.ts", "src/utils.ts"],
+      "without": [
+        ["rg", "-n", "parseURL", "src", "test"],
+        ["cat", "src/parse.ts"],
+        ["cat", "src/url.ts"],
+        ["cat", "src/utils.ts"]
+      ],
+      "with": [
+        {"tool": "impact", "arguments": {"symbol": "parseURL", "path": "src/parse.ts", "hops": 2}}
+      ]
+    },
+    {
+      "id": "ufo-entrypoint",
+      "repo": "ufo",
+      "kind": "entrypoint",
+      "query": "package.json src/index.ts unbuild entry point",
+      "gold": "package.json has \"name\": \"ufo\" and points types to ./dist/index.d.ts, import to ./dist/index.mjs, and require to ./dist/index.cjs. Source entry is src/index.ts, which has export * from \"./parse\". The build script is automd && unbuild.",
+      "facts": [
+        {"id": "pkg_name", "needles": ["\"name\": \"ufo\""]},
+        {"id": "index", "needles": ["src/index.ts"]},
+        {"id": "reexport", "needles": ["export * from \"./parse\""]},
+        {"id": "dist", "needles": ["./dist/index.mjs"]},
+        {"id": "unbuild", "needles": ["unbuild"]}
+      ],
+      "followup_files": ["package.json", "src/index.ts", "tsconfig.json"],
+      "without": [
+        ["cat", "package.json"],
+        ["cat", "src/index.ts"],
+        ["cat", "tsconfig.json"]
+      ],
+      "with": [
+        {"tool": "task_context", "arguments": {"query": "package.json src/index.ts unbuild entry point"}},
+        {"tool": "search", "arguments": {"task": "package.json src/index.ts unbuild entry point"}}
+      ]
+    },
+    {
+      "id": "tomli-orientation",
+      "repo": "tomli",
+      "kind": "orientation",
+      "query": "TOML parser loads load architecture",
+      "gold": "Tomli is a Python TOML parser. The public API is loads, load, and TOMLDecodeError from src/tomli/__init__.py. Parsing lives in _parser.py. pyproject.toml names the project tomli.",
+      "facts": [
+        {"id": "loads", "needles": ["loads"]},
+        {"id": "parser", "needles": ["_parser.py"]},
+        {"id": "init", "needles": ["src/tomli/__init__.py"]},
+        {"id": "pyproject", "needles": ["pyproject.toml"]},
+        {"id": "toml", "needles": ["TOML"]}
+      ],
+      "followup_files": ["README.md", "pyproject.toml", "src/tomli/__init__.py"],
+      "without": [
+        ["ls", "-la"],
+        ["cat", "README.md"],
+        ["cat", "pyproject.toml"],
+        ["ls", "-la", "src", "src/tomli", "tests"]
+      ],
+      "with": [
+        {"tool": "architecture", "arguments": {}},
+        {"tool": "task_context", "arguments": {"query": "TOML parser loads load architecture"}}
+      ]
+    },
+    {
+      "id": "tomli-symbol",
+      "repo": "tomli",
+      "kind": "symbol",
+      "query": "loads",
+      "gold": "loads is defined in src/tomli/_parser.py as def loads(__s: str, *, parse_float: ParseFloat = float) -> dict[str, Any]: . src/tomli/__init__.py has from ._parser import TOMLDecodeError, load, loads.",
+      "facts": [
+        {"id": "file", "needles": ["src/tomli/_parser.py"]},
+        {"id": "signature", "needles": ["def loads(__s: str, *, parse_float: ParseFloat = float) -> dict[str, Any]:"]},
+        {"id": "init", "needles": ["src/tomli/__init__.py"]},
+        {"id": "export", "needles": ["from ._parser import TOMLDecodeError, load, loads"]}
+      ],
+      "followup_files": ["src/tomli/_parser.py", "src/tomli/__init__.py"],
+      "without": [
+        ["rg", "-n", "def loads", "src"],
+        ["cat", "src/tomli/_parser.py"],
+        ["cat", "src/tomli/__init__.py"]
+      ],
+      "with": [
+        {"tool": "search", "arguments": {"task": "loads"}},
+        {"tool": "task_context", "arguments": {"query": "loads"}},
+        {"tool": "outline", "arguments": {"path": "src/tomli/_parser.py"}}
+      ]
+    },
+    {
+      "id": "tomli-impact",
+      "repo": "tomli",
+      "kind": "impact",
+      "query": "loads",
+      "gold": "def loads(__s: str, *, parse_float: ParseFloat = float) -> dict[str, Any]: in src/tomli/_parser.py calls make_safe_parse_float and skip_chars. load has return loads(s, parse_float=parse_float). tests/test_misc.py calls tomllib.loads or tomli.loads.",
+      "facts": [
+        {"id": "definition", "needles": ["def loads(__s: str, *, parse_float: ParseFloat = float) -> dict[str, Any]:"]},
+        {"id": "load_caller", "needles": ["return loads(s, parse_float=parse_float)"]},
+        {"id": "safe_float", "needles": ["make_safe_parse_float"]},
+        {"id": "skip", "needles": ["skip_chars"]},
+        {"id": "tests", "needles": ["tests/test_misc.py"]}
+      ],
+      "followup_files": ["src/tomli/_parser.py", "src/tomli/__init__.py", "tests/test_misc.py"],
+      "without": [
+        ["rg", "-n", "loads", "src", "tests/test_misc.py", "tests/test_error.py"],
+        ["cat", "src/tomli/_parser.py"],
+        ["cat", "src/tomli/__init__.py"],
+        ["cat", "tests/test_misc.py"]
+      ],
+      "with": [
+        {"tool": "impact", "arguments": {"symbol": "loads", "path": "src/tomli/_parser.py", "hops": 2}}
+      ]
+    },
+    {
+      "id": "tomli-entrypoint",
+      "repo": "tomli",
+      "kind": "entrypoint",
+      "query": "pyproject.toml src/tomli/__init__.py loads entry point",
+      "gold": "pyproject.toml has name = \"tomli\" and uses flit_core.buildapi. The import entry is src/tomli/__init__.py, which has __all__ = (\"loads\", \"load\", \"TOMLDecodeError\").",
+      "facts": [
+        {"id": "name", "needles": ["name = \"tomli\""]},
+        {"id": "flit", "needles": ["flit_core.buildapi"]},
+        {"id": "init", "needles": ["src/tomli/__init__.py"]},
+        {"id": "all", "needles": ["__all__ = (\"loads\", \"load\", \"TOMLDecodeError\")"]}
+      ],
+      "followup_files": ["pyproject.toml", "src/tomli/__init__.py", "README.md"],
+      "without": [
+        ["cat", "pyproject.toml"],
+        ["cat", "src/tomli/__init__.py"],
+        ["cat", "README.md"]
+      ],
+      "with": [
+        {"tool": "task_context", "arguments": {"query": "pyproject.toml src/tomli/__init__.py loads entry point"}},
+        {"tool": "search", "arguments": {"task": "pyproject.toml src/tomli/__init__.py loads entry point"}}
+      ]
+    }
+  ]
+}
