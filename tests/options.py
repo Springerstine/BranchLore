@@ -123,8 +123,8 @@ class Options(ProjectTest):
     def test_every_option_on_every_file(self):
         """Fails when there is a new option, so that it gets its place here."""
         tools = {name: set(tool["inputSchema"]["properties"]) - {"budget", "budget_tokens"} for name, tool in self.tools().items()}
-        self.assertEqual(tools["read_symbol"], {"symbol", "path", "line", "end_line", "outer", "include"})
-        self.assertEqual(tools["impact"], {"symbol", "path", "hops", "include"})
+        self.assertEqual(tools["read_symbol"], {"symbol", "path", "line", "end_line", "outer", "include", "plain_text"})
+        self.assertEqual(tools["impact"], {"symbol", "path", "hops", "include", "plain_text"})
         content = {path: text.encode().split(b"\n") for path, text in self.files.items()}
         for bound in (False, True):
             if bound:

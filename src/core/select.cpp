@@ -617,18 +617,6 @@ std::vector<const Span*> select(Index& index, const Request& req, const Inventor
                name == "index.ts" || name == "index.js" || name == "__init__.py" || name == "lib.rs" ||
                name == "run.sh" || name == "main.ts";
     };
-    auto lock_or_changelog = [&](string_view path) {
-        const auto name = file_name(path);
-        return name == "CHANGELOG.md" || name == "package-lock.json" || name == "yarn.lock" ||
-               name == "pnpm-lock.yaml" || name == "Cargo.lock";
-    };
-    auto keep_entry_files = [&](std::vector<File*>& ranked) {
-        if (!entrypoint_query(req.task)) return;
-        std::erase_if(ranked, [&](const File* file) { return lock_or_changelog(file->path); });
-        if (std::ranges::any_of(ranked, [&](const File* file) { return entry_file(file->path); }))
-            std::erase_if(ranked, [&](const File* file) { return !entry_file(file->path); });
-        if (ranked.size() > 6) ranked.resize(6);
-    };
     std::deque<File> files;
     std::unordered_map<string_view, File*> by_path;
     auto file_at = [&](string_view path) -> File& {
@@ -745,7 +733,6 @@ std::vector<const Span*> select(Index& index, const Request& req, const Inventor
             return a->score == b->score ? a->path < b->path : a->score > b->score;
         });
         prefer(order, path_of_file);
-        keep_entry_files(order);
         for (auto* file : order) for (int line : file->matches) pick(file, line);
     } else {
         // Breadth first for the leading files, then deeper citations on the
@@ -772,13 +759,7 @@ std::vector<const Span*> select(Index& index, const Request& req, const Inventor
             });
         }
         prefer(order, path_of_file);
-        keep_entry_files(order);
         prefer(best, [](const auto& item) { return item.first->path; });
-        if (entrypoint_query(req.task)) {
-            std::erase_if(best, [&](const auto& item) {
-                return std::ranges::find(order, item.first) == order.end();
-            });
-        }
         auto second_line = [](const File* file) {
             if (file->caller >= 0 && !file->lines[file->caller].placed) return file->caller;
             for (int line : file->extras) if (!file->lines[line].placed) return line;

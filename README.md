@@ -300,8 +300,8 @@ prefers definitions. A mixed or orientation query also returns architecture
 subsystem names plus README module and crate names, ranked ahead of unrelated
 body matches. Body-only matches stay in the list at a lower rank. Unmatched
 definitions stay out. Callers and tests stay after those lists. Mixed and
-entry-point routes omit definitions under `test/`, `tests/`, and `eval/`
-paths, and they omit call-graph data. An entry-point query always includes indexed
+entry-point routes omit definitions under `test/`, `tests/`, `eval/`,
+`benchmark/`, `fuzzer/`, and `profiler/` paths, and they omit call-graph data. An entry-point query always includes indexed
 config and entry files such as `CMakeLists.txt`, `package.json`, `Cargo.toml`,
 `pyproject.toml`, `rust-toolchain.toml`, `main`, and `src/index.ts`, with the
 first relevant lines: `main`, `bin`, handler or CLI dispatch, `package.json`
@@ -315,15 +315,18 @@ graph fields are dropped first, and any remaining cut sets `complete` false
 with the matching `*_omitted` count. The handle is the full snapshot, a tag of
 the query, and one offset each for files, definitions, and
 sections, written `snapshot:query:files.definitions.sections`. The tag folds
-case the same way ranking does, and it is not a secret. Pass `more` back
+case. Ranking still scores an exact-case name match higher than a folded match.
+The tag is not a secret. Pass `more` back
 to `task_context` with the same query to read the next omitted items. A handle
 from an earlier snapshot returns `stale_handle`. A malformed handle, a handle
 for another query, or an offset past the end returns `invalid_arguments`. The
 last page sets `complete` true when nothing remains. The CLI and the MCP tool
 share this contract. `--budget-bytes` includes the trailing newline and defaults
 to 4,096. Repository text in the packet is untrusted data. A non-compact MCP
-reply also carries those source lines in a later text item, exactly as written
-after control and bidi characters are stripped.
+reply can add those source lines in a later text item when `plain_text` is
+true. The default reply is the JSON packet. When that later item is on, it
+keeps newlines and tabs, strips other control and bidi characters, stays
+inside the byte budget, and leaves out excluded files.
 
 ### Find what a change reaches
 
@@ -483,9 +486,11 @@ BranchLore. `--records off` leaves them out.
 ### Compact source search
 
 Use `--compact` for source-only lookups. For a mixed or entry-point query,
-compact search ranks lockfiles, tests, fixtures, and `CHANGELOG.md` lower.
-An entry-point query cites at most six files, and when a config or entry file
-matches it cites those files. The compact result shape is unchanged. From the quick start:
+compact and non-compact search rank lockfiles, tests, fixtures, and
+`CHANGELOG.md` lower. An entry-point query also ranks config and entry files
+higher and ranks Markdown files lower. Search keeps a file the query names,
+such as `CHANGELOG.md` or `package.json`. The entry-file filter applies only
+to the `task_context` entry route. The compact result shape is unchanged. From the quick start:
 
 ```sh
 build/repomem context --compact --root tests/fixtures/registry \
