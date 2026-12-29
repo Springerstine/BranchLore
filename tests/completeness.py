@@ -9,11 +9,16 @@ from completeness import (
     cited_files,
     count_tokens,
     grade,
-    install_locked_tokenizer,
     load_suite,
+    resolve_tokenizer,
     tokenizer_identity,
     verify_installed_tokenizer,
 )
+
+
+def tokenizer_dir() -> Path | None:
+    tokenizer, _private = resolve_tokenizer(None, False)
+    return tokenizer
 
 
 class CompletenessGrader(unittest.TestCase):
@@ -70,8 +75,33 @@ class CompletenessGrader(unittest.TestCase):
                 for needle in fact["needles"]:
                     self.assertIn(needle, task["gold"])
 
+    def test_default_token_count_skips_when_tokenizer_dir_is_absent(self):
+        env = {key: value for key, value in os.environ.items() if key != "GPT_TOKENIZER_PATH"}
+        previous = os.environ.pop("GPT_TOKENIZER_PATH", None)
+        try:
+            tokenizer, private = resolve_tokenizer(None, False)
+        finally:
+            if previous is not None:
+                os.environ["GPT_TOKENIZER_PATH"] = previous
+        self.assertIsNone(tokenizer)
+        self.assertIsNone(private)
+        proc = subprocess.run(
+            [sys.executable, "-B", str(Path(__file__).resolve().parents[1] / "eval" / "completeness.py"), "--help"],
+            capture_output=True,
+            env=env,
+            check=False,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn(b"--install-tokenizer", proc.stdout)
+        self.assertNotIn(b"npm ci from eval/tokenizer", proc.stdout)
+
     def test_pinned_o200k_counts_are_stable_for_identical_bytes(self):
-        tokenizer = Path(os.environ["GPT_TOKENIZER_PATH"]) if os.environ.get("GPT_TOKENIZER_PATH") else install_locked_tokenizer()
+        tokenizer = tokenizer_dir()
+        if tokenizer is None:
+            self.skipTest(
+                "tokenizer dir absent; skipping token-count step. "
+                "Set GPT_TOKENIZER_PATH or pass --install-tokenizer to the eval harness."
+            )
         verify_installed_tokenizer(tokenizer)
         identity = tokenizer_identity(tokenizer)
         self.assertEqual(identity["package"], "gpt-tokenizer")

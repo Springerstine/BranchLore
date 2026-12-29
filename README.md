@@ -291,7 +291,10 @@ build/repomem task_context --root "$repo" --query 'ADR slice design' --budget-by
 
 `task_context` returns one byte-verified packet: top matching code definition
 slices, Markdown or ADR heading sections, direct callers of the top code symbol,
-related tests, a short `why` on each entry, and `*_omitted` counts. `callers` is
+related tests, a short `why` on each entry, and `*_omitted` counts.
+`callers_omitted_at_least` is true when `callers_omitted` is a lower bound, because
+the caller set passed its storage cap or a distinct caller was dropped on a hash
+collision. `callers` is
 always a list, including `[]` when none were found. Optional lists such as
 `callees` appear when the stored call graph has them. Callers already in the
 packet keep their order, and new graph callers are appended after them. Planning words such as plan,

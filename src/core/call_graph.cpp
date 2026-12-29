@@ -1345,13 +1345,13 @@ void attach_graph_impact(json::object& packet, Database& db, const Inventory& in
 }
 
 void attach_graph_context(json::object& packet, Database& db, const Inventory& inv, string_view symbol, string_view path,
-                          int64_t budget) {
+                          int64_t budget, const json::array* loaded_callers) {
     if (symbol.empty()) return;
     ensure_call_graph(db, inv);
     if (!packet.contains("callers")) packet["callers"] = json::array{};
     const size_t keep_callers = packet.at("callers").as_array().size();
     const size_t keep_callees = packet.contains("callees") ? packet.at("callees").as_array().size() : 0;
-    auto callers = graph_callers(db, inv, symbol, path, 1);
+    auto callers = loaded_callers ? *loaded_callers : graph_callers(db, inv, symbol, path, 1);
     auto callees = graph_callees(db, inv, symbol, path, 1);
     note_omitted(packet, "callers", cap_rows(callers));
     note_omitted(packet, "callees", cap_rows(callees));
