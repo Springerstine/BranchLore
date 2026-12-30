@@ -164,27 +164,22 @@ int main() {
     check(prefix_of(bulky.at("documentation").as_array(), docs_before), "documentation is trimmed from the end");
     check(prefix_of(bulky.at("constraints").as_array(), constraints_before), "constraints are trimmed from the end");
     const auto& kept_violations = bulky.at("violations").as_array();
-    bool counted = !kept_violations.empty();
+    check(!kept_violations.empty(), "trimmed violations stay present as counted rows");
     size_t counted_total = 0;
+    bool counted = true;
     for (const auto& item : kept_violations) {
-        if (!item.is_object() || !item.as_object().contains("count") || item.as_object().contains("path")) {
+        if (!item.is_object() || !item.as_object().contains("kind") || !item.as_object().contains("count") ||
+            item.as_object().contains("path")) {
             counted = false;
             break;
         }
         counted_total += item.as_object().at("count").to_number<size_t>();
     }
-    if (counted) {
-        check(counted_total == violations_before.size(), "counted violations keep the original total");
-        check(bulky.contains("violations_omitted") &&
-                  bulky.at("violations_omitted").to_number<size_t>() == violations_before.size(),
-              "violations_omitted matches the counted total");
-    } else {
-        check(prefix_of(kept_violations, violations_before), "violations are trimmed from the end");
-        if (bulky.contains("violations_omitted"))
-            check(bulky.at("violations_omitted").to_number<size_t>() ==
-                      violations_before.size() - kept_violations.size(),
-                  "violations_omitted matches the dropped tail");
-    }
+    check(counted, "violations are counted by kind after trim");
+    check(counted_total == violations_before.size(), "counted violations keep the original total");
+    check(bulky.contains("violations_omitted") &&
+              bulky.at("violations_omitted").to_number<size_t>() == violations_before.size(),
+          "violations_omitted matches the counted total");
     if (bulky.contains("documentation_omitted"))
         check(bulky.at("documentation_omitted").to_number<size_t>() ==
                   docs_before.size() - bulky.at("documentation").as_array().size(),

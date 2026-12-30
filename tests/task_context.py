@@ -151,12 +151,9 @@ class TaskContext(ProjectTest):
         tight = self.run_cli("task_context", "--query", "item", "--budget-bytes", "4096")
         self.assertEqual(tight.returncode, 0, tight.stderr)
         cut = json.loads(tight.stdout)
+        self.assertTrue(cut.get("definitions_omitted") or cut.get("more"))
+        self.assertIs(cut.get("complete"), False)
         self.assertLessEqual(len(tight.stdout), 4096)
-        if cut.get("complete") is True:
-            names = {row.get("name") for row in cut.get("definitions", [])}
-            self.assertEqual(names, {f"item_{i:02d}" for i in range(40)}, cut)
-        else:
-            self.assertTrue(cut.get("definitions_omitted") or cut.get("more"), cut)
         headings = "".join(f"# Head {i:02d}\nshared heading text\n\n" for i in range(40))
         self.write("docs/heads.md", headings)
         sections = self.cli("task_context", "--query", "Head", "--budget-bytes", "16384")
@@ -619,6 +616,11 @@ class TaskContext(ProjectTest):
         self.assertTrue(packet.get("more"), packet)
         self.assertEqual(len(kept) + packet.get("callers_omitted"), 5, packet)
         self.assertNotIn((skipped, 4, symbol), set(kept), packet)
+        wide = self.cli("task_context", "--query", "helper", "--budget-bytes", "4096")
+        graph_rows = [row for row in (wide.get("callers") or [])
+                      if (row.get("path"), row.get("call_line"), row.get("symbol")) == ("c2.py", 5, "use2")]
+        self.assertTrue(graph_rows, wide)
+        self.assertTrue(all("hop" in row for row in graph_rows), wide)
         self.assertNotIn("callers_omitted_at_least", packet)
 
     def test_graph_new_caller_does_not_restore_an_omitted_caller(self):

@@ -1045,3 +1045,139 @@ calls, JSON escaping, and MCP content order are unchanged. `--grader raw`
 keeps the old substring match so the grader change can be measured alone.
 The grader change landed in commit
 `2f8c17bc33d743e1aa567f933893b9e54847205d`.
+
+## PR H pre-review
+
+Existing-test edits from this PR. Assertions that still hold were restored.
+Where the output shape changed on purpose, the replacement checks the new
+shape at equal or greater strength.
+
+| Old assertion | Why it changed | New assertion | File:line |
+|---|---|---|---|
+| `prefix_of(violations)` "violations are trimmed from the end" | `trim_architecture` now counts violations by kind before it cuts other lists. Detail rows are no longer a prefix of the original list. | Counted rows keep `kind` and `count`, have no `path`, and the counts sum to the original total. | `tests/arch_report.cpp:166` |
+| `violations_omitted == dropped tail` | Counted trim omits every detail row, so the omitted count is the original total. | `violations_omitted` equals the original violation count. | `tests/arch_report.cpp:180` |
+| Loop over `("documentation","constraints","violations","subsystems")` requiring each kept list to be a prefix | Documentation, constraints, and subsystems still trim from the end. Violations are counted. | The prefix loop stays for documentation, constraints, and subsystems. Violations must be counted rows whose counts sum to the full list, with `violations_omitted` equal to that full length. | `tests/arch_report.py:135` |
+| `assertTrue(search["lines"])` | Default MCP search now returns grouped `rows`, not compact `lines`. | `assertTrue(search["rows"])` | `tests/cloud_mcp.py:60` |
+| `assertTrue(cut.get("definitions_omitted") or cut.get("more"))` and `assertIs(cut.get("complete"), False)` | These still hold at 4096 bytes: head keeps 24 of 40 definitions, `definitions_omitted=16`, `complete=false`. | Restored unchanged. | `tests/task_context.py:154` |
+| Budgets `1340` / `1348` | H7 shortened the packet, so those budgets no longer sit on the drop-all / keep-one boundary. The omitted-count invariant is unchanged. | Same invariant at `680` / `690`: dropped packet has 0 callers and `callers_omitted=5`; the next packet keeps `c0.py` call line 4, omitted 4, and `more`. | `tests/task_context.py:606` |
+| `assertTrue(all("hop" in row for row in kept_rows))` | The first kept caller at 690 is a walk row. Walk rows never carried `hop`, including on base at a wider budget. Graph caller rows still carry `hop`. | The graph-only caller `c2.py` call line 5, kept at 4096 bytes, must include `hop`. | `tests/task_context.py:619` |
+
+### Isolation
+
+Base src `5e643f9b6b028c4077d9ad4fa21c0f4c3831611a` was built in a separate
+worktree. The counted eval used this branch's `eval/completeness.py` grader.
+Tokenizer: gpt-tokenizer 4.1.2 `o200k_base`, `--install-tokenizer`. Base src
+was not committed.
+
+JSON grader on base src, two runs: WITH 141812 and 141771, WITHOUT 189294,
+complete 20/20, cheaper 15/20.
+
+Raw grader on base src, two runs: WITH 235354 and 235340, WITHOUT 189294,
+complete 20/20, cheaper 14/20.
+
+Grader-only effect, base JSON vs base raw: 141812 vs 235354, a drop of 93542.
+The JSON grader recovers facts whose quotes are escaped. Base JSON still
+follows up on `branchlore-entrypoint`, `ufo-orientation`, `ufo-symbol`, and
+`tomli-impact`, because those packets still omit a checklist fact.
+
+Program effect, head JSON vs base JSON: 80608 vs 141812, a drop of 61204.
+Head JSON follows up only on `branchlore-entrypoint`.
+
+Base JSON run 1 per-task WITH:
+
+| Task | WITH | Follow-up |
+|---|---:|---|
+| branchlore-orientation | 2158 | no |
+| branchlore-symbol | 2519 | no |
+| branchlore-impact | 1070 | no |
+| branchlore-entrypoint | 42594 | yes |
+| meldilorn-orientation | 2186 | no |
+| meldilorn-symbol | 2895 | no |
+| meldilorn-impact | 983 | no |
+| meldilorn-entrypoint | 2464 | no |
+| perelandra-orientation | 2430 | no |
+| perelandra-symbol | 2731 | no |
+| perelandra-impact | 1171 | no |
+| perelandra-entrypoint | 2276 | no |
+| ufo-orientation | 26105 | yes |
+| ufo-symbol | 27575 | yes |
+| ufo-impact | 1039 | no |
+| ufo-entrypoint | 1847 | no |
+| tomli-orientation | 2329 | no |
+| tomli-symbol | 3563 | no |
+| tomli-impact | 12220 | yes |
+| tomli-entrypoint | 1657 | no |
+
+Base JSON run 2 per-task WITH:
+
+| Task | WITH | Follow-up |
+|---|---:|---|
+| branchlore-orientation | 2155 | no |
+| branchlore-symbol | 2523 | no |
+| branchlore-impact | 1070 | no |
+| branchlore-entrypoint | 42594 | yes |
+| meldilorn-orientation | 2179 | no |
+| meldilorn-symbol | 2894 | no |
+| meldilorn-impact | 983 | no |
+| meldilorn-entrypoint | 2464 | no |
+| perelandra-orientation | 2433 | no |
+| perelandra-symbol | 2689 | no |
+| perelandra-impact | 1171 | no |
+| perelandra-entrypoint | 2276 | no |
+| ufo-orientation | 26109 | yes |
+| ufo-symbol | 27594 | yes |
+| ufo-impact | 1039 | no |
+| ufo-entrypoint | 1847 | no |
+| tomli-orientation | 2329 | no |
+| tomli-symbol | 3545 | no |
+| tomli-impact | 12220 | yes |
+| tomli-entrypoint | 1657 | no |
+
+### Raw-grader WITH rise
+
+PR G raw WITH was 235330. Head raw WITH is 304661. The rise is 69331.
+Base src with this branch's raw grader is 235354, so the rise is the
+program change, not a grader change. Output was not changed to satisfy
+the raw grader.
+
+Three tasks grew raw follow-up. The rest of the rise is those three
+tasks, partly offset by tasks that stopped following up or cited fewer
+files.
+
+`ufo-orientation` rose from 26106 to 108243. Head architecture now lists
+every subsystem file, so the MCP text has 36 unique path-like strings
+and 28 existing cited files, against 17 and 8 on PR G. Head MCP now
+contains `query.ts`. The package fact `"name": "ufo"` is present only
+as the escaped JSON string `\"name\": \"ufo\"`, so the raw grader still
+misses it and cats every cited file, including `package.json`,
+`pnpm-lock.yaml`, and the test files. JSON grading decodes that string
+and this task stays at 2372 with no follow-up. On PR G the same raw
+miss also happened, but the cited set was the trimmed file lists, so
+follow-up was cheaper. After the cited cats, PR G still missed
+`query.ts` and ran the WITHOUT commands, which is why that older
+payload cats `README.md` and `package.json` a second time.
+
+`branchlore-entrypoint` rose from 42594 to 44271. Head now keeps
+`op->name == "mcp"` inside an escaped JSON excerpt, so JSON grading
+finds it and raw grading does not. `.cursor/mcp.json` is still
+unlisted. Follow-up still cats the cited files, and head also cites
+`templates/cloud-environment/install-branchlore.sh`, so the cited read
+is one file longer.
+
+`tomli-entrypoint` rose from 14552 to 14639. The facts `name = "tomli"`
+and `__all__ = ("loads", "load", "TOMLDecodeError")` still render only
+inside escaped JSON excerpts. Raw matching still follows up. Head also
+cites `setup.py`, so that follow-up reads one extra file.
+
+`ufo-symbol` still follows up under the raw grader because the
+`parseURL` signature keeps quotes that JSON-escape. Head WITH fell from
+27586 to 26926 because the shorter packet cites fewer paths.
+`ufo-entrypoint` still misses the escaped package name and re-export
+line; WITH fell from 82516 to 82369. `tomli-impact` fell from 12220 to
+1111 because `tests/test_misc.py` is now in the MCP packet, so raw
+matching no longer follows up.
+
+No remaining raw miss on these tasks came from a shorter unsigned
+form. The misses that still trigger follow-up are quoted needles stored
+with `\"` inside JSON strings. JSON grading still sees those facts, so
+the counted JSON suite does not pay this raw follow-up cost.

@@ -139,16 +139,11 @@ class ArchitectureReport(unittest.TestCase):
             if key + "_omitted" in trimmed:
                 self.assertEqual(trimmed[key + "_omitted"], len(full) - len(kept))
         violations = trimmed["violations"]
-        counted = bool(violations) and all(
-            isinstance(item, dict) and "count" in item and "path" not in item for item in violations
-        )
-        if counted:
-            self.assertEqual(sum(item["count"] for item in violations), len(whole["violations"]))
-            self.assertEqual(trimmed.get("violations_omitted"), len(whole["violations"]))
-        else:
-            self.assertEqual(violations, whole["violations"][:len(violations)])
-            if "violations_omitted" in trimmed:
-                self.assertEqual(trimmed["violations_omitted"], len(whole["violations"]) - len(violations))
+        self.assertTrue(violations, trimmed)
+        self.assertTrue(all(isinstance(item, dict) and "kind" in item and "count" in item and "path" not in item
+                            for item in violations), violations)
+        self.assertEqual(sum(item["count"] for item in violations), len(whole["violations"]))
+        self.assertEqual(trimmed.get("violations_omitted"), len(whole["violations"]))
         self.assertEqual(packet["architecture"], trimmed)
 
     def test_architecture_html_stays_outside_the_root(self):
