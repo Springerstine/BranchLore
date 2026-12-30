@@ -41,7 +41,7 @@ class Boundaries {
     // The same commands, with the plugin that listed them and the file of that list. Empty plugin: an app command.
     struct Listed { string name, module, plugin; string_view path; };
     std::vector<Listed> listed;
-    std::map<string, std::vector<size_t>> listed_by_name;   // Listed entries of each command name.
+    std::map<std::pair<string, string>, std::vector<size_t>> listed_by_plugin;   // Deduplicated listed entries of each plugin command.
     std::vector<std::pair<string_view, string>> named;   // Plugin names from Builder, with the file that wrote them.
     std::map<std::pair<string_view, string_view>, std::vector<Place>> functions;         // By name and language of the caller.
     std::optional<Place> function(string_view name, int file);

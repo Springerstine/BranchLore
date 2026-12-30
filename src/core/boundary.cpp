@@ -3,6 +3,8 @@
 #include <algorithm>
 #include <array>
 #include <cstdlib>
+#include <set>
+#include <tuple>
 
 namespace lore {
 namespace {
@@ -811,9 +813,13 @@ Boundaries::Boundaries(const CodeMap& map) : map(map) {
         }
         if (one) item.plugin = std::move(only);
     }
+    std::set<std::tuple<string, string, string, string_view>> seen_listed;
     for (size_t i = 0; i < listed.size(); ++i) {
         step();
-        listed_by_name[listed[i].name].push_back(i);
+        const auto& item = listed[i];
+        if (item.plugin.empty()) continue;
+        if (!seen_listed.emplace(item.plugin, item.name, item.module, item.path).second) continue;
+        listed_by_plugin[{item.plugin, item.name}].push_back(i);
     }
     size_t count = 0, asked = 0;
     for (size_t i = 0; i < sites.size(); ++i) {
@@ -908,12 +914,12 @@ bool Boundaries::belongs(const Site& handler, string_view plugin) const {
             if (file.outline.definitions[static_cast<size_t>(up)].name == name) return true;
         return false;
     };
-    const auto found = listed_by_name.find(handler.key);
-    if (found == listed_by_name.end()) return false;
+    const auto found = listed_by_plugin.find(std::pair(string(plugin), handler.key));
+    if (found == listed_by_plugin.end()) return false;
     return std::ranges::any_of(found->second, [&](size_t i) {
         step();
         const auto& item = listed[i];
-        return item.plugin == plugin && named(item.module, item.path);
+        return named(item.module, item.path);
     });
 }
 
@@ -921,7 +927,8 @@ const std::vector<size_t>* Boundaries::handlers_of(string_view plugin, string_vi
     auto key = std::pair(string(plugin), string(name));
     if (const auto found = by_plugin.find(key); found != by_plugin.end())
         return found->second.empty() ? nullptr : &found->second;
-    auto& out = by_plugin[std::move(key)];
+    auto& out = by_plugin[key];
+    if (!listed_by_plugin.contains(key)) return nullptr;
     const string owned(name);
     const auto answers = handlers.find({tauri, owned});
     if (answers == handlers.end()) return nullptr;
@@ -1055,7 +1062,7 @@ std::vector<Link> Boundaries::keyed(string_view key, std::vector<const Site*>& a
         // A plugin key is linked only to a handler of that plugin. Another plugin with the same command does not count.
         if (linked && !site.handler && site.protocol == tauri)
             if (const auto plugin = plugin_of(site.key); !plugin.empty())
-                linked = std::ranges::any_of(handlers.at(answer), [&](size_t h) { return belongs(sites[h], plugin); });
+                linked = handlers_of(plugin, command(site)) != nullptr;
         if (!linked) alone.push_back(&site);
         else if (more) more = links(i, out);
     }

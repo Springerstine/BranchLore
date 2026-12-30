@@ -408,9 +408,23 @@ class Impact(ProjectTest):
         self.write("p/src/lib.rs", 'use tauri::plugin::Builder;\n' + "#[tauri::command]\nfn k() {}\n" * len(many) +
                    'pub fn init() { Builder::new("p").invoke_handler(tauri::generate_handler![k]); }\n')
         self.write("many.ts", "".join(f"function a{i}() {{ invoke('plugin:p|k'); }}\n" for i in many))
-        _, scan = self.impact_scan("k")
+        packet, scan = self.impact_scan("plugin:p|k")
+        self.assertTrue(packet["bindings"], packet)
+        self.assertEqual({b["handler"]["path"] for b in packet["bindings"]}, {"p/src/lib.rs"})
         self.assertGreaterEqual(scan["compared"], len(many), scan)
         self.assertLessEqual(scan["compared"], max(scan["sites"], 1) * 8, scan)
+        # Repeated listings of the same command, including on other plugins, must not multiply the scan.
+        repeats = 'pub fn init() { Builder::new("p").invoke_handler(tauri::generate_handler![k]); }\n' * 200
+        self.write("p/src/lib.rs", 'use tauri::plugin::Builder;\n' + "#[tauri::command]\nfn k() {}\n" * len(many) + repeats)
+        for plugin in ("q", "r"):
+            self.write(f"{plugin}/src/lib.rs", 'use tauri::plugin::Builder;\n#[tauri::command]\nfn k() {}\n' +
+                       f'pub fn init() {{ Builder::new("{plugin}").invoke_handler(tauri::generate_handler![k]); }}\n' * len(many))
+        packet, scan = self.impact_scan("plugin:p|k")
+        self.assertTrue(packet["bindings"], packet)
+        self.assertEqual({b["handler"]["path"] for b in packet["bindings"]}, {"p/src/lib.rs"})
+        self.assertLessEqual(scan["compared"], max(scan["sites"], 1) * 8, scan)
+        for path in ("p/src/lib.rs", "q/src/lib.rs", "r/src/lib.rs"):
+            os.remove(self.root / path)
         # One of these is in another language, so its name is only clear with a path.
         self.write("many.ts", "function k() { k(); }\n" * len(many))
         self.write("k.rs", "fn k() {}\n")
