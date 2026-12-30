@@ -486,12 +486,19 @@ object file_row(string_view path, string_view text, string_view kind, const std:
                    folded_line.find("handler") != string::npos || folded_line.find("cli") != string::npos ||
                    folded_line.find("index") != string::npos || folded_line.find("script") != string::npos;
         };
+        auto requirement = [&](string_view line) {
+            const auto folded_line = folded(line);
+            return folded_line.find("requires-python") != string::npos ||
+                   folded_line.find("python_requires") != string::npos ||
+                   folded_line.find("rust-version") != string::npos ||
+                   folded_line.find("engines") != string::npos;
+        };
         while (!rest.empty() && kept < slice_lines) {
             ++number;
             auto end = rest.find('\n');
             auto line = rest.substr(0, end);
             const auto folded_line = folded(line);
-            const bool useful = distinctive(line) || folded_line.find("name") != string::npos ||
+            const bool useful = distinctive(line) || requirement(line) || folded_line.find("name") != string::npos ||
                                 folded_line.find("members") != string::npos ||
                                 folded_line.find("add_executable") != string::npos ||
                                 folded_line.find("add_library") != string::npos ||
@@ -516,6 +523,25 @@ object file_row(string_view path, string_view text, string_view kind, const std:
             }
             if (end == string_view::npos) break;
             rest.remove_prefix(end + 1);
+        }
+        if (kept >= slice_lines) {
+            string_view again = text;
+            int scan = 0;
+            while (!again.empty()) {
+                ++scan;
+                auto stop = again.find('\n');
+                auto line = again.substr(0, stop);
+                if (requirement(line) && picked.find(line) == string::npos) {
+                    const auto cut = picked.rfind('\n');
+                    if (cut != string::npos) picked.resize(cut);
+                    if (!picked.empty()) picked.push_back('\n');
+                    picked.append(line);
+                    last_kept = scan;
+                    break;
+                }
+                if (stop == string_view::npos) break;
+                again.remove_prefix(stop + 1);
+            }
         }
         if (!picked.empty()) {
             object row{{"path", string(path)}, {"kind", string(kind)}, {"start_line", first_kept}, {"end_line", last_kept},

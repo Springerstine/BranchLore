@@ -196,6 +196,19 @@ class TokenUse(ProjectTest):
         self.assertIn("widgetkit", blob, packet)
         self.assertTrue(any("widgetkit" in text for text in texts) or "package.json" in blob, packet)
 
+    def test_large_manifest_keeps_runtime_requirement(self):
+        notes = "\n".join(f'note_{i} = "lantern package marker {i} {"x" * 80}"' for i in range(24))
+        self.write(
+            "pyproject.toml",
+            "[project]\nname = \"lantern\"\n" + notes + "\nrequires-python = \">=3.12\"\n",
+        )
+        self.write("main.py", "def main():\n    return 1\n")
+        packet = self.cli("task_context", "--query", "lantern package entry point pyproject")
+        rows = [row for row in packet.get("files", []) if row.get("path") == "pyproject.toml"]
+        self.assertTrue(rows, packet)
+        self.assertIn("requires-python", rows[0].get("text", ""), rows[0])
+        self.assertIn(">=3.12", rows[0].get("text", ""), rows[0])
+
     def test_plain_text_drop_counts_remaining_lines(self):
         self.write("app.py", "def greet():\n\treturn \"hello\"\n")
         found = None
