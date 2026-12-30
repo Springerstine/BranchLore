@@ -72,4 +72,10 @@ public:
 };
 
 json::object impact(Database&, const Inventory&, const json::object& args);
+
+// Counts from the last impact scan on this thread. Tests read them with BRANCHLORE_PROFILE.
+struct ImpactScan {
+    size_t files = 0, bytes = 0, steps = 0, sites = 0, compared = 0;
+};
+ImpactScan impact_scan();
 }

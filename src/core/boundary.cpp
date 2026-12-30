@@ -12,9 +12,16 @@ constexpr auto none = string_view::npos;
 
 constexpr string_view tauri = "tauri_command", electron = "electron_ipc", electron_send = "electron_send", message = "electron_message", event = "event", route = "http_route";
 
+thread_local ImpactScan impact_counts;
+
+void step(size_t n = 1) { impact_counts.steps += n; }
+
 bool space(char c) { return c == ' ' || c == '\t' || c == '\r' || c == '\n'; }
 size_t skip(string_view code, size_t at) {
-    while (at < code.size() && space(code[at])) ++at;
+    while (at < code.size() && space(code[at])) {
+        step();
+        ++at;
+    }
     return at;
 }
 
@@ -34,7 +41,10 @@ string_view word_before(string_view code, size_t end) {
     return code.substr(begin, end - begin);
 }
 size_t skip_back(string_view code, size_t end) {
-    while (end && space(code[end - 1])) --end;
+    while (end && space(code[end - 1])) {
+        step();
+        --end;
+    }
     return end;
 }
 
@@ -65,6 +75,7 @@ string_view receiver(string_view code, size_t at) {
 size_t closing(string_view code, size_t open, size_t limit = most_arguments) {
     int depth = 0;
     for (size_t i = open; i < code.size() && i - open < limit; ++i) {
+        step();
         const char c = code[i];
         if (c == '(' || c == '[' || c == '{') ++depth;
         if ((c == ')' || c == ']' || c == '}') && !--depth) return i;
@@ -142,6 +153,7 @@ public:
         const string_view code = file.outline.code;
         std::vector<uint32_t> open;
         for (size_t i = 0; i < code.size(); ++i) {
+            step();
             const char c = code[i];
             if (c == '(' || c == '[' || c == '{') open.push_back(static_cast<uint32_t>(i));
             if ((c == ')' || c == ']' || c == '}') && !open.empty()) {
@@ -168,7 +180,10 @@ public:
 
     // Where the next comma after `at` is that is not inside of brackets, or `close`.
     size_t comma(string_view code, size_t at, size_t close) const {
-        for (; at < close && code[at] != ','; ++at) if (ends[at]) at = ends[at];
+        for (; at < close && code[at] != ','; ++at) {
+            step();
+            if (ends[at]) at = ends[at];
+        }
         return std::min(at, close);
     }
 };
@@ -560,6 +575,7 @@ void Boundaries::read(int id) {
                 if (close == none) continue;
                 const auto plugin = plugin_before(from);
                 for (size_t i = open + 1, begin = i; i <= close; ++i) {
+                    step();
                     if (name_character(code[i]) || code[i] == ':') continue;
                     // A comma, a bracket or a type argument comes after the path of a command.
                     // The blanks after it are read once, and not again for each of them.
@@ -624,6 +640,7 @@ void Boundaries::read(int id) {
             uint32_t last = 0;
             string_view method;
             for (size_t i = 0; i < code.size(); ++i) {
+                step();
                 if (!name_character(code[i])) continue;
                 const auto begin = i;
                 while (i < code.size() && name_character(code[i])) ++i;
@@ -771,6 +788,9 @@ void Boundaries::read(int id) {
 }
 
 Boundaries::Boundaries(const CodeMap& map) : map(map) {
+    impact_counts = {};
+    impact_counts.files = map.files().size();
+    for (const auto& file : map.files()) impact_counts.bytes += file.outline.code.size();
     for (size_t i = 0; i < map.files().size(); ++i) read(static_cast<int>(i));
     // A list with no Builder of its own takes the one plugin named in the same folder, if there is only one.
     for (auto& item : listed) {
@@ -813,7 +833,11 @@ Boundaries::Boundaries(const CodeMap& map) : map(map) {
                     routed[static_cast<size_t>(link.handler - sites.data())].push_back(link);
                 }
     if (work > most_compared) complete = false;
+    impact_counts.sites = sites.size();
+    impact_counts.compared = work;
 }
+
+ImpactScan impact_scan() { return impact_counts; }
 
 // Why it is not clear that a list of handlers has this command, or "". A name behind a module that does not fit the file
 // can still be this one, through `pub use`, the name of the crate or `#[path]`.

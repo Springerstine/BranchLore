@@ -2,13 +2,11 @@
 """impact lists callers, callees and links by key, and says how each was found."""
 import json
 import os
-import time
+import re
+import subprocess
 import unittest
 
 from support import ProjectTest
-
-SLOWDOWN = int(os.environ.get("BRANCHLORE_TEST_SLOWDOWN", 1))    # CMake sets it for sanitizer builds.
-LARGE = 2 * SLOWDOWN if SLOWDOWN > 1 else 1      # For large crafted files, where a busy machine went over three times the limit.
 
 RUST = """\
 use serde::{Deserialize, Serialize};
@@ -70,6 +68,20 @@ class Impact(ProjectTest):
 
     def impact(self, symbol, *flags):
         return self.cli("impact", "--symbol", symbol, "--budget-bytes", "16384", *flags)
+
+    def impact_scan(self, symbol, *flags):
+        env = dict(os.environ, BRANCHLORE_PROFILE="1")
+        result = subprocess.run(self.command("impact", "--symbol", symbol, "--budget-bytes", "16384", *flags),
+                                capture_output=True, timeout=60, env=env)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        packet = json.loads(result.stdout)
+        found = re.search(rb"^profile_impact files=(\d+) bytes=(\d+) steps=(\d+) sites=(\d+) compared=(\d+)$",
+                          result.stderr, re.M)
+        self.assertIsNotNone(found, result.stderr)
+        scan = dict(zip(("files", "bytes", "steps", "sites", "compared"), map(int, found.groups())))
+        # A linear scan reads each source byte a bounded number of times. Quadratic re-reads grow with nesting.
+        self.assertLessEqual(scan["steps"], max(scan["bytes"], 1) * 64, scan)
+        return packet, scan
 
     def test_a_tauri_command_is_linked_with_its_arguments(self):
         self.app()
@@ -222,10 +234,9 @@ class Impact(ProjectTest):
         self.write("b.ts", "".join(f"export const g{i} = () => fetch('/{'a/' * 20}{i}');\n" for i in range(3000)))
         self.write("c.rs", "fn m() { generate_handler![" + "[" * 60000 + "\n}\n" + "#[tauri::command]\nfn z(" + "<" * 60000 + "\n")
         self.write("d.ts", "invoke('z', {" + "{" * 60000 + "\n" + "invoke(`${" * 20000)
-        begin = time.monotonic()
-        packet = self.impact("f1")
-        self.assertLess(time.monotonic() - begin, 20)
+        packet, scan = self.impact_scan("f1")
         self.assertIn("impact_limit", packet["gaps"])
+        self.assertGreater(scan["bytes"], 0)
 
     def test_deep_nesting_takes_time_in_proportion_to_size(self):
         """Every bracket that opens a call holds all the later ones. Each must be read once."""
@@ -246,15 +257,20 @@ class Impact(ProjectTest):
         }
         heads = {"rs": "fn target() {}\n", "js": "function target() {}\n", "tsx": 'import { invoke } from "@tauri-apps/api/core";\nfunction target() {}\n'}
         for name, (kind, block) in shapes.items():
-            for files, size, limit in ((1, 1_000_000, 2), (4, 4_000_000, 5)):
+            once = None
+            for files, size in ((1, 1_000_000), (4, 4_000_000)):
                 with self.subTest(name, size=files * size):
                     self.root = self.base / f"{name}{files}"
                     self.root.mkdir()
                     for i in range(files):
                         self.write(f"{i}.{kind}", ("" if i else heads[kind]) + block * (size // len(block)))
-                    begin = time.monotonic()
-                    self.impact("target")
-                    self.assertLess(time.monotonic() - begin, limit * LARGE)
+                    _, scan = self.impact_scan("target")
+                    if once is None:
+                        once = scan
+                    else:
+                        # The larger tree is 4 files of about 4 MB. Work per byte must stay close to the 1 MB case.
+                        self.assertLessEqual(scan["steps"] * max(once["bytes"], 1),
+                                             once["steps"] * max(scan["bytes"], 1) * 3, (once, scan))
 
     def test_a_long_list_or_argument_is_read_once(self):
         """One crafted file of about 1 MB must not keep a query busy, and with it all later ones of an MCP session."""
@@ -291,9 +307,7 @@ class Impact(ProjectTest):
                 self.root = self.base / name.replace(" ", "-")
                 self.write(f"a.{kind}", text)
                 self.write("page.ts", 'import { invoke } from "@tauri-apps/api/core";\nfunction page() { invoke("save"); }\n')
-                begin = time.monotonic()
-                self.impact("page")
-                self.assertLess(time.monotonic() - begin, 2 * LARGE)
+                self.impact_scan("page")
 
     def links(self, head, call, rust=None, name="ui.tsx"):
         self.write("src/main.rs", rust or "#[tauri::command]\nfn get_user() {}\nfn main() { tauri::generate_handler![get_user]; }\n")
@@ -386,16 +400,14 @@ class Impact(ProjectTest):
         for name, (symbol, text) in cases.items():
             with self.subTest(name):
                 self.write("many.ts", text)
-                begin = time.monotonic()
-                self.impact(symbol)
-                self.assertLess(time.monotonic() - begin, 10 * SLOWDOWN)
+                _, scan = self.impact_scan(symbol)
+                self.assertLessEqual(scan["compared"], max(scan["sites"], 1) * 8, scan)
         # One of these is in another language, so its name is only clear with a path.
         self.write("many.ts", "function k() { k(); }\n" * len(many))
         self.write("k.rs", "fn k() {}\n")
         self.write("only.py", "def k():\n    k()\n")
-        begin = time.monotonic()
-        packet = self.impact("k", "--path", "k.rs")
-        self.assertLess(time.monotonic() - begin, 10 * SLOWDOWN)
+        packet, scan = self.impact_scan("k", "--path", "k.rs")
+        self.assertLessEqual(scan["compared"], max(scan["sites"], 1) * 8, scan)
         self.assertIn("relation_limit", packet["gaps"])
 
     def test_an_imported_call_is_certain(self):
