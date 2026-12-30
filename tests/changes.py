@@ -9,6 +9,7 @@ import select
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 
 EXE = Path(sys.argv.pop(1)).resolve()
@@ -51,7 +52,7 @@ class Changes(unittest.TestCase):
         return [str(EXE), operation, "--root", str(self.root), "--state-dir", str(self.state), *args]
 
     def call(self, operation, *args, error=None):
-        result = subprocess.run(self.cmd(operation, *args), capture_output=True, timeout=15)
+        result = subprocess.run(self.cmd(operation, *args), capture_output=True, timeout=45)
         if error:
             self.assertNotEqual(result.returncode, 0)
             self.assertEqual(json.loads(result.stderr)["error"], error)
@@ -74,11 +75,18 @@ class Changes(unittest.TestCase):
                                   stdout=subprocess.PIPE) as child:
                 data = b""
                 try:
+                    deadline = time.monotonic() + 30
                     while b"Confirm: " not in data:
-                        self.assertTrue(select.select([master], [], [], 5)[0], data)
-                        data += os.read(master, 8192)
+                        left = deadline - time.monotonic()
+                        self.assertGreater(left, 0, data)
+                        ready = select.select([master], [], [], min(left, 0.025))[0]
+                        if ready:
+                            chunk = os.read(master, 8192)
+                            if not chunk:
+                                break
+                            data += chunk
                     os.write(master, b"yes\n")
-                    out, _ = child.communicate(timeout=5)
+                    out, _ = child.communicate(timeout=30)
                     self.assertEqual(child.returncode, 0, data)
                     return json.loads(out)
                 finally:

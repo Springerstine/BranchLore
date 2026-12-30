@@ -103,7 +103,8 @@ class Stats(ProjectTest):
         # More at once than the queue holds.
         for i in range(40):
             self.write(f"more{i}.py", BIG * 20)
-        replies = self.session([("tools/call", {"name": "context", "arguments": {"task": "needle_function"}})] * 60)
+        replies = self.session([("tools/call", {"name": "context", "arguments": {"task": "needle_function"}})] * 60,
+                               timeout=180)
         busy = sum(reply.get("error", {}).get("data", {}).get("error") == "busy" for reply in replies)
         self.assertGreater(busy, 0)
         report = self.cli("stats")

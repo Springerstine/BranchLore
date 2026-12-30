@@ -4,14 +4,22 @@
 # Pin the multi-arch manifest digest for ubuntu:24.04.
 FROM ubuntu:24.04@sha256:541f4bc68ba6724c7bbf055e3f8e9fd1be134f690a5521a22e7904249ed82f09
 
-ARG BRANCHLORE_COMMIT=375bf4e44b662b7644d4310c47b13ad0bf69fe93
-ARG BRANCHLORE_SHA256=f8362e2fe0a80a9790b53ef38dcd00fc39b6c4f76a8c9b862b1240e3f0c86ab1
+ARG BRANCHLORE_COMMIT=10921cde910e68c1a0c5481198530848c68378c5
+ARG BRANCHLORE_SHA512=a74195559222886f91bd11acfb3582b13771c3b9b1779f82c25da69a7708442171d17cdadd9e601d748fca5820c69614896d0eb573d4529028f3293362525e5d
+# Optional informational digest only. Verification uses SHA-512.
+ARG BRANCHLORE_SHA256=f679a2f73f1f73c86b82a9b3c069480baded6d53e13bc81fcdc397dd0397fd64
 ARG BRANCHLORE_WITH_LLAMA=0
 ARG LIBGIT2_COMMIT=1affb8b19346c4f90e163a9a0364959ff1410f64
+ARG LIBGIT2_SHA512=4a8f924235f92a3a1571d6b601220fbae2c05a9de37b0762a9eba1830dfd66fcbe4a7001dbd694b5d44511aa5b02787f382e4061ff7ee926dd039c4123f7353b
+# Optional informational digest only. Verification uses SHA-512.
 ARG LIBGIT2_SHA256=c3d1dd14f1e3dd159740f8ac5c96d0024faefcf13212d1db50ab171dda3c338c
 ARG TREE_SITTER_COMMIT=da6fe9beb4f7f67beb75914ca8e0d48ae48d6406
+ARG TREE_SITTER_SHA512=33db9a8d9b1e6cd65597b72d0a3be243f02d922ff4775595f73b30f8affa3f1b14edf7749717e13a383a504e7950cebf9a0829e406e20166eaed4bb8ed63a38b
+# Optional informational digest only. Verification uses SHA-512.
 ARG TREE_SITTER_SHA256=d7ccf512347cac69a151ff174140ae6563ea01c6424b62dd963c977cfa8a0992
 ARG LLAMA_COMMIT=6948adc90d77949e7802616d4c030396cf03b9c7
+ARG LLAMA_SHA512=8181484b263a7444e249bf307e146acfa65a9cdb0179a6bd05206687555161e733e25cee396497204b6f1fcf544b01ed3e8ada17ee747cbf7c641af197fea99c
+# Optional informational digest only. Verification uses SHA-512.
 ARG LLAMA_SHA256=3dd865a3c208deeb9082bfe9010b2f09388fc6dc5322328d78f4cf7c1ddfab51
 # Optional second-stage hook. Leave empty here. A Rust repo can rebuild from this
 # image and install a pinned toolchain in a later stage. See docs/cloud-environment.md.
@@ -36,7 +44,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && echo "ubuntu ALL=(ALL) NOPASSWD:ALL" > /etc/sudoers.d/ubuntu \
     && chmod 0440 /etc/sudoers.d/ubuntu
 
-# Fetch commit archives, check SHA-256, then build. Keep /opt/branchlore root-owned.
+# Fetch commit archives, check SHA-512, then build. Keep /opt/branchlore root-owned.
 RUN set -eu; \
     prefix="${BRANCHLORE_PREFIX}"; \
     src=/tmp/branchlore-src; \
@@ -44,17 +52,17 @@ RUN set -eu; \
     mkdir -p "$prefix" "$deps" "$src" "$src/build-deps/grammars"; \
     fetch() { \
         curl -fsSL -o "$2" "$1"; \
-        echo "$3  $2" | sha256sum -c -; \
+        echo "$3  $2" | sha512sum -c -; \
     }; \
     fetch "https://github.com/Springerstine/BranchLore/archive/${BRANCHLORE_COMMIT}.tar.gz" \
-        /tmp/branchlore.tar.gz "$BRANCHLORE_SHA256"; \
+        /tmp/branchlore.tar.gz "$BRANCHLORE_SHA512"; \
     tar -xzf /tmp/branchlore.tar.gz -C "$src" --strip-components=1; \
     if grep -q 'rev-parse HEAD' "$src/cmake/build-local-grammars.sh" && ! grep -q 'A verified commit archive has no .git' "$src/cmake/build-local-grammars.sh"; then \
         sed -i 's/if \[ "$(git -C "$src" rev-parse HEAD)" != "$3" \] ||/if [ -e "$src\/.git" ] \&\& { [ "$(git -C "$src" rev-parse HEAD)" != "$3" ] ||/' "$src/cmake/build-local-grammars.sh"; \
         sed -i 's/\[ -n "$(git -C "$src" status --porcelain)" \]; then/[ -n "$(git -C "$src" status --porcelain)" ]; }; then/' "$src/cmake/build-local-grammars.sh"; \
     fi; \
     fetch "https://github.com/libgit2/libgit2/archive/${LIBGIT2_COMMIT}.tar.gz" \
-        /tmp/libgit2.tar.gz "$LIBGIT2_SHA256"; \
+        /tmp/libgit2.tar.gz "$LIBGIT2_SHA512"; \
     tar -xzf /tmp/libgit2.tar.gz -C "$deps"; \
     mv "$deps/libgit2-${LIBGIT2_COMMIT}" "$deps/libgit2"; \
     cmake -S "$deps/libgit2" -B "$deps/git-build" -G Ninja \
@@ -63,13 +71,13 @@ RUN set -eu; \
         -DUSE_SHA256=Builtin -DBUILD_SHARED_LIBS=ON; \
     cmake --build "$deps/git-build" --parallel "$(nproc)" --target install; \
     fetch "https://github.com/tree-sitter/tree-sitter/archive/${TREE_SITTER_COMMIT}.tar.gz" \
-        /tmp/tree-sitter.tar.gz "$TREE_SITTER_SHA256"; \
+        /tmp/tree-sitter.tar.gz "$TREE_SITTER_SHA512"; \
     tar -xzf /tmp/tree-sitter.tar.gz -C "$deps"; \
     mv "$deps/tree-sitter-${TREE_SITTER_COMMIT}" "$deps/tree-sitter"; \
     make -C "$deps/tree-sitter" -j"$(nproc)" install PREFIX="$prefix"; \
     if [ "$BRANCHLORE_WITH_LLAMA" = "1" ]; then \
         fetch "https://github.com/ggml-org/llama.cpp/archive/${LLAMA_COMMIT}.tar.gz" \
-            /tmp/llama.tar.gz "$LLAMA_SHA256"; \
+            /tmp/llama.tar.gz "$LLAMA_SHA512"; \
         tar -xzf /tmp/llama.tar.gz -C "$deps"; \
         mv "$deps/llama.cpp-${LLAMA_COMMIT}" "$deps/llama.cpp"; \
         cmake -S "$deps/llama.cpp" -B "$deps/llama-build" -G Ninja \
@@ -85,15 +93,15 @@ RUN set -eu; \
         llama_flag=OFF; \
     fi; \
     fetch "https://github.com/tree-sitter/tree-sitter-c/archive/7fa1be1b694b6e763686793d97da01f36a0e5c12.tar.gz" \
-        /tmp/grammar-c.tar.gz 62e56fe3031e0b05831bbffd392b00c55c280e0ea953ead49a30254bf9fb9ce8; \
+        /tmp/grammar-c.tar.gz a0ac5626772315c10815c79e8b9e5a416ce130855d6f9d4cc1107ec03edd400585fb4f260a1029a17be70ce49e7258e87a0e29ca9289341ee4e5bff4876debf5; \
     fetch "https://github.com/tree-sitter/tree-sitter-cpp/archive/f41e1a044c8a84ea9fa8577fdd2eab92ec96de02.tar.gz" \
-        /tmp/grammar-cpp.tar.gz ad4b9b56602e9b14082637988f0042521006819960ed8c308bc24ded9ceb9331; \
+        /tmp/grammar-cpp.tar.gz de4f1542761967eba4efc0a94a39a1a4f79e3c9196d39cc58de1386cbaf63b7c71126da2c8e633607dadd3e39e51931bc38580bed8e6d2fc34bf18fc613956a4; \
     fetch "https://github.com/tree-sitter/tree-sitter-ruby/archive/71bd32fb7607035768799732addba884a37a6210.tar.gz" \
-        /tmp/grammar-ruby.tar.gz e520d4cda2805db82b5a44ec84ba048e30d91770851b4a173490e0d45e4cb555; \
+        /tmp/grammar-ruby.tar.gz 1c0dc353d33befca987cf38b36073d584cc8d4aca6017274d0abcb36826957b245c6737b942f1eed4a464f95bb6917f810562bc399ec55894887f7eebd70ebaa; \
     fetch "https://github.com/tree-sitter/tree-sitter-javascript/archive/44c892e0be055ac465d5eeddae6d3e194424e7de.tar.gz" \
-        /tmp/grammar-javascript.tar.gz a13fa28148e41bb939b2c2b8cd73c4b4295273b70cbac55a7a589020f52b9611; \
+        /tmp/grammar-javascript.tar.gz 64ee625931d44c1a1f5975e164cf29bb7d0298a6f9f4394ac08da24a0f9623fc80aced97cfdc48da7da544c468e0381a9ce8563d0abd689201e7913377a467a1; \
     fetch "https://github.com/tree-sitter/tree-sitter-python/archive/293fdc02038ee2bf0e2e206711b69c90ac0d413f.tar.gz" \
-        /tmp/grammar-python.tar.gz b74d8ba6730535354175436208fe1452fd464f235263959ca40b8bf32cb23dc6; \
+        /tmp/grammar-python.tar.gz 7aaa9f2e439b2870eb4a8f754205e72194ca9eb2d836381453c97e898d1cd5fed4e4d022a342abbcd533920bb0a83dac96b90075cdea2a1a4eb942122b56490a; \
     tar -xzf /tmp/grammar-c.tar.gz -C "$src/build-deps/grammars"; \
     mv "$src/build-deps/grammars/tree-sitter-c-7fa1be1b694b6e763686793d97da01f36a0e5c12" \
         "$src/build-deps/grammars/tree-sitter-c"; \

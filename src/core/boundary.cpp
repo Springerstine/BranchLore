@@ -2,6 +2,9 @@
 
 #include <algorithm>
 #include <array>
+#include <cstdlib>
+#include <set>
+#include <tuple>
 
 namespace lore {
 namespace {
@@ -12,9 +15,16 @@ constexpr auto none = string_view::npos;
 
 constexpr string_view tauri = "tauri_command", electron = "electron_ipc", electron_send = "electron_send", message = "electron_message", event = "event", route = "http_route";
 
+thread_local ImpactScan impact_counts;
+
+void step(size_t n = 1) { impact_counts.steps += n; }
+
 bool space(char c) { return c == ' ' || c == '\t' || c == '\r' || c == '\n'; }
 size_t skip(string_view code, size_t at) {
-    while (at < code.size() && space(code[at])) ++at;
+    while (at < code.size() && space(code[at])) {
+        step();
+        ++at;
+    }
     return at;
 }
 
@@ -30,11 +40,17 @@ string_view word(string_view code, size_t at) {
 }
 string_view word_before(string_view code, size_t end) {
     auto begin = end;
-    while (begin && name_character(code[begin - 1])) --begin;
+    while (begin && name_character(code[begin - 1])) {
+        step();
+        --begin;
+    }
     return code.substr(begin, end - begin);
 }
 size_t skip_back(string_view code, size_t end) {
-    while (end && space(code[end - 1])) --end;
+    while (end && space(code[end - 1])) {
+        step();
+        --end;
+    }
     return end;
 }
 
@@ -65,6 +81,7 @@ string_view receiver(string_view code, size_t at) {
 size_t closing(string_view code, size_t open, size_t limit = most_arguments) {
     int depth = 0;
     for (size_t i = open; i < code.size() && i - open < limit; ++i) {
+        step();
         const char c = code[i];
         if (c == '(' || c == '[' || c == '{') ++depth;
         if ((c == ')' || c == ']' || c == '}') && !--depth) return i;
@@ -142,6 +159,7 @@ public:
         const string_view code = file.outline.code;
         std::vector<uint32_t> open;
         for (size_t i = 0; i < code.size(); ++i) {
+            step();
             const char c = code[i];
             if (c == '(' || c == '[' || c == '{') open.push_back(static_cast<uint32_t>(i));
             if ((c == ')' || c == ']' || c == '}') && !open.empty()) {
@@ -168,7 +186,10 @@ public:
 
     // Where the next comma after `at` is that is not inside of brackets, or `close`.
     size_t comma(string_view code, size_t at, size_t close) const {
-        for (; at < close && code[at] != ','; ++at) if (ends[at]) at = ends[at];
+        for (; at < close && code[at] != ','; ++at) {
+            step();
+            if (ends[at]) at = ends[at];
+        }
         return std::min(at, close);
     }
 };
@@ -213,6 +234,7 @@ std::map<string_view, string_view> other_names(string_view code) {
             auto from = skip_back(code, at);
             for (auto end = before_dot(code, from); end != none && end > least; end = before_dot(code, from)) {
                 for (int depth = 0; end > least && (depth || code[end - 1] == ')' || code[end - 1] == ']'); --end) {
+                    step();
                     if (code[end - 1] == ')' || code[end - 1] == ']') ++depth;
                     if (code[end - 1] == '(' || code[end - 1] == '[') --depth;
                 }
@@ -329,6 +351,7 @@ string plugin_named(const CodeFile& file, size_t& at) {
         if (i >= stop || code[i] != '<') return;
         int depth = 0;
         for (; i < stop; ++i) {
+            step();
             if (code[i] == '<') ++depth;
             if (code[i] == '>' && !--depth) { ++i; break; }
         }
@@ -560,6 +583,7 @@ void Boundaries::read(int id) {
                 if (close == none) continue;
                 const auto plugin = plugin_before(from);
                 for (size_t i = open + 1, begin = i; i <= close; ++i) {
+                    step();
                     if (name_character(code[i]) || code[i] == ':') continue;
                     // A comma, a bracket or a type argument comes after the path of a command.
                     // The blanks after it are read once, and not again for each of them.
@@ -624,6 +648,7 @@ void Boundaries::read(int id) {
             uint32_t last = 0;
             string_view method;
             for (size_t i = 0; i < code.size(); ++i) {
+                step();
                 if (!name_character(code[i])) continue;
                 const auto begin = i;
                 while (i < code.size() && name_character(code[i])) ++i;
@@ -771,6 +796,9 @@ void Boundaries::read(int id) {
 }
 
 Boundaries::Boundaries(const CodeMap& map) : map(map) {
+    impact_counts = {};
+    impact_counts.files = map.files().size();
+    for (const auto& file : map.files()) impact_counts.bytes += file.outline.code.size();
     for (size_t i = 0; i < map.files().size(); ++i) read(static_cast<int>(i));
     // A list with no Builder of its own takes the one plugin named in the same folder, if there is only one.
     for (auto& item : listed) {
@@ -784,6 +812,14 @@ Boundaries::Boundaries(const CodeMap& map) : map(map) {
             else if (only != plugin) { one = false; break; }
         }
         if (one) item.plugin = std::move(only);
+    }
+    std::set<std::tuple<string, string, string, string_view>> seen_listed;
+    for (size_t i = 0; i < listed.size(); ++i) {
+        step();
+        const auto& item = listed[i];
+        if (item.plugin.empty()) continue;
+        if (!seen_listed.emplace(item.plugin, item.name, item.module, item.path).second) continue;
+        listed_by_plugin[{item.plugin, item.name}].push_back(i);
     }
     size_t count = 0, asked = 0;
     for (size_t i = 0; i < sites.size(); ++i) {
@@ -813,7 +849,25 @@ Boundaries::Boundaries(const CodeMap& map) : map(map) {
                     routed[static_cast<size_t>(link.handler - sites.data())].push_back(link);
                 }
     if (work > most_compared) complete = false;
+    impact_counts.sites = sites.size();
+    impact_counts.compared = work;
+    // Count non-route pair visits once per key, so a later ambiguous query cannot hide them.
+    // Only when a profile is asked for: a scan that is not measured pays nothing for this.
+    if (std::getenv("BRANCHLORE_PROFILE")) {
+        std::map<std::pair<string_view, string>, std::vector<Link>> measured;
+        for (size_t i = 0; i < sites.size(); ++i) {
+            const auto& site = sites[i];
+            if (site.protocol == route || site.handler) continue;
+            auto& seen = measured[{site.protocol, string(command(site))}];
+            if (seen.size() == most_links) continue;
+            const bool was = complete;
+            links(i, seen);
+            complete = was;
+        }
+    }
 }
+
+ImpactScan impact_scan() { return impact_counts; }
 
 // Why it is not clear that a list of handlers has this command, or "". A name behind a module that does not fit the file
 // can still be this one, through `pub use`, the name of the crate or `#[path]`.
@@ -860,9 +914,30 @@ bool Boundaries::belongs(const Site& handler, string_view plugin) const {
             if (file.outline.definitions[static_cast<size_t>(up)].name == name) return true;
         return false;
     };
-    return std::ranges::any_of(listed, [&](const Listed& item) {
-        return item.plugin == plugin && item.name == handler.key && named(item.module, item.path);
+    const auto found = listed_by_plugin.find(std::pair(string(plugin), handler.key));
+    if (found == listed_by_plugin.end()) return false;
+    return std::ranges::any_of(found->second, [&](size_t i) {
+        step();
+        const auto& item = listed[i];
+        return named(item.module, item.path);
     });
+}
+
+const std::vector<size_t>* Boundaries::handlers_of(string_view plugin, string_view name) const {
+    auto key = std::pair(string(plugin), string(name));
+    if (const auto found = by_plugin.find(key); found != by_plugin.end())
+        return found->second.empty() ? nullptr : &found->second;
+    auto& out = by_plugin[key];
+    if (!listed_by_plugin.contains(key)) return nullptr;
+    const string owned(name);
+    const auto answers = handlers.find({tauri, owned});
+    if (answers == handlers.end()) return nullptr;
+    for (size_t i : answers->second) {
+        ++impact_counts.compared;
+        if (!belongs(sites[i], plugin)) continue;
+        if (out.empty() || out.back() != i) out.push_back(i);
+    }
+    return out.empty() ? nullptr : &out;
 }
 
 bool Boundaries::same_written_key(const Site& use, const Site& handler) const {
@@ -902,23 +977,27 @@ bool Boundaries::links(size_t id, std::vector<Link>& out) const {
     const std::pair key{site.protocol, command(site)};
     const auto answers = handlers.find(key), asks = uses.find(key);
     if (answers == handlers.end() || asks == uses.end()) return true;
-    auto chosen = [&](const Site& use, const std::vector<size_t>& all) {
+    auto visit = [&] { ++impact_counts.compared; };
+    auto chosen = [&](const Site& use, const std::vector<size_t>& all) -> const std::vector<size_t>* {
         const auto plugin = use.protocol == tauri ? plugin_of(use.key) : string_view{};
-        if (plugin.empty()) return all;
-        std::vector<size_t> kept;
-        for (auto i : all) if (belongs(sites[i], plugin)) kept.push_back(i);
-        return kept;
+        if (plugin.empty()) return &all;
+        visit();
+        return handlers_of(plugin, command(use));
     };
     if (site.handler) {
         return std::ranges::all_of(asks->second, [&](size_t other) {
-            const auto kept = chosen(sites[other], answers->second);
-            if (kept.empty() || std::ranges::find(kept, id) == kept.end()) return true;
-            return take(judge(sites[other], site, kept.size()));
+            visit();
+            const auto* kept = chosen(sites[other], answers->second);
+            if (!kept || kept->empty() || std::ranges::find(*kept, id) == kept->end()) return true;
+            return take(judge(sites[other], site, kept->size()));
         });
     }
-    const auto kept = chosen(site, answers->second);
-    if (kept.empty()) return true;
-    return std::ranges::all_of(kept, [&](size_t other) { return take(judge(site, sites[other], kept.size())); });
+    const auto* kept = chosen(site, answers->second);
+    if (!kept || kept->empty()) return true;
+    return std::ranges::all_of(*kept, [&](size_t other) {
+        visit();
+        return take(judge(site, sites[other], kept->size()));
+    });
 }
 
 std::vector<Link> Boundaries::route_links(const Site& use, size_t& work) const {
@@ -983,7 +1062,7 @@ std::vector<Link> Boundaries::keyed(string_view key, std::vector<const Site*>& a
         // A plugin key is linked only to a handler of that plugin. Another plugin with the same command does not count.
         if (linked && !site.handler && site.protocol == tauri)
             if (const auto plugin = plugin_of(site.key); !plugin.empty())
-                linked = std::ranges::any_of(handlers.at(answer), [&](size_t h) { return belongs(sites[h], plugin); });
+                linked = handlers_of(plugin, command(site)) != nullptr;
         if (!linked) alone.push_back(&site);
         else if (more) more = links(i, out);
     }

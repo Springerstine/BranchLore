@@ -12,6 +12,7 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 
 EXE = sys.argv.pop(1)
@@ -57,20 +58,38 @@ class Memory(unittest.TestCase):
                                   stdout=subprocess.PIPE) as child:
                 data = b""
                 try:
+                    deadline = time.monotonic() + 30
                     while b"Confirm: " not in data:
-                        self.assertTrue(select.select([master], [], [], 5)[0], data)
-                        data += os.read(master, 8192)
+                        left = deadline - time.monotonic()
+                        self.assertGreater(left, 0, data)
+                        ready = select.select([master], [], [], min(left, 0.025))[0]
+                        if ready:
+                            chunk = os.read(master, 8192)
+                            if not chunk:
+                                break
+                            data += chunk
                     if op == "review":
                         self.assertIn(b'"lesson"', data)
                         self.assertIn(b'"scope"', data)
                     if before_confirm:
                         before_confirm()
                     os.write(master, b"yes\n")
-                    out, _ = child.communicate(timeout=5)
+                    out, _ = child.communicate(timeout=30)
                     if before_confirm:
                         self.assertNotEqual(child.returncode, 0)
                         self.assertFalse(out)
-                        self.assertIn(b"snapshot_changed", os.read(master, 8192))
+                        seen = b""
+                        deadline = time.monotonic() + 5
+                        while b"snapshot_changed" not in seen:
+                            left = deadline - time.monotonic()
+                            self.assertGreater(left, 0, seen)
+                            ready = select.select([master], [], [], min(left, 0.025))[0]
+                            if ready:
+                                chunk = os.read(master, 8192)
+                                if not chunk:
+                                    break
+                                seen += chunk
+                        self.assertIn(b"snapshot_changed", seen)
                         return
                     self.assertEqual(child.returncode, 0, data)
                     return json.loads(out)

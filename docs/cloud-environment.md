@@ -31,8 +31,10 @@ The Dockerfile installs `git` and `sudo` and does not `COPY` the project.
 `ubuntu:24.04@sha256:541f4bc68ba6724c7bbf055e3f8e9fd1be134f690a5521a22e7904249ed82f09`.
 It fetches commit archives for BranchLore, libgit2, Tree-sitter, the five
 downloaded grammars, and llama.cpp when `BRANCHLORE_WITH_LLAMA=1`. Each
-archive is checked with SHA-256 before it is unpacked. The default pin is
-`375bf4e44b662b7644d4310c47b13ad0bf69fe93`. That commit's
+archive is checked with SHA-512 before it is unpacked. SHA-256 may remain
+as an optional informational field. It is never the sole digest. The
+default pin is
+`10921cde910e68c1a0c5481198530848c68378c5`. That commit's
 `cmake/build-local-grammars.sh` already skips the Git checkout test when
 `.git` is absent, and the parser checksum remains the integrity check.
 The Dockerfile still contains the earlier sed workaround, but it does not
@@ -73,7 +75,7 @@ negotiated TLS group for those pulls is not verified, and
 not depend on that transport:
 
 - the Ubuntu image is pinned by manifest digest
-- every fetched source archive is checked with SHA-256
+- every fetched source archive is checked with SHA-512
 - `apt-get` verifies package signatures
 
 A downgraded TLS session can still hide traffic metadata. It cannot replace
@@ -152,10 +154,11 @@ Status files are opened with `O_NOFOLLOW|O_NONBLOCK`, checked with
 
 1. Do not merge until Zachary approves.
 2. After the merge, set `BRANCHLORE_COMMIT` to the merge SHA and set
-   `BRANCHLORE_SHA256` to the SHA-256 of
+   `BRANCHLORE_SHA512` to the SHA-512 of
    `https://github.com/Springerstine/BranchLore/archive/<merge SHA>.tar.gz`.
-   The pin is `375bf4e44b662b7644d4310c47b13ad0bf69fe93`, the merge of
-   PR #23. A later merge to `main` still needs the same bump, because a
+   `BRANCHLORE_SHA256` may stay as an optional informational field.
+   The pin is `10921cde910e68c1a0c5481198530848c68378c5`, the merge of
+   PR #31. A later merge to `main` still needs the same bump, because a
    commit cannot name its own merge SHA.
 3. Start a new environment Build so the image, the baked index of `main`,
    and the snapshot are rebuilt.
@@ -219,13 +222,14 @@ repository. Replace:
 | Parameter | Meaning | Example |
 |---|---|---|
 | `BRANCHLORE_COMMIT` | Pinned engine commit | the merge SHA on `main` |
-| `BRANCHLORE_SHA256` | SHA-256 of that commit archive | the hash of the archive for that SHA |
+| `BRANCHLORE_SHA512` | SHA-512 of that commit archive | the hash of the archive for that SHA |
+| `BRANCHLORE_SHA256` | Optional informational SHA-256 of that archive | never the sole digest |
 | `BRANCHLORE_WITH_LLAMA` | `0` lexical-only, `1` link llama.cpp | `0` |
 | workspace root | Indexed project | the other repo's checkout |
 
 The template pin is
-`375bf4e44b662b7644d4310c47b13ad0bf69fe93`. After a later merge to
-`main`, bump `BRANCHLORE_COMMIT` and `BRANCHLORE_SHA256` to that merge
+`10921cde910e68c1a0c5481198530848c68378c5`. After a later merge to
+`main`, bump `BRANCHLORE_COMMIT` and `BRANCHLORE_SHA512` to that merge
 commit before the next environment Build.
 
 Rust product trees such as Meldilorn and a Rust kernel such as Perelandra
@@ -239,10 +243,10 @@ pinned toolchain in a second stage:
 
 ```dockerfile
 FROM <the image built from this Dockerfile>
-ARG RUSTUP_INIT_SHA256=<sha256 of the pinned rustup-init binary>
+ARG RUSTUP_INIT_SHA512=<sha512 of the pinned rustup-init binary>
 ARG RUST_TOOLCHAIN=1.84.0
 RUN curl -fsSL -o /tmp/rustup-init https://static.rust-lang.org/rustup/archive/1.27.1/x86_64-unknown-linux-gnu/rustup-init \
-    && echo "${RUSTUP_INIT_SHA256}  /tmp/rustup-init" | sha256sum -c - \
+    && echo "${RUSTUP_INIT_SHA512}  /tmp/rustup-init" | sha512sum -c - \
     && chmod 0755 /tmp/rustup-init \
     && /tmp/rustup-init -y --default-toolchain "${RUST_TOOLCHAIN}" \
     && rm -f /tmp/rustup-init
@@ -250,8 +254,9 @@ RUN curl -fsSL -o /tmp/rustup-init https://static.rust-lang.org/rustup/archive/1
 
 Pin the rustup-init digest and the toolchain version in that second stage.
 The negotiated TLS group for `static.rust-lang.org` is not verified, and
-`X25519MLKEM768` is not guaranteed. The SHA-256 check is the integrity
-check for that download.
+`X25519MLKEM768` is not guaranteed. The SHA-512 check is the integrity
+check for that download. SHA-256 may remain only as an optional
+informational field.
 `BRANCHLORE_EXTRA_STAGE=1` is reserved so a derived build can mark that the
 hook ran. Leave it `0` in this image.
 
