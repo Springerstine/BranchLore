@@ -36,7 +36,7 @@ class Structure(unittest.TestCase):
             command.extend(["--graph", graph])
         if to:
             command.extend(["--to", to])
-        result = subprocess.run(command, capture_output=True, timeout=30 if self.env else 15, env=self.env)
+        result = subprocess.run(command, capture_output=True, timeout=60 if self.env else 45, env=self.env)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertLessEqual(len(result.stdout.rstrip(b"\n")), 16384)
         packet = json.loads(result.stdout)
@@ -204,7 +204,7 @@ class Structure(unittest.TestCase):
                 self.sql("UPDATE syntax_outputs SET facts=? WHERE path='main.js'", damage)
                 result = subprocess.run([EXE, "context", "--root", self.root, "--state-dir", self.base / "state",
                                          "--retrieval", "graph", "--task", "play", "--budget-bytes", "8192"],
-                                        capture_output=True, timeout=15)
+                                        capture_output=True, timeout=45)
                 self.assertNotEqual(result.returncode, 0)
                 self.assertFalse(result.stdout)
                 self.assertIn(b"storage_corrupt", result.stderr)
@@ -375,7 +375,7 @@ class Structure(unittest.TestCase):
                 command = [EXE, "context", "--root", self.root, "--state-dir", state,
                            "--retrieval", retrieval, "--memory", "off", "--task", "sendParcel",
                            "--budget-bytes", "8192", "--json"]
-                result = subprocess.run(command, capture_output=True, timeout=15)
+                result = subprocess.run(command, capture_output=True, timeout=45)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 packet = json.loads(result.stdout)
                 for span in packet["evidence"]:

@@ -243,11 +243,12 @@ if(BUILD_TESTING)
   endif()
   add_test(NAME grammars COMMAND Python3::Interpreter -B
     "${CMAKE_CURRENT_SOURCE_DIR}/tests/grammars.py")
-  if(WIN32)
-    # The options suite sends every slice and impact call again for each file. On this
-    # Windows build that took about 207 seconds, past the 120 second limit used elsewhere.
-    set_tests_properties(options PROPERTIES TIMEOUT 360)
-  endif()
+  # The options suite sends every slice and impact call again for each file. A busy
+  # machine can take more than the 120 second limit used elsewhere. Under parallel
+  # ctest this suite has taken about 300 seconds.
+  set_tests_properties(options PROPERTIES TIMEOUT 480)
+  # stats sends 60 MCP calls in one session. Under parallel ctest that can pass 120 seconds.
+  set_tests_properties(stats PROPERTIES TIMEOUT 240)
   set_tests_properties(slice PROPERTIES TIMEOUT 600)
   # These have time limits, which other tests at the same time would use up.
   set_tests_properties(impact secret_filter PROPERTIES RUN_SERIAL TRUE)
@@ -310,7 +311,10 @@ if(BUILD_TESTING)
       "${CMAKE_CURRENT_SOURCE_DIR}/tests/junction_race.py" $<TARGET_FILE:repomem> -v)
     set_tests_properties(junction_race PROPERTIES TIMEOUT 60)
   endif()
-  set_tests_properties(snapshot first_slice content_checks memory structure evaluation changes change_aware roadmap fuzzy markdown grammars setup setup_native arch_report arch_report_cpp PROPERTIES TIMEOUT 60)
+  set_tests_properties(snapshot evaluation changes change_aware fuzzy markdown grammars setup setup_native arch_report arch_report_cpp PROPERTIES TIMEOUT 60)
+  # first_slice, content_checks, packaging, memory, structure, and roadmap can pass 60 seconds
+  # when ctest runs them beside other suites.
+  set_tests_properties(first_slice content_checks packaging memory structure roadmap PROPERTIES TIMEOUT 180)
   set_tests_properties(secret_filter PROPERTIES TIMEOUT 180)
   if("${CMAKE_CXX_FLAGS}" MATCHES "-fsanitize=")
     # Sanitizers make the program many times slower. Only then do the timed tests get at least three times as long.

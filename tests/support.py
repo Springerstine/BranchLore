@@ -80,13 +80,13 @@ class ProjectTest(unittest.TestCase):
         (self.base / "calls.json").write_text(json.dumps(data))
         self.cli("import", "--input", self.base / "calls.json")
 
-    def session(self, calls, *flags, **options):
+    def session(self, calls, *flags, timeout=60, **options):
         """Sends every (method, params) after the handshake and returns the replies in order."""
         requests = [{"id": 0, "method": "initialize", "params": {
             "protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "test", "version": "1"}}},
             {"method": "notifications/initialized"}]
         requests += [{"id": i + 1, "method": method, "params": params} for i, (method, params) in enumerate(calls)]
-        result = subprocess.run(self.command("mcp", *flags), capture_output=True, timeout=60, text=True,
+        result = subprocess.run(self.command("mcp", *flags), capture_output=True, timeout=timeout, text=True,
                                 input="".join(json.dumps({"jsonrpc": "2.0", **r}) + "\n" for r in requests), **options)
         self.assertEqual(result.returncode, 0, result.stderr)
         replies = {reply["id"]: reply for reply in map(json.loads, result.stdout.splitlines())}
