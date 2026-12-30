@@ -13,6 +13,10 @@ needed to reach that stop, including follow-up reads.
 
 This is a scripted retrieval baseline, not a live agent session.
 
+`--strict-cheaper` is an optional release gate. Default runs stay
+unchanged. The gate exits non-zero unless every task is 100% complete
+and WITH tokens are strictly below WITHOUT tokens.
+
 ## Tokenizer
 
 Counts use **gpt-tokenizer 4.1.2 `o200k_base`**. This is **not Grok's tokenizer**.

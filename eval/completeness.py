@@ -12,6 +12,7 @@ This is not Grok's tokenizer. Completeness is hits / checklist size, unrounded.
 usage:
   completeness.py --suite eval/completeness.json --repos DIR --exe PATH
                   [--out DIR] [--tokenizer PATH] [--install-tokenizer]
+                  [--strict-cheaper]
 """
 from __future__ import annotations
 
@@ -447,6 +448,28 @@ def run_with(task: dict, root: Path, mcp: Mcp, tokenizer: Path | None, grader=gr
     }
 
 
+def strict_cheaper_failures(results: dict) -> list[str]:
+    """Return tasks that are incomplete or not strictly cheaper WITH than WITHOUT."""
+    failures = []
+    for repo in results.get("repos", {}).values():
+        for row in repo.values():
+            task_id = row.get("id", "unknown")
+            without = row.get("WITHOUT") or {}
+            with_arm = row.get("WITH") or {}
+            if not without.get("complete") or not with_arm.get("complete"):
+                failures.append(f"{task_id} incomplete")
+                continue
+            with_tokens = with_arm.get("tokens")
+            without_tokens = without.get("tokens")
+            if with_tokens is None or without_tokens is None:
+                failures.append(f"{task_id} missing tokens")
+            elif with_tokens >= without_tokens:
+                failures.append(
+                    f"{task_id} WITH {with_tokens} >= WITHOUT {without_tokens}"
+                )
+    return failures
+
+
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--suite", type=Path, default=HERE / "completeness.json")
@@ -470,6 +493,11 @@ def main() -> None:
         choices=("json", "raw"),
         default="json",
         help="json decodes MCP JSON string values before matching. raw keeps the old substring grader.",
+    )
+    parser.add_argument(
+        "--strict-cheaper",
+        action="store_true",
+        help="Exit non-zero unless every task is complete and WITH tokens are strictly below WITHOUT.",
     )
     options = parser.parse_args()
     grader = grade if options.grader == "json" else grade_raw
@@ -547,6 +575,12 @@ def main() -> None:
         out_json = options.out / "results.json"
         out_json.write_text(json.dumps(results, indent=2) + "\n", encoding="utf-8")
         print("wrote", out_json)
+        if options.strict_cheaper:
+            failures = strict_cheaper_failures(results)
+            if failures:
+                for item in failures:
+                    print(item, file=sys.stderr)
+                raise SystemExit(1)
     finally:
         if private_tokenizer_dir is not None:
             shutil.rmtree(private_tokenizer_dir, ignore_errors=True)

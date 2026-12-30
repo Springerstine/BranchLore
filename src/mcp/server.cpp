@@ -293,6 +293,7 @@ object invoke(const Project& project, Call& call, Quoted& quoted) {
         string_view op = call.op->name;
         if (project.compact || call.op->tool == "search") {
             chosen.compact = true;
+            if (call.op->tool == "search") chosen.search_page = true;
             if (call.op->tool == "search" && !project.compact) chosen.grouped = true;
             call.args["budget"] = object{{"bytes", compact_budget}};
             if (!call.args.contains("task") && call.args.contains("query")) call.args["task"] = call.args["query"];

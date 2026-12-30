@@ -12,6 +12,7 @@ from completeness import (
     grade,
     load_suite,
     resolve_tokenizer,
+    strict_cheaper_failures,
     tokenizer_identity,
     verify_installed_tokenizer,
 )
@@ -112,7 +113,31 @@ class CompletenessGrader(unittest.TestCase):
         )
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertIn(b"--install-tokenizer", proc.stdout)
+        self.assertIn(b"--strict-cheaper", proc.stdout)
         self.assertNotIn(b"npm ci from eval/tokenizer", proc.stdout)
+
+    def test_strict_cheaper_requires_complete_and_strictly_cheaper(self):
+        cheap = {
+            "repos": {
+                "Demo": {
+                    "symbol": {
+                        "id": "demo-symbol",
+                        "WITHOUT": {"complete": True, "tokens": 20},
+                        "WITH": {"complete": True, "tokens": 10},
+                    }
+                }
+            }
+        }
+        self.assertEqual(strict_cheaper_failures(cheap), [])
+        tied = json.loads(json.dumps(cheap))
+        tied["repos"]["Demo"]["symbol"]["WITH"]["tokens"] = 20
+        self.assertEqual(
+            strict_cheaper_failures(tied),
+            ["demo-symbol WITH 20 >= WITHOUT 20"],
+        )
+        incomplete = json.loads(json.dumps(cheap))
+        incomplete["repos"]["Demo"]["symbol"]["WITH"]["complete"] = False
+        self.assertEqual(strict_cheaper_failures(incomplete), ["demo-symbol incomplete"])
 
     def test_pinned_o200k_counts_are_stable_for_identical_bytes(self):
         tokenizer = tokenizer_dir()

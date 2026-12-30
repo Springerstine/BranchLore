@@ -1027,9 +1027,29 @@ class Slice(unittest.TestCase):
                 response = self.send("tools/call", {"name": "search", "arguments": {"task": task, "around": radius}})
                 payload = response["result"]["content"][0]["text"]
                 self.assertLessEqual(len(payload.encode()), 4096)
-                self.assertEqual(json.loads(payload), self.query(task, "--compact", "--around", str(radius)))
+                packet = json.loads(payload)
+                cli = self.query(task, "--compact", "--around", str(radius))
+                self.assertTrue(packet["lines"], packet)
+                self.assertEqual(packet["lines"], cli["lines"][:len(packet["lines"])])
+                self.assertIn("complete", packet)
+                self.assertIn("snapshot", packet)
                 if task == "lookupMarker":
-                    self.assertGreater(json.loads(payload)["omitted"], 0)
+                    self.assertGreater(packet["omitted"], 0)
+                    self.assertIs(packet["complete"], False)
+                    self.assertTrue(packet.get("more"), packet)
+                    seen = list(packet["lines"])
+                    handle = packet["more"]
+                    while handle:
+                        nxt = self.send("tools/call", {"name": "search", "arguments": {
+                            "task": task, "around": radius, "more": handle}})
+                        page = json.loads(nxt["result"]["content"][0]["text"])
+                        seen.extend(page["lines"])
+                        handle = page.get("more")
+                        if page.get("complete") is True:
+                            break
+                    self.assertGreaterEqual(len(seen), len(cli["lines"]), seen)
+                    self.assertEqual(seen[:len(cli["lines"])], cli["lines"])
+                    self.assertEqual(len(seen), len({tuple(row) for row in seen}))
             self.server.stdin.close()
             self.assertEqual(self.server.wait(timeout=5), 0)
 
