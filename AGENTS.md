@@ -23,6 +23,7 @@ If a repository rule is stricter, follow the stricter rule.
 - Put the tested commit SHA in the report.
 - Never weaken a test. Never delete a test.
 - If a test fails, fix the code or report the failure. Do not change the test to pass.
+- When you fix or write a timing, subprocess, or lock test, follow `.cursor/skills/branchlore-timing-flakes/SKILL.md`.
 
 ## Security and post-quantum rule
 
