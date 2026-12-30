@@ -1758,7 +1758,7 @@ bool sensitive_config_key(string_view key) {
     if (folded == "api-key" || folded == "x-api-key" || folded.ends_with("-api-key") ||
         folded.find("api-key") != string::npos)
         return true;
-    for (auto name : {"headers", "authorization", "token", "secret", "password", "passphrase", "pass",
+    for (auto name : {"headers", "header", "authorization", "token", "secret", "password", "passphrase", "pass",
                       "passwd", "pwd", "api_key", "apikey", "credential", "credentials", "cookie", "bearer",
                       "auth", "private", "privatekey", "private_key"})
         if (folded == name) return true;
@@ -1782,9 +1782,98 @@ bool sensitive_cli_flag(string_view flag) {
 
 void redact_config(json::value& value);
 
+struct ShellToken {
+    size_t start = 0;
+    size_t end = 0;
+};
+
+bool tokenize_shell(string_view text, std::vector<ShellToken>& tokens) {
+    size_t i = 0;
+    while (i < text.size()) {
+        while (i < text.size() && (text[i] == ' ' || text[i] == '\t' || text[i] == '\n' || text[i] == '\r')) ++i;
+        if (i == text.size()) break;
+        const size_t start = i;
+        char quote = 0;
+        while (i < text.size()) {
+            const char c = text[i];
+            if (quote) {
+                if (c == quote) {
+                    quote = 0;
+                    ++i;
+                    continue;
+                }
+                if (quote == '"' && c == '\\' && i + 1 < text.size()) {
+                    i += 2;
+                    continue;
+                }
+                ++i;
+                continue;
+            }
+            if (c == '\'' || c == '"') {
+                quote = c;
+                ++i;
+                continue;
+            }
+            if (c == '\\' && i + 1 < text.size()) {
+                i += 2;
+                continue;
+            }
+            if (c == ' ' || c == '\t' || c == '\n' || c == '\r') break;
+            ++i;
+        }
+        if (quote) return false;
+        tokens.push_back({start, i});
+    }
+    return true;
+}
+
+string unquote_shell_token(string_view raw) {
+    if (raw.size() >= 2 && ((raw.front() == '"' && raw.back() == '"') || (raw.front() == '\'' && raw.back() == '\'')))
+        return string(raw.substr(1, raw.size() - 2));
+    return string(raw);
+}
+
+string redact_shell(string_view text) {
+    std::vector<ShellToken> tokens;
+    if (!tokenize_shell(text, tokens)) return "placeholder";
+    struct Replacement {
+        size_t start = 0;
+        size_t end = 0;
+        string value;
+    };
+    std::vector<Replacement> replacements;
+    for (size_t i = 0; i < tokens.size(); ++i) {
+        const auto raw = text.substr(tokens[i].start, tokens[i].end - tokens[i].start);
+        const auto token = unquote_shell_token(raw);
+        const auto eq = token.find('=');
+        if (!token.empty() && token.front() == '-') {
+            const auto flag = eq == string::npos ? token : token.substr(0, eq);
+            if (!sensitive_cli_flag(flag)) continue;
+            if (eq != string::npos) {
+                replacements.push_back({tokens[i].start, tokens[i].end, flag + "=placeholder"});
+            } else if (i + 1 < tokens.size()) {
+                replacements.push_back({tokens[i + 1].start, tokens[i + 1].end, "placeholder"});
+                ++i;
+            } else {
+                return "placeholder";
+            }
+            continue;
+        }
+        if (eq == string::npos || eq == 0) continue;
+        const auto key = token.substr(0, eq);
+        if (!sensitive_config_key(key)) continue;
+        replacements.push_back({tokens[i].start, tokens[i].end, key + "=placeholder"});
+    }
+    string out(text);
+    for (auto it = replacements.rbegin(); it != replacements.rend(); ++it)
+        out.replace(it->start, it->end - it->start, it->value);
+    return out;
+}
+
 void redact_args(json::value& value) {
     if (!value.is_array()) {
-        redact_config(value);
+        if (value.is_string()) value = redact_shell(value.as_string());
+        else redact_config(value);
         return;
     }
     auto& items = value.as_array();
@@ -1796,13 +1885,26 @@ void redact_args(json::value& value) {
         const string arg(items[i].as_string());
         const auto eq = arg.find('=');
         const auto flag = eq == string::npos ? arg : arg.substr(0, eq);
-        if (!sensitive_cli_flag(flag)) continue;
-        if (eq != string::npos) {
-            items[i] = flag + "=placeholder";
-        } else if (i + 1 < items.size() && items[i + 1].is_string()) {
-            items[i + 1] = "placeholder";
-            ++i;
+        if (sensitive_cli_flag(flag) && !arg.empty() && arg.front() == '-') {
+            if (eq != string::npos) {
+                items[i] = flag + "=placeholder";
+            } else if (i + 1 < items.size() && items[i + 1].is_string()) {
+                items[i + 1] = "placeholder";
+                ++i;
+            }
+            continue;
         }
+        items[i] = redact_shell(arg);
+    }
+}
+
+void redact_command(json::value& value) {
+    if (value.is_string()) {
+        value = redact_shell(value.as_string());
+    } else if (value.is_array()) {
+        redact_args(value);
+    } else {
+        redact_config(value);
     }
 }
 
@@ -1821,11 +1923,15 @@ void redact_config(json::value& value) {
         for (auto& item : value.as_object()) {
             if (sensitive_config_key(item.key())) {
                 redact_nested(item.value());
-            } else if (const auto folded_key = lower(string(item.key()));
-                       folded_key == "args" || folded_key == "runargs") {
-                redact_args(item.value());
             } else {
-                redact_config(item.value());
+                const auto folded_key = lower(string(item.key()));
+                if (folded_key == "args" || folded_key == "runargs") {
+                    redact_args(item.value());
+                } else if (folded_key == "command" || folded_key == "postcreatecommand") {
+                    redact_command(item.value());
+                } else {
+                    redact_config(item.value());
+                }
             }
         }
     } else if (value.is_array()) {

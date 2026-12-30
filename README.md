@@ -322,17 +322,24 @@ and other dotfiles stay unread. Safe-config rows emit redacted pretty-printed
 JSON. Line numbers refer to that output. An ASCII-folded key that ends in
 `env` is sensitive, including `remoteEnv` and `containerEnv`. Sensitive keys
 also include `credential`, `credentials`, `private`, `privateKey`, `auth`,
-`pass`, `password`, `passphrase`, `secret`, `token`, `apikey`, `api_key`,
-`cookie`, `bearer`, `authorization`, `headers`, and exact `key` or `_key`.
+`pass`, `passwd`, `pwd`, `password`, `passphrase`, `secret`, `token`,
+`apikey`, `api_key`, `api-key`, `x-api-key`, `cookie`, `bearer`,
+`authorization`, `headers`, `header`, and exact `key` or `_key`.
+`pass`, `passwd`, `password`, `passphrase`, and `pwd` also match as a key
+component, so names such as `DB_PASS` and `MY_PASS` are sensitive.
 Nested values under those keys become `placeholder`. Structural keys stay:
-`mcpServers`, `servers`, `command`, `args`, `type`, `url`, `name`, `image`,
-`build`, `features`, `forwardPorts`, `postCreateCommand`, `customizations`,
-`extensions`, `settings`, `mounts`, `workspaceFolder`. Inside `args`, the
-element after a sensitive CLI flag becomes `placeholder`, and `--flag=value`
-becomes `--flag=placeholder`. The flags are `--password`, `-p`, `--pass`,
-`--token`, `--secret`, `--api-key`, `--apikey`, `--auth`, `--bearer`,
-`--key`, `--header`, `-H`, `--credential`, `--credentials`, `--private-key`,
-and `--cookie`, case-insensitive. Non-secret `args` stay. The fail-closed
+`mcpServers`, `servers`, `command`, `args`, `runArgs`, `type`, `url`, `name`,
+`image`, `build`, `features`, `forwardPorts`, `postCreateCommand`,
+`customizations`, `extensions`, `settings`, `mounts`, `workspaceFolder`.
+Inside `args` and `runArgs`, a CLI flag is sensitive after the leading `-`
+characters are stripped and the same key matcher runs. Short flags `-e`,
+`-p`, and `-H` are also sensitive. `--header` matches `header`. The next
+array element becomes `placeholder`, and `--flag=value` becomes
+`--flag=placeholder`. Shell strings in `command`, `postCreateCommand`,
+`args`, and `runArgs` redact the value after a sensitive flag and any
+sensitive `KEY=VAL` assignment. If a shell string cannot be cleanly
+token-redacted, the whole string becomes `placeholder`. Non-secret commands
+such as `node dist/server.js` stay. The fail-closed
 secret scanner then checks every line and the joined text. A parse failure
 or a scanner hit omits the file. `more` is bound to the inventory snapshot
 and the returned allowlisted config. A later MCP `plain_text` item omits
@@ -350,7 +357,9 @@ is a continuation handle for the omitted items, `next` holds span handles, new
 graph fields are dropped first, and any remaining cut sets `complete` false
 with the matching `*_omitted` count. The handle is the full snapshot, a tag of
 the query, and one offset each for files, definitions, and
-sections, written `snapshot:query:files.definitions.sections`. The tag folds
+sections, written `snapshot:query:files.definitions.sections`. An entry-point
+handle uses a derived digest of the inventory snapshot and the returned
+safe-config content. The tag folds
 case. Ranking still scores an exact-case name match higher than a folded match.
 The tag is not a secret. Pass `more` back
 to `task_context` with the same query to read the next omitted items. A handle

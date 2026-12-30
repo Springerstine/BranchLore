@@ -65,6 +65,7 @@ class SafeConfig(ProjectTest):
         self.assertEqual(result.returncode, 0, result.stderr)
         reply = json.loads(result.stdout.splitlines()[-1])
         self.assertIn("result", reply, reply)
+        self.assertFalse(reply["result"].get("isError", False), reply)
         return json.loads(reply["result"]["content"][0]["text"])
 
     def assert_secret_gone(self, blob, secret=OPAQUE):
@@ -285,6 +286,68 @@ class SafeConfig(ProjectTest):
         self.assertIn("--env", blob)
         self.assertIn("-e", blob)
 
+    def test_header_flag_values_are_redacted(self):
+        self.write("package.json", '{\n  "name": "demo"\n}\n')
+        self.write(
+            ".mcp.json",
+            json.dumps({
+                "command": "ok-command",
+                "args": ["mcp", "--header", OPAQUE, "--header=" + OPAQUE_TWO],
+            }) + "\n",
+        )
+        packet = self.entry_packet()
+        blob = self.packet_blob(packet)
+        self.assertNotIn(OPAQUE, blob)
+        self.assertNotIn(OPAQUE_TWO, blob)
+        self.assertIn("placeholder", blob)
+        self.assertIn("ok-command", blob)
+        self.assertIn("--header", blob)
+        self.assertIn("--header=placeholder", blob)
+
+    def test_shell_strings_in_command_and_args_are_redacted(self):
+        self.write("package.json", '{\n  "name": "demo"\n}\n')
+        self.write(
+            ".mcp.json",
+            json.dumps({
+                "command": "tool --pass " + OPAQUE,
+                "args": ["tool --token=" + OPAQUE_TWO, "DB_PASS=" + OPAQUE + " tool"],
+            }) + "\n",
+        )
+        self.write(
+            ".devcontainer/devcontainer.json",
+            json.dumps({
+                "name": "demo",
+                "image": "demo-image",
+                "postCreateCommand": "tool --pass " + OPAQUE_TWO,
+            }) + "\n",
+        )
+        packet = self.entry_packet()
+        blob = self.packet_blob(packet)
+        self.assertNotIn(OPAQUE, blob)
+        self.assertNotIn(OPAQUE_TWO, blob)
+        self.assertIn("placeholder", blob)
+        self.assertIn("--pass", blob)
+        self.assertIn("--token=placeholder", blob)
+        self.assertIn("DB_PASS=placeholder", blob)
+        self.assertIn("demo-image", blob)
+
+    def test_normal_shell_commands_are_preserved(self):
+        self.write("package.json", '{\n  "name": "demo"\n}\n')
+        self.write(
+            ".mcp.json",
+            json.dumps({
+                "command": "node dist/server.js",
+                "args": ["npx", "-y", "@modelcontextprotocol/server-filesystem", "/repo"],
+            }) + "\n",
+        )
+        packet = self.entry_packet()
+        blob = self.packet_blob(packet)
+        self.assertIn("node dist/server.js", blob)
+        self.assertIn("npx", blob)
+        self.assertIn("-y", blob)
+        self.assertIn("@modelcontextprotocol/server-filesystem", blob)
+        self.assertIn("/repo", blob)
+
     def test_credentials_private_auth_and_pass_are_redacted(self):
         self.write("package.json", '{\n  "name": "demo"\n}\n')
         self.write(
@@ -352,6 +415,16 @@ class SafeConfig(ProjectTest):
         self.write(".cursor/mcp.json", '{"command": "page-one-command"}\n')
         first = self.entry_packet("--budget-bytes", "700")
         self.assertTrue(first.get("more"), first)
+        second = self.cli(
+            "task_context",
+            "--query",
+            "package.json mcp.json entry point",
+            "--more",
+            first["more"],
+            "--budget-bytes",
+            "700",
+        )
+        self.assertTrue(second.get("files") or second.get("more") or second.get("complete"), second)
         self.write(".cursor/mcp.json", '{"command": "page-two-command"}\n')
         self.cli(
             "task_context",
