@@ -823,6 +823,17 @@ object task_context(Database& db, const Inventory& inv, const object& args) {
             keep_hit(code, std::move(hit));
         }
     }
+    if (entry && !inv.root.empty()) {
+        for (const auto& [path, text] : load_safe_config(inv.root)) {
+            if (inv.files.contains(path)) continue;
+            bool seen = false;
+            for (const auto& item : files)
+                if (item.as_object().at("path").as_string() == path) seen = true;
+            if (seen) continue;
+            ++file_total;
+            files.push_back(file_row(path, text, "config", terms, named));
+        }
+    }
     sort_hits(code);
     sort_hits(docs);
     if (page.definitions < code.size()) {

@@ -1536,6 +1536,7 @@ void walk(Descriptor& owner, const string& base, Walk& w, Inventory& inv) {
 
 Inventory inventory(const fs::path& root, const Inventory* expected, const PassedChecks* passed) {
     Inventory inv;
+    inv.root = root;
     GitScope git(root);
     inv.git_identity = git.identity;
     inv.git = !git.identity.empty();
@@ -1709,5 +1710,130 @@ void verify_snapshot(const fs::path& root, const Inventory& expected) {
     if (observed.git_identity != expected.git_identity || observed.partial_entries != expected.partial_entries ||
         observed.files.size() != expected.files.size() || observed.unavailable != expected.unavailable)
         throw Error("snapshot_changed");
+}
+
+bool secret_found(string_view text, string_view path) {
+    return find_secret(string(text), string(path)).at != none;
+}
+
+namespace {
+constexpr size_t safe_config_file_cap = 2048;
+constexpr size_t safe_config_total_cap = 4096;
+constexpr string_view safe_config_allowlist[] = {
+    ".cursor/mcp.json",
+    ".vscode/mcp.json",
+    ".mcp.json",
+    ".claude/mcp.json",
+    ".devcontainer/devcontainer.json",
+};
+
+bool sensitive_config_key(string_view key) {
+    const auto folded = lower(string(key));
+    for (auto name : {"env", "headers", "authorization", "token", "secret", "password", "api_key", "apikey",
+                      "key", "credential", "cookie", "bearer"})
+        if (folded == name) return true;
+    return false;
+}
+
+void redact_config(json::value& value) {
+    if (value.is_object()) {
+        for (auto& item : value.as_object()) {
+            if (sensitive_config_key(item.key())) {
+                if (item.value().is_object()) {
+                    for (auto& nested : item.value().as_object()) nested.value() = "placeholder";
+                } else if (item.value().is_array()) {
+                    for (auto& nested : item.value().as_array()) nested = "placeholder";
+                } else {
+                    item.value() = "placeholder";
+                }
+            } else {
+                redact_config(item.value());
+            }
+        }
+    } else if (value.is_array()) {
+        for (auto& item : value.as_array()) redact_config(item);
+    }
+}
+
+void write_pretty(const json::value& value, string& out, int indent) {
+    if (value.is_object()) {
+        out += "{\n";
+        bool first = true;
+        for (const auto& item : value.as_object()) {
+            if (!first) out += ",\n";
+            first = false;
+            out.append(static_cast<size_t>(indent + 2), ' ');
+            out += json::serialize(item.key());
+            out += ": ";
+            write_pretty(item.value(), out, indent + 2);
+        }
+        out += '\n';
+        out.append(static_cast<size_t>(indent), ' ');
+        out += '}';
+        return;
+    }
+    if (value.is_array()) {
+        out += "[\n";
+        bool first = true;
+        for (const auto& item : value.as_array()) {
+            if (!first) out += ",\n";
+            first = false;
+            out.append(static_cast<size_t>(indent + 2), ' ');
+            write_pretty(item, out, indent + 2);
+        }
+        out += '\n';
+        out.append(static_cast<size_t>(indent), ' ');
+        out += ']';
+        return;
+    }
+    out += json::serialize(value);
+}
+
+string scanned_config_lines(string_view text, string_view path) {
+    string kept;
+    string_view rest = text;
+    while (!rest.empty()) {
+        auto end = rest.find('\n');
+        auto line = rest.substr(0, end);
+        if (line.ends_with('\r')) line.remove_suffix(1);
+        if (!line.empty() && !secret_found(line, path)) {
+            if (!kept.empty()) kept.push_back('\n');
+            kept.append(line);
+        }
+        if (end == string_view::npos) break;
+        rest.remove_prefix(end + 1);
+    }
+    return kept;
+}
+}
+
+std::map<string, string> load_safe_config(const fs::path& root) {
+    std::map<string, string> found;
+    size_t total = 0;
+    for (auto relative : safe_config_allowlist) {
+        if (relative.find("..") != string_view::npos || relative.starts_with('/') || relative.find('\\') != string_view::npos)
+            continue;
+        if (total >= safe_config_total_cap) break;
+        const size_t room = std::min(safe_config_file_cap, safe_config_total_cap - total);
+        std::optional<string> raw;
+        try {
+            raw = read_local(root, fs::path(string(relative)), room);
+        } catch (const Error&) {
+            continue;
+        }
+        if (!raw || raw->empty() || raw->find('\0') != string::npos || !utf8(*raw)) continue;
+        boost::system::error_code failed;
+        auto parsed = json::parse(*raw, failed);
+        if (failed) continue;
+        redact_config(parsed);
+        string pretty;
+        write_pretty(parsed, pretty, 0);
+        auto text = scanned_config_lines(pretty, relative);
+        if (text.empty() || secret_found(text, relative)) continue;
+        if (text.size() > room) continue;
+        total += text.size();
+        found.emplace(string(relative), std::move(text));
+    }
+    return found;
 }
 }

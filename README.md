@@ -309,7 +309,19 @@ entry-point routes omit definitions under `test/`, `tests/`, `eval/`,
 config and entry files such as `CMakeLists.txt`, `package.json`, `Cargo.toml`,
 `pyproject.toml`, `rust-toolchain.toml`, `main`, and `src/index.ts`, with the
 first relevant lines: `main`, `bin`, handler or CLI dispatch, `package.json`
-`bin`/`main`, and `pyproject` scripts or build backend. An entry-point packet
+`bin`/`main`, and `pyproject` scripts or build backend. Hidden folders stay
+unindexed. For an entry-point query only, BranchLore also reads this exact
+allowlist: `.cursor/mcp.json`, `.vscode/mcp.json`, `.mcp.json`,
+`.claude/mcp.json`, and `.devcontainer/devcontainer.json`. The path must be
+that relative name. A symlink, a `..` segment, or a path outside the repo
+root is refused. Each file is at most 2,048 bytes, and the allowlist total is
+at most 4,096 bytes. `.env*`, `.git`, `.ssh`, `.aws`, `.gnupg`, key, cert,
+token files, and other dotfiles stay unread. For those JSON files, values
+under `env`, `headers`, `authorization`, `token`, `secret`, `password`,
+`api_key`, `apikey`, `key`, `credential`, `cookie`, and `bearer` are replaced
+with `placeholder`. Structural names, `command`, and non-secret `args` stay.
+Every emitted line then goes through the fail-closed secret scanner. A parse
+failure or a scanner hit omits that line or file. An entry-point packet
 keeps those files and omits the architecture overview, callers, and tests, so
 the answer stays on the entry files. That packet omits Markdown sections and
 code definitions. Identifier queries keep `query_kind` `code`. A planning query stays `planning` even when
@@ -895,7 +907,7 @@ each path that `excluded` and `partial_paths` count:
 | `reason` | Meaning |
 |---|---|
 | `secret` | A secret rule matched. `rule` is `private_key`, `aws_key`, `github_token`, `api_key`, `jwt`, `url_password`, `assigned_secret` or `provider_token`, and `line` is where the match starts |
-| `hidden_name`, `blocked_name` | The name starts with a dot, or is on the built-in list, such as `build`, `vendor` or `*.pem` |
+| `hidden_name`, `blocked_name` | The name starts with a dot, or is on the built-in list, such as `build`, `vendor` or `*.pem`. Hidden folders stay unindexed. Entry-point queries may still read the documented tool-config allowlist |
 | `gitignored` | Git ignores it |
 | `symlink`, `hard_link`, `special_file`, `nested_repository` | Links, devices, sockets and pipes, and folders with their own `.git` |
 | `binary`, `not_utf8` | The content has a NUL byte or is not UTF-8 |
