@@ -15,6 +15,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <iterator>
+#include <map>
 #include <set>
 #include <sstream>
 #include <unordered_map>
@@ -1675,15 +1676,55 @@ void trim_architecture(json::object& report, size_t limit) {
             items.pop_back();
         }
         if (!omitted) return;
-        in[string(key) + "_omitted"] = omitted;
+        const auto note = string(key) + "_omitted";
+        size_t prior = 0;
+        if (in.contains(note)) prior = in.at(note).to_number<size_t>();
+        in[note] = prior + omitted;
+        size = json_size(report);
+    };
+    auto count_violations = [&] {
+        if (!report.contains("violations") || !report.at("violations").is_array()) return;
+        auto& items = report.at("violations").as_array();
+        if (items.empty()) return;
+        bool already = true;
+        for (const auto& item : items) {
+            if (!item.is_object() || !item.as_object().contains("count") || item.as_object().contains("path")) {
+                already = false;
+                break;
+            }
+        }
+        if (already) return;
+        std::map<string, size_t> counts;
+        size_t total = items.size();
+        if (report.contains("violations_omitted")) total += report.at("violations_omitted").to_number<size_t>();
+        for (const auto& item : items) {
+            string kind = "unknown";
+            if (item.is_object() && item.as_object().contains("kind") && item.as_object().at("kind").is_string())
+                kind = string(item.as_object().at("kind").as_string());
+            ++counts[kind];
+        }
+        json::array counted;
+        for (const auto& [kind, count] : counts)
+            counted.emplace_back(json::object{{"kind", kind}, {"count", static_cast<int64_t>(count)}});
+        report["violations"] = std::move(counted);
+        report["violations_omitted"] = static_cast<int64_t>(total);
         size = json_size(report);
     };
     if (size <= limit) return;
+    count_violations();
+    if (size <= limit) return;
+    cut(report, "documentation", 0);
+    if (size <= limit) return;
+    cut(report, "constraints", 0);
+    if (size <= limit) return;
     for (auto& item : report.at("subsystems").as_array()) {
         cut(item.as_object(), "symbols", 4);
+        if (size <= limit) return;
+    }
+    for (auto& item : report.at("subsystems").as_array()) {
         cut(item.as_object(), "files", 4);
         if (size <= limit) return;
     }
-    for (auto key : {"documentation", "constraints", "violations", "subsystems"}) cut(report, key, 1);
+    for (auto key : {"documentation", "constraints", "subsystems"}) cut(report, key, 1);
 }
 }

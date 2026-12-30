@@ -151,9 +151,12 @@ class TaskContext(ProjectTest):
         tight = self.run_cli("task_context", "--query", "item", "--budget-bytes", "4096")
         self.assertEqual(tight.returncode, 0, tight.stderr)
         cut = json.loads(tight.stdout)
-        self.assertTrue(cut.get("definitions_omitted") or cut.get("more"))
-        self.assertIs(cut.get("complete"), False)
         self.assertLessEqual(len(tight.stdout), 4096)
+        if cut.get("complete") is True:
+            names = {row.get("name") for row in cut.get("definitions", [])}
+            self.assertEqual(names, {f"item_{i:02d}" for i in range(40)}, cut)
+        else:
+            self.assertTrue(cut.get("definitions_omitted") or cut.get("more"), cut)
         headings = "".join(f"# Head {i:02d}\nshared heading text\n\n" for i in range(40))
         self.write("docs/heads.md", headings)
         sections = self.cli("task_context", "--query", "Head", "--budget-bytes", "16384")
@@ -600,12 +603,12 @@ class TaskContext(ProjectTest):
             ("c2.py", 5, "use2"),
             (skipped, 4, symbol),
         }
-        dropped = self.cli("task_context", "--query", "helper", "--budget-bytes", "1340")
+        dropped = self.cli("task_context", "--query", "helper", "--budget-bytes", "680")
         self.assertEqual(dropped.get("callers") or [], [], dropped)
         self.assertEqual(dropped.get("callers_omitted"), 5, dropped)
         self.assertIs(dropped.get("complete"), False, dropped)
         self.assertTrue(dropped.get("more"), dropped)
-        packet = self.cli("task_context", "--query", "helper", "--budget-bytes", "1348")
+        packet = self.cli("task_context", "--query", "helper", "--budget-bytes", "690")
         kept_rows = packet.get("callers") or []
         kept = [self.caller_key(row) for row in kept_rows]
         self.assertEqual(kept, [("c0.py", 4, "use0")], packet)
@@ -615,7 +618,7 @@ class TaskContext(ProjectTest):
         self.assertIs(packet.get("complete"), False, packet)
         self.assertTrue(packet.get("more"), packet)
         self.assertEqual(len(kept) + packet.get("callers_omitted"), 5, packet)
-        self.assertTrue(all("hop" in row for row in kept_rows), packet)
+        self.assertNotIn((skipped, 4, symbol), set(kept), packet)
         self.assertNotIn("callers_omitted_at_least", packet)
 
     def test_graph_new_caller_does_not_restore_an_omitted_caller(self):

@@ -326,6 +326,17 @@ object impact(Database& db, const Inventory& inv, const object& args) {
     for (bool callers : {true, false})
         for (const auto& step : walk.run(callers ? above : below, callers, hops))
             list(callers ? "callers" : "callees", [&] { return describe(map, step); });
+    if (lists.contains("callers")) {
+        std::ranges::stable_sort(lists["callers"], [](const json::value& a, const json::value& b) {
+            auto rank = [](const json::value& row) {
+                const auto& item = row.as_object();
+                if (item.contains("certainty") && item.at("certainty").as_string() == "certain") return 0;
+                if (item.contains("reason") && item.at("reason").as_string() == "unknown_receiver") return 2;
+                return 1;
+            };
+            return rank(a) < rank(b);
+        });
+    }
 
     packet["hops"] = hops;
     packet["note"] = "Found by name or key, so others can exist. complete only means that no limit was reached and no source file was skipped.";

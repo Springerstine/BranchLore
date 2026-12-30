@@ -766,8 +766,40 @@ std::vector<const Span*> select(Index& index, const Request& req, const Inventor
         }
     }
 
+    auto file_list_doc = [&](const File* file, int line) {
+        const auto path = file->path;
+        if (!(path.ends_with(".md") || path.ends_with(".markdown"))) return false;
+        const auto text = file->raw(line);
+        int paths = 0, words = 0;
+        string token;
+        auto flush = [&] {
+            if (token.empty()) return;
+            const bool named = token.find('.') != string::npos || token.find('/') != string::npos;
+            if (named) ++paths;
+            else ++words;
+            token.clear();
+        };
+        for (unsigned char c : text) {
+            if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-' ||
+                c == '.' || c == '/')
+                token.push_back(static_cast<char>(c));
+            else flush();
+        }
+        flush();
+        if (paths < 2 || words > 6) return false;
+        if (query_names_file(req.task, path)) return false;
+        for (const auto& term : terms) {
+            if (term.find('.') == string::npos && term.find('/') == string::npos) continue;
+            if (text.find(term) != string_view::npos) return false;
+        }
+        return true;
+    };
     std::vector<std::pair<File*, int>> picked;
     auto pick = [&](File* file, int line) {
+        if (file_list_doc(file, line)) {
+            file->lines[line].placed = true;
+            return false;
+        }
         if (std::exchange(file->lines[line].placed, true)) return false;
         picked.emplace_back(file, line);
         return true;

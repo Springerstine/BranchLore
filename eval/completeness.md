@@ -959,3 +959,89 @@ Second run:
 | tomli-symbol | 4/4 | 6964 | 4/4 | 3548 | no |
 | tomli-impact | 5/5 | 8814 | 5/5 | 12220 | yes |
 | tomli-entrypoint | 4/4 | 3997 | 4/4 | 14552 | yes |
+
+## PR H
+
+Root causes below are mechanisms, not task names. They were confirmed on
+`main` `5e643f9b6b028c4077d9ad4fa21c0f4c3831611a` with BranchLore
+`task_context`, `architecture`, `search`, `outline`, and `impact`, then
+checked in source.
+
+WITH tokens rise when a 4096-byte MCP packet omits a checklist fact, or
+when the fact is present only as a JSON-escaped string. The harness then
+cats every path-like string in that packet. The MCP answers themselves
+stay a few kilobytes. Follow-up reads dominate the counted payload.
+
+1. **Budget spent on diagnostics before structure.** `trim_architecture`
+   cuts each subsystem `files` and `symbols` list to 4 before it cuts
+   `documentation`, `constraints`, or `violations`. A live architecture
+   packet on this repository kept four files per large subsystem and still
+   listed dozens of violation rows. Orientation then loses source file
+   names that a file list would have answered.
+
+2. **Overview lists collect path-shaped noise.** `collect_modules` treats
+   any slash-separated README or manifest token as a module when it ends
+   with `/` or looks like a crate name. Tokens that start with `/` or
+   contain `//` are URL fragments, not directories. They occupy the
+   module cap and hide real names.
+
+3. **Entry rows keep a main-centered window and a short entry-file set.**
+   Non-config entry rows choose a 12-line window around `int main` /
+   `fn main`. Command-dispatch lines far above `main` fall outside that
+   window. `install*.sh` and setup scripts named by a manifest are not
+   entry files, so those paths never enter the entry packet.
+
+4. **Hidden folders stay unindexed.** Any path component that starts with
+   `.` is blocked. Tool config under a hidden folder is invisible. Dev
+   Security has not agreed to list hidden folders, so this PR does not
+   change that rule. Secret scanning stays.
+
+5. **Symbol answers omit re-export and importer files.** `attach_related`
+   adds importers only when the caller asks. A barrel file that
+   re-exports the defining module is not listed on a default identifier
+   query, so the public export path is missing.
+
+6. **Impact omits related tests unless asked, and ranks weak callers with
+   certain ones.** Related tests attach only when `include` contains
+   `tests`. Callers keep walk order, so `unknown_receiver` name matches
+   can appear before certain callers. A test path that does not contain
+   the symbol name is then absent from the default packet.
+
+7. **Over-budget lists drop rows from the tail.** `fill` and `drop_tail`
+   keep full definition bodies until a row no longer fits, then drop the
+   rest. Paths of later matches disappear even when a `path:line` row
+   would still fit. The `more` handle can continue, but the first packet
+   no longer names every match.
+
+8. **Compact search repeats the path on every row.** MCP `search` uses
+   compact `lines`, each `[path, line, text]`. The same path is written
+   once per hit. Grouped CLI search already writes a path once; the
+   default search tool does not.
+
+9. **Search cites documentation lines that only list file names.** A
+   README or other doc line that enumerates generated or lock files can
+   match an entry query and become a cited path. Follow-up then reads
+   those files even when a manifest line already holds the package fact.
+
+10. **The completeness grader matches raw MCP JSON.** `grade()` searches
+    the serialized packet. A quote inside a source line is stored as
+    `\"`, so a needle that contains `"` cannot match even when the fact
+    is present. The follow-up rule then cats cited files. Zachary decided
+    on 2026-12-29 to parse JSON before matching. Needles, gold answers,
+    the task list, command lists, MCP calls, and the follow-up rule stay
+    frozen. JSON escaping and MCP content order stay unchanged.
+
+H4 (hidden tool config) is skipped in this PR.
+
+## PR H grader
+
+The completeness grader now decodes JSON string values before matching
+needles, and still matches the raw text. Non-JSON text is matched raw.
+Both arms use the same grader. The reason is cause 10: a quote inside a
+source line is stored as `\"` in the MCP packet, so a raw substring
+match misses a fact that is present and the follow-up rule then reads
+cited files. Needles, gold answers, the task list, command lists, MCP
+calls, JSON escaping, and MCP content order are unchanged. `--grader raw`
+keeps the old substring match so the grader change can be measured alone.
+The commit that lands this grader is recorded with the PR H report after
+the branch is committed.

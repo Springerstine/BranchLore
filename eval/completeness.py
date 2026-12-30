@@ -37,11 +37,73 @@ def load_suite(path: Path) -> dict:
     return json.loads(path.read_text(encoding="utf-8"))
 
 
-def grade(evidence: str, facts: list[dict]) -> dict:
+def _json_strings(value) -> list[str]:
+    found = []
+    if isinstance(value, str):
+        found.append(value)
+    elif isinstance(value, dict):
+        for item in value.values():
+            found.extend(_json_strings(item))
+    elif isinstance(value, list):
+        for item in value:
+            found.extend(_json_strings(item))
+    return found
+
+
+def decoded_evidence(evidence: str) -> str:
+    """Raw text plus decoded JSON string values from each JSON object or line."""
+    parts = [evidence]
+    candidates = [evidence]
+    candidates.extend(line for line in evidence.splitlines() if line.strip())
+    seen = set()
+    for candidate in candidates:
+        text = candidate.strip()
+        if not text or text in seen:
+            continue
+        seen.add(text)
+        try:
+            parsed = json.loads(text)
+        except json.JSONDecodeError:
+            start = text.find("{")
+            end = text.rfind("}")
+            if start < 0 or end <= start:
+                continue
+            try:
+                parsed = json.loads(text[start : end + 1])
+            except json.JSONDecodeError:
+                continue
+        parts.extend(_json_strings(parsed))
+    return "\n".join(parts)
+
+
+def grade_raw(evidence: str, facts: list[dict]) -> dict:
     hits = []
     misses = []
     for fact in facts:
         missing = [needle for needle in fact["needles"] if needle not in evidence]
+        row = {"id": fact["id"], "needles": fact["needles"], "missing": missing}
+        if missing:
+            misses.append(row)
+        else:
+            hits.append(row)
+    total = len(facts)
+    hit = len(hits)
+    return {
+        "hits": hit,
+        "total": total,
+        "completeness": f"{hit}/{total}",
+        "complete": hit == total,
+        "missed": misses,
+        "found": [row["id"] for row in hits],
+    }
+
+
+def grade(evidence: str, facts: list[dict]) -> dict:
+    haystack = decoded_evidence(evidence)
+    hits = []
+    misses = []
+    for fact in facts:
+        missing = [needle for needle in fact["needles"] if needle not in haystack]
         row = {"id": fact["id"], "needles": fact["needles"], "missing": missing}
         if missing:
             misses.append(row)
@@ -326,9 +388,9 @@ def maybe_count_tokens(text: str, tokenizer: Path | None) -> int | None:
     return count_tokens(text, tokenizer)
 
 
-def run_without(task: dict, root: Path, tokenizer: Path | None) -> dict:
+def run_without(task: dict, root: Path, tokenizer: Path | None, grader=grade) -> dict:
     evidence = run_commands(root, task["without"])
-    scored = grade(evidence, task["facts"])
+    scored = grader(evidence, task["facts"])
     follow = ""
     if not scored["complete"]:
         missing_files = [
@@ -337,7 +399,7 @@ def run_without(task: dict, root: Path, tokenizer: Path | None) -> dict:
         if missing_files:
             follow = run_commands(root, [["cat", *missing_files]])
             evidence = evidence + follow
-            scored = grade(evidence, task["facts"])
+            scored = grader(evidence, task["facts"])
     payload = evidence
     return {
         "arm": "WITHOUT",
@@ -350,12 +412,13 @@ def run_without(task: dict, root: Path, tokenizer: Path | None) -> dict:
     }
 
 
-def run_with(task: dict, root: Path, mcp: Mcp, tokenizer: Path | None) -> dict:
+def run_with(task: dict, root: Path, mcp: Mcp, tokenizer: Path | None, grader=grade) -> dict:
     texts = []
     for call in task["with"]:
         texts.append(mcp.call(call["tool"], call["arguments"]))
     evidence = "\n".join(texts)
-    scored = grade(evidence, task["facts"])
+    mcp_bytes = len(evidence.encode("utf-8"))
+    scored = grader(evidence, task["facts"])
     follow_parts = []
     if not scored["complete"]:
         cited = cited_files(root, evidence)
@@ -364,11 +427,11 @@ def run_with(task: dict, root: Path, mcp: Mcp, tokenizer: Path | None) -> dict:
         if to_read:
             follow_parts.append(run_commands(root, [["cat", path] for path in to_read]))
             evidence = evidence + "\n" + follow_parts[-1]
-            scored = grade(evidence, task["facts"])
+            scored = grader(evidence, task["facts"])
     if not scored["complete"]:
         follow_parts.append(run_commands(root, task["without"]))
         evidence = evidence + "\n" + follow_parts[-1]
-        scored = grade(evidence, task["facts"])
+        scored = grader(evidence, task["facts"])
     payload = evidence
     return {
         "arm": "WITH",
@@ -376,6 +439,7 @@ def run_with(task: dict, root: Path, mcp: Mcp, tokenizer: Path | None) -> dict:
         "bytes": len(payload.encode("utf-8")),
         "payload_sha256": hashlib.sha256(payload.encode("utf-8")).hexdigest(),
         "followup": bool(follow_parts),
+        "mcp_bytes": mcp_bytes,
         "mcp_calls": len(task["with"]),
         **scored,
         "payload": payload,
@@ -400,7 +464,14 @@ def main() -> None:
         help="Install the lockfile tokenizer into a private temp dir. Uses npm ci --offline when a cache is present.",
     )
     parser.add_argument("--state", type=Path, default=Path("/tmp/completeness-state"))
+    parser.add_argument(
+        "--grader",
+        choices=("json", "raw"),
+        default="json",
+        help="json decodes MCP JSON string values before matching. raw keeps the old substring grader.",
+    )
     options = parser.parse_args()
+    grader = grade if options.grader == "json" else grade_raw
 
     suite = load_suite(options.suite)
     options.out.mkdir(parents=True, exist_ok=True)
@@ -446,8 +517,8 @@ def main() -> None:
                 for task in suite["tasks"]:
                     if task["repo"] != repo_name:
                         continue
-                    without = run_without(task, root, options.tokenizer)
-                    with_arm = run_with(task, root, mcp, options.tokenizer)
+                    without = run_without(task, root, options.tokenizer, grader)
+                    with_arm = run_with(task, root, mcp, options.tokenizer, grader)
                     for arm in (without, with_arm):
                         payload_path = options.out / f"{task['id']}-{arm['arm']}.txt"
                         payload = arm.pop("payload")

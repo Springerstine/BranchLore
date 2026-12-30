@@ -13,8 +13,10 @@
 #include <deque>
 #include <exception>
 #include <iostream>
+#include <map>
 #include <mutex>
 #include <thread>
+#include <vector>
 
 namespace lore {
 namespace {
@@ -291,6 +293,7 @@ object invoke(const Project& project, Call& call, Quoted& quoted) {
         string_view op = call.op->name;
         if (project.compact || call.op->tool == "search") {
             chosen.compact = true;
+            if (call.op->tool == "search" && !project.compact) chosen.grouped = true;
             call.args["budget"] = object{{"bytes", compact_budget}};
             if (!call.args.contains("task") && call.args.contains("query")) call.args["task"] = call.args["query"];
             op = "context";
@@ -315,6 +318,32 @@ object invoke(const Project& project, Call& call, Quoted& quoted) {
             return result;
         };
         json::object result = answer();
+        if (call.op->tool == "search" && chosen.grouped && result.contains("rows") && result.at("rows").is_array()) {
+            std::vector<string> order;
+            std::map<string, array> grouped;
+            string current;
+            for (const auto& item : result.at("rows").as_array()) {
+                if (!item.is_array()) continue;
+                const auto& row = item.as_array();
+                if (row.size() == 3 && row[0].is_string()) current = string(row[0].as_string());
+                if (current.empty()) continue;
+                if (!grouped.contains(current)) order.push_back(current);
+                if (row.size() == 3) grouped[current].push_back(row);
+                else if (row.size() == 2) grouped[current].push_back(array{current, row[0], row[1]});
+            }
+            array rows;
+            for (const auto& path : order) {
+                bool named = false;
+                for (const auto& item : grouped[path]) {
+                    const auto& row = item.as_array();
+                    if (!named) {
+                        rows.push_back(row);
+                        named = true;
+                    } else rows.push_back(array{row[1], row[2]});
+                }
+            }
+            result["rows"] = std::move(rows);
+        }
         const auto freshness = index_status(project);
         auto notices = [&](array& content) {
             if (freshness != "ready")
@@ -376,10 +405,25 @@ object invoke(const Project& project, Call& call, Quoted& quoted) {
                 if (!read_op || retries >= most_plain_retries) break;
                 ++retries;
                 const auto over = static_cast<int64_t>(content_bytes(content) - static_cast<size_t>(budget));
+                const auto previous_budget = packet_budget;
                 packet_budget = std::max<int64_t>(256, packet_budget - std::max<int64_t>(64, over));
                 call.args["budget"] = object{{"bytes", packet_budget}};
-                result = answer();
+                try {
+                    result = answer();
+                } catch (const Error& e) {
+                    if (string_view(e.what()) != "budget_too_small") throw;
+                    packet_budget = previous_budget;
+                    call.args["budget"] = object{{"bytes", packet_budget}};
+                    break;
+                }
             }
+            auto plain_lines = [](string_view text) {
+                if (text.empty()) return size_t{0};
+                size_t lines = 0;
+                for (char c : text) if (c == '\n') ++lines;
+                if (!text.ends_with('\n')) ++lines;
+                return lines;
+            };
             size_t trimmed = 0;
             if (content_bytes(content) > static_cast<size_t>(budget) && content.size() > 1 &&
                 content[1].as_object().at("text").as_string().starts_with("Repository source lines")) {
@@ -387,8 +431,8 @@ object invoke(const Project& project, Call& call, Quoted& quoted) {
                 while (!text.empty() && content_bytes(content) > static_cast<size_t>(budget)) {
                     const auto cut = text.rfind('\n', text.size() > 1 ? text.size() - 2 : 0);
                     if (cut == string::npos || cut == 0) {
+                        trimmed += plain_lines(text);
                         content.erase(content.begin() + 1);
-                        ++trimmed;
                         break;
                     }
                     text.erase(cut);
@@ -402,8 +446,8 @@ object invoke(const Project& project, Call& call, Quoted& quoted) {
                         auto& again = content[1].as_object().at("text").as_string();
                         const auto cut = again.rfind('\n', again.size() > 1 ? again.size() - 2 : 0);
                         if (cut == string::npos || cut == 0) {
+                            trimmed += plain_lines(again);
                             content.erase(content.begin() + 1);
-                            ++trimmed;
                             break;
                         }
                         again.erase(cut);
