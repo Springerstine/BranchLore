@@ -78,6 +78,7 @@ struct Exclusion {
 struct Inventory {
     string snapshot;
     string lineage, git_identity;
+    fs::path root;
     bool git = false;
     size_t excluded = 0, partial = 0, partial_entries = 0;
     std::map<string, string> files;
@@ -137,6 +138,8 @@ string content_rules();
 Inventory scan(const fs::path& root, const PassedChecks* passed);
 void verify_snapshot(const fs::path& root, const Inventory& expected);
 std::optional<string> read_local(const fs::path& root, const fs::path& relative, size_t limit);
+// Redacted allowlisted tool-config files. Hidden folders stay unindexed.
+std::map<string, string> load_safe_config(const fs::path& root);
 
 class Embeddings {
     struct Model;
