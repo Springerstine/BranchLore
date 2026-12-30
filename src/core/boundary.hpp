@@ -41,16 +41,19 @@ class Boundaries {
     // The same commands, with the plugin that listed them and the file of that list. Empty plugin: an app command.
     struct Listed { string name, module, plugin; string_view path; };
     std::vector<Listed> listed;
+    std::map<string, std::vector<size_t>> listed_by_name;   // Listed entries of each command name.
     std::vector<std::pair<string_view, string>> named;   // Plugin names from Builder, with the file that wrote them.
     std::map<std::pair<string_view, string_view>, std::vector<Place>> functions;         // By name and language of the caller.
     std::optional<Place> function(string_view name, int file);
     void read(int file);
     void add(Site);
     std::map<size_t, std::vector<Link>> routed;                 // The routes that each handler answers and each client asks for.
-    std::map<std::pair<string, string>, std::vector<size_t>> by_plugin;   // Handlers of a plugin command.
+    mutable std::map<std::pair<string, string>, std::vector<size_t>> by_plugin;   // Handlers of a plugin command, filled when asked.
     string_view unlisted(const Site& command) const;
     // Whether a list of this plugin, in the same folder tree, has the command of the handler.
     bool belongs(const Site& handler, string_view plugin) const;
+    // Handlers of this plugin command. Built once, from the listed entries of that name.
+    const std::vector<size_t>* handlers_of(string_view plugin, string_view name) const;
     bool same_written_key(const Site& use, const Site& handler) const;
     Link judge(const Site& use, const Site& handler, size_t candidates) const;
     // Adds the links of a site. False when there are more than an answer can use.

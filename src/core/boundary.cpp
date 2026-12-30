@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cstdlib>
 
 namespace lore {
 namespace {
@@ -810,6 +811,10 @@ Boundaries::Boundaries(const CodeMap& map) : map(map) {
         }
         if (one) item.plugin = std::move(only);
     }
+    for (size_t i = 0; i < listed.size(); ++i) {
+        step();
+        listed_by_name[listed[i].name].push_back(i);
+    }
     size_t count = 0, asked = 0;
     for (size_t i = 0; i < sites.size(); ++i) {
         const auto& site = sites[i];
@@ -829,15 +834,6 @@ Boundaries::Boundaries(const CodeMap& map) : map(map) {
         (site.handler ? handlers : uses)[{site.protocol, command(site)}].push_back(i);
         at[site.place].push_back(i);
     }
-    for (size_t i = 0; i < sites.size(); ++i) {
-        const auto& site = sites[i];
-        if (!site.handler || site.protocol != tauri) continue;
-        for (const auto& item : listed) {
-            if (item.plugin.empty() || item.name != site.key || !belongs(site, item.plugin)) continue;
-            auto& all = by_plugin[{item.plugin, site.key}];
-            if (all.empty() || all.back() != i) all.push_back(i);
-        }
-    }
     size_t work = 0;
     for (const auto& [key, all] : uses)
         if (key.first == route)
@@ -850,15 +846,18 @@ Boundaries::Boundaries(const CodeMap& map) : map(map) {
     impact_counts.sites = sites.size();
     impact_counts.compared = work;
     // Count non-route pair visits once per key, so a later ambiguous query cannot hide them.
-    std::map<std::pair<string_view, string>, std::vector<Link>> measured;
-    for (size_t i = 0; i < sites.size(); ++i) {
-        const auto& site = sites[i];
-        if (site.protocol == route || site.handler) continue;
-        auto& seen = measured[{site.protocol, string(command(site))}];
-        if (seen.size() == most_links) continue;
-        const bool was = complete;
-        links(i, seen);
-        complete = was;
+    // Only when a profile is asked for: a scan that is not measured pays nothing for this.
+    if (std::getenv("BRANCHLORE_PROFILE")) {
+        std::map<std::pair<string_view, string>, std::vector<Link>> measured;
+        for (size_t i = 0; i < sites.size(); ++i) {
+            const auto& site = sites[i];
+            if (site.protocol == route || site.handler) continue;
+            auto& seen = measured[{site.protocol, string(command(site))}];
+            if (seen.size() == most_links) continue;
+            const bool was = complete;
+            links(i, seen);
+            complete = was;
+        }
     }
 }
 
@@ -909,9 +908,29 @@ bool Boundaries::belongs(const Site& handler, string_view plugin) const {
             if (file.outline.definitions[static_cast<size_t>(up)].name == name) return true;
         return false;
     };
-    return std::ranges::any_of(listed, [&](const Listed& item) {
-        return item.plugin == plugin && item.name == handler.key && named(item.module, item.path);
+    const auto found = listed_by_name.find(handler.key);
+    if (found == listed_by_name.end()) return false;
+    return std::ranges::any_of(found->second, [&](size_t i) {
+        step();
+        const auto& item = listed[i];
+        return item.plugin == plugin && named(item.module, item.path);
     });
+}
+
+const std::vector<size_t>* Boundaries::handlers_of(string_view plugin, string_view name) const {
+    auto key = std::pair(string(plugin), string(name));
+    if (const auto found = by_plugin.find(key); found != by_plugin.end())
+        return found->second.empty() ? nullptr : &found->second;
+    auto& out = by_plugin[std::move(key)];
+    const string owned(name);
+    const auto answers = handlers.find({tauri, owned});
+    if (answers == handlers.end()) return nullptr;
+    for (size_t i : answers->second) {
+        ++impact_counts.compared;
+        if (!belongs(sites[i], plugin)) continue;
+        if (out.empty() || out.back() != i) out.push_back(i);
+    }
+    return out.empty() ? nullptr : &out;
 }
 
 bool Boundaries::same_written_key(const Site& use, const Site& handler) const {
@@ -956,8 +975,7 @@ bool Boundaries::links(size_t id, std::vector<Link>& out) const {
         const auto plugin = use.protocol == tauri ? plugin_of(use.key) : string_view{};
         if (plugin.empty()) return &all;
         visit();
-        const auto found = by_plugin.find({string(plugin), string(command(use))});
-        return found == by_plugin.end() ? nullptr : &found->second;
+        return handlers_of(plugin, command(use));
     };
     if (site.handler) {
         return std::ranges::all_of(asks->second, [&](size_t other) {

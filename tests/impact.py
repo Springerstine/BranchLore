@@ -402,6 +402,15 @@ class Impact(ProjectTest):
                 self.write("many.ts", text)
                 _, scan = self.impact_scan(symbol)
                 self.assertLessEqual(scan["compared"], max(scan["sites"], 1) * 8, scan)
+        # The plugins case above never registers a plugin, so by_plugin stays empty.
+        # A listed plugin command must still keep the pair bound, and the index must be built.
+        self.write("k.rs", "")
+        self.write("p/src/lib.rs", 'use tauri::plugin::Builder;\n' + "#[tauri::command]\nfn k() {}\n" * len(many) +
+                   'pub fn init() { Builder::new("p").invoke_handler(tauri::generate_handler![k]); }\n')
+        self.write("many.ts", "".join(f"function a{i}() {{ invoke('plugin:p|k'); }}\n" for i in many))
+        _, scan = self.impact_scan("k")
+        self.assertGreaterEqual(scan["compared"], len(many), scan)
+        self.assertLessEqual(scan["compared"], max(scan["sites"], 1) * 8, scan)
         # One of these is in another language, so its name is only clear with a path.
         self.write("many.ts", "function k() { k(); }\n" * len(many))
         self.write("k.rs", "fn k() {}\n")
