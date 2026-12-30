@@ -788,9 +788,10 @@ std::vector<const Span*> select(Index& index, const Request& req, const Inventor
         flush();
         if (paths < 2 || words > 6) return false;
         if (query_names_file(req.task, path)) return false;
+        const auto folded_line = lower(string(text));
         for (const auto& term : terms) {
-            if (term.find('.') == string::npos && term.find('/') == string::npos) continue;
-            if (text.find(term) != string_view::npos) return false;
+            if (term.empty()) continue;
+            if (folded_line.find(lower(term)) != string::npos) return false;
         }
         return true;
     };

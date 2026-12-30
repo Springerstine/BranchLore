@@ -39,14 +39,15 @@ def load_suite(path: Path) -> dict:
 
 def _json_strings(value) -> list[str]:
     found = []
-    if isinstance(value, str):
-        found.append(value)
-    elif isinstance(value, dict):
-        for item in value.values():
-            found.extend(_json_strings(item))
-    elif isinstance(value, list):
-        for item in value:
-            found.extend(_json_strings(item))
+    stack = [value]
+    while stack:
+        item = stack.pop()
+        if isinstance(item, str):
+            found.append(item)
+        elif isinstance(item, dict):
+            stack.extend(item.values())
+        elif isinstance(item, list):
+            stack.extend(item)
     return found
 
 

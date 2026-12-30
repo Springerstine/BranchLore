@@ -1,0 +1,192 @@
+{
+  "suite": "heldout-markupsafe-4e111271",
+  "frozen_branchlore": "held-out",
+  "tokenizer": "o200k_base",
+  "tokenizer_note": "Counts use gpt-tokenizer o200k_base. This is not Grok's tokenizer.",
+  "tokenizer_lock_integrity": "sha512-5GwcLcZd6IqCdrGTTPcoKqbJk8cCWHHsoTHR/uQGZKT29CFcnJEg69qisGbKesQpzxRq9yQO4lBgsaZ8SawcGQ==",
+  "binary": "/tmp/repomem-base",
+  "repos": {
+    "MarkupSafe": {
+      "orientation": {
+        "id": "markupsafe-orientation",
+        "WITHOUT": {
+          "arm": "WITHOUT",
+          "tokens": 2752,
+          "bytes": 8875,
+          "payload_sha256": "db0523c8894b532dfc2c5c965c6e4818bf0549e9a573034ff0a3d5463f295a47",
+          "followup": false,
+          "hits": 5,
+          "total": 5,
+          "completeness": "5/5",
+          "complete": true,
+          "missed": [],
+          "found": [
+            "project",
+            "package",
+            "escape",
+            "markup",
+            "manifest"
+          ],
+          "payload_path": "/tmp/prh-held-base/markupsafe-orientation-WITHOUT.txt"
+        },
+        "WITH": {
+          "arm": "WITH",
+          "tokens": 1792,
+          "bytes": 6259,
+          "payload_sha256": "01780e144998ca07223187869e09a8e64cb8baeaa0eb7d7123d272542c82dbf5",
+          "followup": false,
+          "mcp_bytes": 6259,
+          "mcp_calls": 2,
+          "hits": 5,
+          "total": 5,
+          "completeness": "5/5",
+          "complete": true,
+          "missed": [],
+          "found": [
+            "project",
+            "package",
+            "escape",
+            "markup",
+            "manifest"
+          ],
+          "payload_path": "/tmp/prh-held-base/markupsafe-orientation-WITH.txt"
+        }
+      },
+      "symbol": {
+        "id": "markupsafe-symbol",
+        "WITHOUT": {
+          "arm": "WITHOUT",
+          "tokens": 3427,
+          "bytes": 13118,
+          "payload_sha256": "b55a20da53b778c03908f076ddef7fc9ecc008773a2621f425e5b01e38ca4d2c",
+          "followup": false,
+          "hits": 4,
+          "total": 4,
+          "completeness": "4/4",
+          "complete": true,
+          "missed": [],
+          "found": [
+            "def",
+            "file",
+            "inner",
+            "markup"
+          ],
+          "payload_path": "/tmp/prh-held-base/markupsafe-symbol-WITHOUT.txt"
+        },
+        "WITH": {
+          "arm": "WITH",
+          "tokens": 2462,
+          "bytes": 8079,
+          "payload_sha256": "ef1e6877a46abec1733d23ce6121890b68a54124adb414577221c7c3a08e38bd",
+          "followup": false,
+          "mcp_bytes": 8079,
+          "mcp_calls": 2,
+          "hits": 4,
+          "total": 4,
+          "completeness": "4/4",
+          "complete": true,
+          "missed": [],
+          "found": [
+            "def",
+            "file",
+            "inner",
+            "markup"
+          ],
+          "payload_path": "/tmp/prh-held-base/markupsafe-symbol-WITH.txt"
+        }
+      },
+      "impact": {
+        "id": "markupsafe-impact",
+        "WITHOUT": {
+          "arm": "WITHOUT",
+          "tokens": 6147,
+          "bytes": 22416,
+          "payload_sha256": "06190fd2753e419a20f62716771c00aa584e4b819b09a1851b8f1d0cb68967fe",
+          "followup": false,
+          "hits": 4,
+          "total": 4,
+          "completeness": "4/4",
+          "complete": true,
+          "missed": [],
+          "found": [
+            "file",
+            "test",
+            "inner",
+            "name"
+          ],
+          "payload_path": "/tmp/prh-held-base/markupsafe-impact-WITHOUT.txt"
+        },
+        "WITH": {
+          "arm": "WITH",
+          "tokens": 4129,
+          "bytes": 15517,
+          "payload_sha256": "6f3128abd7fcff89b9aaf63b0d0fcd76a0031400217ff99b71623abf263aeab3",
+          "followup": true,
+          "mcp_bytes": 566,
+          "mcp_calls": 1,
+          "hits": 4,
+          "total": 4,
+          "completeness": "4/4",
+          "complete": true,
+          "missed": [],
+          "found": [
+            "file",
+            "test",
+            "inner",
+            "name"
+          ],
+          "payload_path": "/tmp/prh-held-base/markupsafe-impact-WITH.txt"
+        }
+      },
+      "entrypoint": {
+        "id": "markupsafe-entrypoint",
+        "WITHOUT": {
+          "arm": "WITHOUT",
+          "tokens": 5114,
+          "bytes": 18693,
+          "payload_sha256": "d52635a798622fe190733cbade14036e7353f88caf700d5360bf6764d6caf670",
+          "followup": false,
+          "hits": 5,
+          "total": 5,
+          "completeness": "5/5",
+          "complete": true,
+          "missed": [],
+          "found": [
+            "manifest",
+            "name",
+            "python",
+            "package",
+            "escape"
+          ],
+          "payload_path": "/tmp/prh-held-base/markupsafe-entrypoint-WITHOUT.txt"
+        },
+        "WITH": {
+          "arm": "WITH",
+          "tokens": 6925,
+          "bytes": 25120,
+          "payload_sha256": "cd71a7dd4927f1c34e9828a0e1f5f68392cfddfc2a8dbf9cd6085086b2fe03dc",
+          "followup": true,
+          "mcp_bytes": 2898,
+          "mcp_calls": 2,
+          "hits": 5,
+          "total": 5,
+          "completeness": "5/5",
+          "complete": true,
+          "missed": [],
+          "found": [
+            "manifest",
+            "name",
+            "python",
+            "package",
+            "escape"
+          ],
+          "payload_path": "/tmp/prh-held-base/markupsafe-entrypoint-WITH.txt"
+        }
+      }
+    }
+  },
+  "tokenizer_package": "gpt-tokenizer",
+  "tokenizer_version": "4.1.2",
+  "tokenizer_encoding": "o200k_base",
+  "tokenizer_skipped": false
+}

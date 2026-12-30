@@ -280,7 +280,8 @@ outline.
 `--include tests` adds related tests, labeled `inferred` when they match by test
 path, name or import. `--include importers` adds files that import this one, with
 `certain` when the import names the file path on identifier boundaries and
-`inferred` otherwise. The same flags work on `impact`.
+`inferred` otherwise. The same flags work on `impact`. `impact` lists related
+test paths by default; `--include tests` then adds the full test rows.
 
 ### Task context
 
@@ -658,8 +659,8 @@ The default server advertises five tools. Call `task_context` first.
 |---|---|
 | `task_context` | `{"query":"get_user"}`, the same as [`task_context`](#task-context). Documented first call |
 | `outline` | `{"path":"src/app.py"}`, definitions or Markdown headings in one file |
-| `impact` | `{"symbol":"get_user","hops":3,"include":["tests"]}` |
-| `search` | `{"task":"stale"}`, compact `[path, line, text]` rows |
+| `impact` | `{"symbol":"get_user","hops":3}`. Related test paths are listed by default. `"include":["tests"]` adds the full test rows |
+| `search` | `{"task":"stale"}`, grouped rows. The first row of a file is `[path, line, text]`; later rows of that file are `[line, text]` |
 | `architecture` | `{}`, call-connected subsystems and documented constraints |
 | `context` | `--mcp-full` only. `{"task":"stale","budget":{"bytes":4096}}` |
 | `expand` | `--mcp-full` only. `{"handles":["HANDLE"],"budget":{"bytes":4096}}` |

@@ -185,7 +185,7 @@ class TokenUse(ProjectTest):
 
     def test_search_skips_readme_file_lists(self):
         generated = "generated/" + ("bundle_" * 8) + "out.js"
-        self.write("README.md", f"# widgetkit\n\nGenerated files for widgetkit: {generated}, dist/app.js, dist/vendor.js\n")
+        self.write("README.md", f"# widgetkit\n\nGenerated files: {generated}, dist/app.js, dist/vendor.js\n")
         self.write("package.json", '{\n  "name": "widgetkit",\n  "main": "src/index.js"\n}\n')
         self.write("src/index.js", "export function start() {\n  return 1;\n}\n")
         self.cli("index")
@@ -195,6 +195,20 @@ class TokenUse(ProjectTest):
         self.assertFalse(any(generated in text and "Generated files" in text for text in texts), packet)
         self.assertIn("widgetkit", blob, packet)
         self.assertTrue(any("widgetkit" in text for text in texts) or "package.json" in blob, packet)
+
+    def test_search_keeps_file_list_line_that_matches_query_term(self):
+        listing = "See src/query.ts, src/index.ts, src/parse.ts"
+        self.write("README.md", f"# ufo\n\n{listing}\n")
+        self.write("src/query.ts", "export function parseQuery() {\n  return 1;\n}\n")
+        self.write("src/index.ts", 'export * from "./query";\n')
+        self.write("src/parse.ts", "export function parse() {\n  return 1;\n}\n")
+        self.write("package.json", '{\n  "name": "ufo"\n}\n')
+        self.cli("index")
+        packet = self.default_mcp("search", task="query")
+        self.assertIn("rows", packet)
+        texts = search_texts(packet)
+        self.assertTrue(any(listing in text for text in texts), packet)
+        self.assertTrue(any(isinstance(row, list) and len(row) == 2 for row in packet["rows"]), packet)
 
     def test_large_manifest_keeps_runtime_requirement(self):
         notes = "\n".join(f'note_{i} = "lantern package marker {i} {"x" * 80}"' for i in range(24))
@@ -208,6 +222,83 @@ class TokenUse(ProjectTest):
         self.assertTrue(rows, packet)
         self.assertIn("requires-python", rows[0].get("text", ""), rows[0])
         self.assertIn(">=3.12", rows[0].get("text", ""), rows[0])
+
+    def test_identifier_importers_report_omitted_count(self):
+        self.write("app.py", "def widget():\n    return 1\n")
+        for i in range(12):
+            self.write(f"use{i}.py", f"from app import widget\n\ndef u{i}():\n    return widget()\n")
+        packet = self.cli("task_context", "--query", "widget")
+        importers = packet.get("importers") or []
+        self.assertLessEqual(len(importers), 8, packet)
+        self.assertGreaterEqual(packet.get("importers_omitted", 0), 4, packet)
+        self.assertEqual(len(importers) + packet.get("importers_omitted", 0), 12, packet)
+        self.assertIs(packet.get("complete"), False, packet)
+
+    def row_ranges(self, row):
+        if row.get("ranges"):
+            ranges = row["ranges"]
+            self.assertTrue(ranges, row)
+            for item in ranges:
+                self.assertEqual(len(item), 2, row)
+                self.assertLessEqual(item[0], item[1], row)
+            return ranges
+        self.assertLessEqual(row["start_line"], row["end_line"], row)
+        return [[row["start_line"], row["end_line"]]]
+
+    def assert_text_matches_ranges(self, path, row):
+        lines = (self.root / path).read_text(encoding="utf-8").splitlines()
+        ranges = self.row_ranges(row)
+        cited = []
+        for start, end in ranges:
+            cited.extend(lines[start - 1:end])
+        self.assertEqual(row.get("text", "").splitlines(), cited, row)
+        self.assertLessEqual(row["start_line"], row["end_line"], row)
+
+    def test_entry_dispatch_window_keeps_ordered_ranges(self):
+        body = ["int helper() { return 0; }"]
+        body += [f"int pad{i}() {{ return {i}; }}" for i in range(20)]
+        body += ["int main(int argc, char** argv) {", "  return helper();", "}"]
+        body += [f"int more{i}() {{ return {i}; }}" for i in range(20)]
+        body += ['int dispatch(const char* name) {', '  if (strcmp(name, "mcp") == 0) return 1;', "  return 0;", "}"]
+        self.write("src/cli/main.cpp", "\n".join(body) + "\n")
+        self.write("CMakeLists.txt", "add_executable(repomem src/cli/main.cpp)\n")
+        packet = self.cli("task_context", "--query", "entry point main dispatch")
+        rows = [row for row in packet.get("files") or [] if row.get("path") == "src/cli/main.cpp"]
+        self.assertTrue(rows, packet)
+        row = rows[0]
+        self.assertIn("int main", row.get("text", ""), row)
+        self.assertIn('strcmp(name, "mcp")', row.get("text", ""), row)
+        self.assert_text_matches_ranges("src/cli/main.cpp", row)
+        self.assertGreaterEqual(len(self.row_ranges(row)), 2, row)
+
+    def test_config_requirement_replace_keeps_ordered_ranges(self):
+        notes = "\n".join(f'note_{i} = "lantern package marker {i} {"x" * 80}"' for i in range(24))
+        self.write("pyproject.toml", '[project]\nname = "lantern"\n' + notes + '\nrequires-python = ">=3.12"\n')
+        self.write("main.py", "def main():\n    return 1\n")
+        packet = self.cli("task_context", "--query", "lantern package entry point pyproject")
+        rows = [row for row in packet.get("files") or [] if row.get("path") == "pyproject.toml"]
+        self.assertTrue(rows, packet)
+        row = rows[0]
+        self.assertIn("requires-python", row.get("text", ""), row)
+        self.assertIn(">=3.12", row.get("text", ""), row)
+        self.assert_text_matches_ranges("pyproject.toml", row)
+        self.assertGreaterEqual(len(self.row_ranges(row)), 2, row)
+
+    def test_long_manifest_line_is_capped_and_fits_budget(self):
+        marker = "MANIFESTLINE"
+        self.write("README.md", "# Lantern\n\nArchitecture overview of the lantern modules.\n")
+        self.write("package.json", '{\n  "name": "' + marker + ("n" * 3500000) + '",\n  "main": "index.js"\n}\n')
+        self.write("index.js", "export function start() {\n  return 1;\n}\n")
+        result = self.run_cli("task_context", "--query", "architecture overview modules")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        packet = json.loads(result.stdout)
+        self.assertLessEqual(len(result.stdout), 4096, packet)
+        manifest = packet.get("manifest")
+        self.assertTrue(manifest, packet)
+        self.assertEqual(manifest.get("path"), "package.json", packet)
+        self.assertIn(marker, manifest.get("text", ""), packet)
+        self.assertLessEqual(len(manifest.get("text", "")), 512, packet)
+        self.assertTrue(manifest.get("truncated"), packet)
 
     def test_plain_text_drop_counts_remaining_lines(self):
         self.write("app.py", "def greet():\n\treturn \"hello\"\n")

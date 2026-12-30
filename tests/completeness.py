@@ -40,6 +40,14 @@ class CompletenessGrader(unittest.TestCase):
         self.assertTrue(hit["complete"])
         self.assertEqual(hit["missed"], [])
 
+    def test_json_grader_walks_deep_packets_without_recursion(self):
+        nested = "leaf"
+        for _ in range(1200):
+            nested = {"k": nested}
+        payload = json.dumps({"text": nested})
+        hit = grade(payload, [{"id": "leaf", "needles": ["leaf"]}])
+        self.assertTrue(hit["complete"], hit)
+
     def test_json_aware_grade_reads_escaped_quotes(self):
         facts = [{"id": "quoted", "needles": ['"hello"']}]
         payload = json.dumps({"text": 'say "hello"'})

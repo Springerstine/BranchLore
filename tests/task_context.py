@@ -675,7 +675,9 @@ class TaskContext(ProjectTest):
         self.assertEqual(len(kept), 80, packet)
         self.assertNotIn("callers_omitted", packet)
         self.assertNotIn("callers_omitted_at_least", packet)
-        self.assertIs(packet.get("complete"), True, packet)
+        self.assertEqual(len(packet.get("importers") or []), 8, packet)
+        self.assertEqual(packet.get("importers_omitted"), 72, packet)
+        self.assertIs(packet.get("complete"), False, packet)
 
     def test_refresh_more_recounts_removed_rows(self):
         body = "".join(f"def item_{i:02d}():\n    return {i}\n\n" for i in range(24))
