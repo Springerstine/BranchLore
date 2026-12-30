@@ -1043,5 +1043,5 @@ match misses a fact that is present and the follow-up rule then reads
 cited files. Needles, gold answers, the task list, command lists, MCP
 calls, JSON escaping, and MCP content order are unchanged. `--grader raw`
 keeps the old substring match so the grader change can be measured alone.
-The commit that lands this grader is recorded with the PR H report after
-the branch is committed.
+The grader change landed in commit
+`2f8c17bc33d743e1aa567f933893b9e54847205d`.
