@@ -303,23 +303,24 @@ class TokenUse(ProjectTest):
     def test_importer_budget_counts_dropped_manifest(self):
         self.write("app.py", "def widget():\n    return 1\n")
         self.write("package.json", '{\n  "name": "lantern-manifest-marker",\n  "main": "app.py"\n}\n')
-        for i in range(12):
-            self.write(f"use{i}.py", f"from app import widget\n\ndef u{i}():\n    return widget()\n")
+        self.write("use0.py", "from app import widget\n\ndef u0():\n    return widget()\n")
         wide = self.cli("task_context", "--query", "widget", "--budget-bytes", "4096")
         self.assertEqual(wide.get("manifest", {}).get("path"), "package.json", wide)
         self.assertIn("lantern-manifest-marker", wide.get("manifest", {}).get("text", ""), wide)
-        # 960 still carries the manifest. 975 is over budget until the importer
-        # step drops that manifest, then counts the drop.
-        kept = self.cli("task_context", "--query", "widget", "--budget-bytes", "960")
+        # Importers fit before the manifest is attached. 619 still has room for
+        # the manifest. 620 keeps the same importer and drops only the manifest.
+        kept = self.cli("task_context", "--query", "widget", "--budget-bytes", "619")
         self.assertIn("lantern-manifest-marker", kept.get("manifest", {}).get("text", ""), kept)
-        result = self.run_cli("task_context", "--query", "widget", "--budget-bytes", "975")
+        self.assertEqual([row.get("path") for row in kept.get("importers") or []], ["use0.py"], kept)
+        self.assertNotIn("overview_omitted", kept)
+        result = self.run_cli("task_context", "--query", "widget", "--budget-bytes", "620")
         self.assertEqual(result.returncode, 0, result.stderr)
         packet = json.loads(result.stdout)
         self.assertNotIn("manifest", packet)
-        self.assertGreaterEqual(packet.get("overview_omitted", 0), 1, packet)
+        self.assertEqual([row.get("path") for row in packet.get("importers") or []], ["use0.py"], packet)
+        self.assertEqual(packet.get("overview_omitted"), 1, packet)
         self.assertIs(packet.get("complete"), False, packet)
-        self.assertIn("importers_omitted", packet)
-        self.assertLessEqual(len(result.stdout), 975, packet)
+        self.assertLessEqual(len(result.stdout), 620, packet)
 
     def test_plain_text_drop_counts_remaining_lines(self):
         self.write("app.py", "def greet():\n\treturn \"hello\"\n")

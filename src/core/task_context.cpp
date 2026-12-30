@@ -1412,8 +1412,6 @@ object task_context(Database& db, const Inventory& inv, const object& args) {
         if (!fits(packet, budget)) throw Error("budget_too_small");
     }
     if (ident_query(query) && !code.empty() && !entry) {
-        attach_manifest();
-        if (!fits(packet, budget)) drop_manifest();
         size_t importer_total = 0;
         string defining = code[0].path;
         if (packet.contains("definitions")) {
@@ -1513,7 +1511,10 @@ object task_context(Database& db, const Inventory& inv, const object& args) {
             packet["importers_omitted"] = static_cast<int64_t>(available);
         }
         if (packet.contains("importers_omitted")) packet["complete"] = false;
-        if (!fits(packet, budget)) drop_manifest();
+        if (fits(packet, budget)) {
+            attach_manifest();
+            if (!fits(packet, budget)) drop_manifest();
+        }
         if (!fits(packet, budget)) drop_importers();
         if (!fits(packet, budget)) drop_tail(packet, "callers", budget);
         if (!fits(packet, budget)) fit_definitions(true);

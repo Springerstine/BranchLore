@@ -1489,3 +1489,146 @@ WITH 9312, WITHOUT 17440, complete 4/4, cheaper 4/4.
 | markupsafe-symbol | 2265 | 3427 | 4/4 | False | 7776 | `644a992808d79d87bfdce8531425af3acf3cef252201d782c07aa45431c4d261` | `b55a20da53b778c03908f076ddef7fc9ecc008773a2621f425e5b01e38ca4d2c` |
 | markupsafe-impact | 4129 | 6147 | 4/4 | True | 566 | `6f3128abd7fcff89b9aaf63b0d0fcd76a0031400217ff99b71623abf263aeab3` | `980ba3d45bb922def329375716d0329aa838cfc748cc694637f7f207959115c7` |
 | markupsafe-entrypoint | 1014 | 5114 | 5/5 | False | 3190 | `b2432a7c921e5ed225759f85a99e90c24bba7d609499f9429dbe119f0d60ea61` | `d52635a798622fe190733cbade14036e7353f88caf700d5360bf6764d6caf670` |
+
+## PR H R3
+
+Identifier packets fit importers before the root manifest is attached. If the
+manifest then does not fit, the packet drops it, adds 1 to `overview_omitted`,
+and sets `complete` false. Head src changed, so the counted JSON-grader eval was
+re-run twice, the raw grader twice, and the held-out MarkupSafe suite once.
+Tokenizer: gpt-tokenizer 4.1.2 `o200k_base`, `--install-tokenizer`.
+JSON-aware grader, two runs: WITH 80821 and 80838, WITHOUT 189294.
+All 20 tasks complete. WITH is cheaper on 18/20. The only follow-up is
+`branchlore-entrypoint`.
+
+Raw grader, two runs: WITH 305329 and 305345, WITHOUT 189294. All 20
+tasks complete after follow-up. WITH is cheaper on 15/20.
+
+Held-out MarkupSafe, JSON grader: head WITH 9312, WITHOUT 17440, complete
+4/4. Base WITH stays 15308.
+
+Isolation base JSON is unchanged: WITH 141812 and 141771.
+
+R2 JSON WITH was 80802 and 80800. R2 raw WITH was 304918 and 304876.
+R2 held-out WITH was 9312.
+
+Held-out was remeasured only. No held-out result was used to change the program.
+
+### JSON-aware run 1
+
+WITH 80821, WITHOUT 189294, complete 20/20, cheaper 18/20.
+
+| Task | WITH | WITHOUT | Complete | Follow-up | MCP bytes | WITH sha256 | WITHOUT sha256 |
+|---|---:|---:|---|---|---:|---|---|
+| branchlore-orientation | 2175 | 25570 | 5/5 | False | 7925 | `5e7893cd1bf2c280d6ffba9545131c2e8a4d047c345258941521b2bcee0b426c` | `cf8a6e33b948bb11c56b509d6d96165bf31a0d4677505cd1980ed4a14ae84948` |
+| branchlore-symbol | 2617 | 12989 | 5/5 | False | 9150 | `d7aef3599adae5eea093a4b8829a3ec5fa422a1734537b1b31120eba27e6a11e` | `887357054b6a3bcad83228d6ead31f1b558b2d3bb43d1744db42fd77352626ca` |
+| branchlore-impact | 1047 | 29958 | 6/6 | False | 3971 | `bafa323f682000fc78b9f38e6ae4f2c42a3a7b1c3f780cc192d9dcfa4a1b951e` | `56d511ab3c2b1cb58b30cc4012dd1830733236babc7fa9a878416d05de6c43de` |
+| branchlore-entrypoint | 44327 | 7906 | 6/6 | True | 7160 | `69c499f59dcfb1de8094563f0532efe0422456effa00f29806c2594685986fe6` | `6cfd49c7020745a69bac2f2031d826ca938eea2982595688c0c1398da8a92d68` |
+| meldilorn-orientation | 2476 | 4410 | 5/5 | False | 7816 | `748757a62e0f599484ed962f63eaced6de0e87f3846a75e318d5c1ea237cb7d0` | `0d43bc82ec2093e856582c416a2149d77cee218c311ccf99e06a0d1efd2ce822` |
+| meldilorn-symbol | 2590 | 5101 | 5/5 | False | 9651 | `de52931b7959ebdc18c3812e20496b9b7de0e26a34395ee41cd43f6aaa6e4803` | `16b4a84d9e2d7c27a8de3ed8fd9b746b1be3b03b31723dc467cd7c834cc6c29f` |
+| meldilorn-impact | 914 | 15692 | 5/5 | False | 3577 | `03b9860e80b6042f418af878014fc5801958af9ca31b7d615da5bbf6116ad3ba` | `05e72079e961116abe89d182fe4a1088e0a1cbf3cba779b333ffc31e5c88b991` |
+| meldilorn-entrypoint | 2174 | 11325 | 5/5 | False | 7329 | `58a9d23de026b321f7a0d1756a543d665290bf3bca81a5e045da462368db0abb` | `a3c92f17ea68688bbd1812f7f4f4f3eec1a2da93343a7e6f837d697bcaf7fc16` |
+| perelandra-orientation | 2411 | 3542 | 5/5 | False | 7815 | `c07d5b30d30bedaee1800a8236a259aa702e5e3db0bd6d1e406904744a93dd3a` | `52d8d5f525c3bcfc360e3504645cff8a0d997da05a3037148bf79cadc991e0e2` |
+| perelandra-symbol | 2527 | 3327 | 4/4 | False | 8432 | `e9ded29fd2e2a2b7f5dc951bb1a5d42defc10b41c008905560c3cf77622ee573` | `d0d82aa0c27a48eb40290f4ecd14eca3ab310ee9f15f1035b8c120d1a96ae77d` |
+| perelandra-impact | 1171 | 12827 | 6/6 | False | 4084 | `69b42be3f02c1cf3444605879196a5a64efde3a0c03deaa2a05b8e50d4d7aeb9` | `ec2938b65cab3f8ed24b0c39eadf68699eee5e877b83216d175e22967323a9b8` |
+| perelandra-entrypoint | 2169 | 7875 | 6/6 | False | 6872 | `657f17039f096723a191128dfb0908a793a65456bde16569da6d817f4f531605` | `91bff851f9e01fcb9c9bf8a11ee37e78cea9ec8893f86d46892109eadf606355` |
+| ufo-orientation | 2366 | 8925 | 5/5 | False | 7848 | `411196f7345d06475a0a8b3e9c6bd70d14b3f70d4b03b916021e43e250ce2c9f` | `2bc8418ad1c24b74291b8d8b0692d4b49d1d83f913df1cf4b5a49e9982dc2058` |
+| ufo-symbol | 2424 | 2953 | 4/4 | False | 7916 | `754e23a2ec19319040cb965833b3f72d11ff37d21e717db2993df77f6d265e84` | `c6a44f52d3b639047089c5deac63e54324f05ad0a3cabd4a14e74ef16f8e1d27` |
+| ufo-impact | 1048 | 7676 | 5/5 | False | 4027 | `95dc49fa3b2509119a754daad9712e1fa6a2d9759582317465d1c4c0ad280f91` | `6eed6e03153c2952ed18c182a43d9282488686fa7ef2e234890418f86f8afa17` |
+| ufo-entrypoint | 1700 | 538 | 5/5 | False | 5255 | `bfa82727721e894e288e3db5d1ee3bc35c9ac6051ce878dbcf0c11eb07c2f0c5` | `0fe51027a23876386253182c8d655e2092a080d7dfda15b4a195f26b24c0fe4e` |
+| tomli-orientation | 1610 | 8905 | 5/5 | False | 5286 | `7271012271e932d6ba7e5f0321588101425f0ae64a76c99c94e35c84d07a8bdd` | `a9900d8b0e275fd4233afe56e26b3e0d9dfbcd76036df378908f7a14e517a4bc` |
+| tomli-symbol | 2258 | 6964 | 4/4 | False | 8018 | `433316dedf1a3f481ecc42dd34a0d5ec8f61bb9c2329028806350dc394f8a6a1` | `9a2e497f35b2748c708302c71f1532ceee071c99e830500b6005bf49c3a357f0` |
+| tomli-impact | 1111 | 8814 | 5/5 | False | 4083 | `a9921832d4d0a15957e039e1662ae7fcce8cd68091ee2df20acd8fe2b5df8810` | `9a651995f4859746a7208b4e9de286d5bca44039ec64c6f5ee039ad0170748e3` |
+| tomli-entrypoint | 1706 | 3997 | 4/4 | False | 5543 | `fa4e05e01f3abae5aeffcc2073f861a84a189352dd8e125015931597941a8cc7` | `41fe2c8f728d713a5336db9f3742f47b3a569a58cb9dece4d48ac6ea5aae04db` |
+
+### JSON-aware run 2
+
+WITH 80838, WITHOUT 189294, complete 20/20, cheaper 18/20.
+
+| Task | WITH | WITHOUT | Complete | Follow-up | MCP bytes | WITH sha256 | WITHOUT sha256 |
+|---|---:|---:|---|---|---:|---|---|
+| branchlore-orientation | 2171 | 25570 | 5/5 | False | 7925 | `22733f5cfa149c8a1bcd4c48f4e3e33183d41acf482f657a0e80f31eda8b0e42` | `cf8a6e33b948bb11c56b509d6d96165bf31a0d4677505cd1980ed4a14ae84948` |
+| branchlore-symbol | 2615 | 12989 | 5/5 | False | 9150 | `10661fc51dae29e5221ff941d215ca0e49522c94d2942077bf1c17311c3fe8c8` | `887357054b6a3bcad83228d6ead31f1b558b2d3bb43d1744db42fd77352626ca` |
+| branchlore-impact | 1047 | 29958 | 6/6 | False | 3971 | `bafa323f682000fc78b9f38e6ae4f2c42a3a7b1c3f780cc192d9dcfa4a1b951e` | `0e8a7a3525508135f01452042edf88efba073ca1dc1eba501518ec22bda5d042` |
+| branchlore-entrypoint | 44327 | 7906 | 6/6 | True | 7160 | `69c499f59dcfb1de8094563f0532efe0422456effa00f29806c2594685986fe6` | `6cfd49c7020745a69bac2f2031d826ca938eea2982595688c0c1398da8a92d68` |
+| meldilorn-orientation | 2480 | 4410 | 5/5 | False | 7816 | `69dde2effb62e3cea62debba0bec4ef41253f61bf4953244712715e76b557209` | `0d43bc82ec2093e856582c416a2149d77cee218c311ccf99e06a0d1efd2ce822` |
+| meldilorn-symbol | 2589 | 5101 | 5/5 | False | 9651 | `16ecb35f66d0f519aa0e886660bbab29adf5c4865b8b2aa3ac0da71bcde5043b` | `16b4a84d9e2d7c27a8de3ed8fd9b746b1be3b03b31723dc467cd7c834cc6c29f` |
+| meldilorn-impact | 914 | 15692 | 5/5 | False | 3577 | `03b9860e80b6042f418af878014fc5801958af9ca31b7d615da5bbf6116ad3ba` | `05e72079e961116abe89d182fe4a1088e0a1cbf3cba779b333ffc31e5c88b991` |
+| meldilorn-entrypoint | 2174 | 11325 | 5/5 | False | 7329 | `58a9d23de026b321f7a0d1756a543d665290bf3bca81a5e045da462368db0abb` | `a3c92f17ea68688bbd1812f7f4f4f3eec1a2da93343a7e6f837d697bcaf7fc16` |
+| perelandra-orientation | 2416 | 3542 | 5/5 | False | 7815 | `8c6e1a26ee0e8046bd5d2fe8791257c59328df85d81a13e17d5f0b7961cec75a` | `52d8d5f525c3bcfc360e3504645cff8a0d997da05a3037148bf79cadc991e0e2` |
+| perelandra-symbol | 2544 | 3327 | 4/4 | False | 8432 | `a992a1899ee68332379490c1abe409bef197689ccf8768da4f350979b52c7b90` | `d507cef730306a46bace5967dad612aea35194ad6efb1c79c7b1c11160a9512c` |
+| perelandra-impact | 1171 | 12827 | 6/6 | False | 4084 | `69b42be3f02c1cf3444605879196a5a64efde3a0c03deaa2a05b8e50d4d7aeb9` | `934ff04dfa8efa58cb1b69af87d015325444c86a679c8eaa478925331b045956` |
+| perelandra-entrypoint | 2169 | 7875 | 6/6 | False | 6872 | `657f17039f096723a191128dfb0908a793a65456bde16569da6d817f4f531605` | `91bff851f9e01fcb9c9bf8a11ee37e78cea9ec8893f86d46892109eadf606355` |
+| ufo-orientation | 2364 | 8925 | 5/5 | False | 7848 | `71b0d0b2e200754685304febfd2ec79f4181dd4df0261165097ddf8b9e941e8c` | `2bc8418ad1c24b74291b8d8b0692d4b49d1d83f913df1cf4b5a49e9982dc2058` |
+| ufo-symbol | 2423 | 2953 | 4/4 | False | 7916 | `96f422ab872116e28d7cba9fb3fa2c454fbba03ebb28238315cd52a23c54099a` | `c6a44f52d3b639047089c5deac63e54324f05ad0a3cabd4a14e74ef16f8e1d27` |
+| ufo-impact | 1048 | 7676 | 5/5 | False | 4027 | `95dc49fa3b2509119a754daad9712e1fa6a2d9759582317465d1c4c0ad280f91` | `6eed6e03153c2952ed18c182a43d9282488686fa7ef2e234890418f86f8afa17` |
+| ufo-entrypoint | 1700 | 538 | 5/5 | False | 5255 | `bfa82727721e894e288e3db5d1ee3bc35c9ac6051ce878dbcf0c11eb07c2f0c5` | `0fe51027a23876386253182c8d655e2092a080d7dfda15b4a195f26b24c0fe4e` |
+| tomli-orientation | 1611 | 8905 | 5/5 | False | 5286 | `a6587fad82f050e91aec25e4b4869f0cac40361e90a6a469159166386cea3f6e` | `a9900d8b0e275fd4233afe56e26b3e0d9dfbcd76036df378908f7a14e517a4bc` |
+| tomli-symbol | 2258 | 6964 | 4/4 | False | 8018 | `433316dedf1a3f481ecc42dd34a0d5ec8f61bb9c2329028806350dc394f8a6a1` | `9a2e497f35b2748c708302c71f1532ceee071c99e830500b6005bf49c3a357f0` |
+| tomli-impact | 1111 | 8814 | 5/5 | False | 4083 | `a9921832d4d0a15957e039e1662ae7fcce8cd68091ee2df20acd8fe2b5df8810` | `f297cb3806db1e1c8402d304d9c3fc42c970f070f19c24393a92744a49c58610` |
+| tomli-entrypoint | 1706 | 3997 | 4/4 | False | 5543 | `fa4e05e01f3abae5aeffcc2073f861a84a189352dd8e125015931597941a8cc7` | `41fe2c8f728d713a5336db9f3742f47b3a569a58cb9dece4d48ac6ea5aae04db` |
+
+### Raw grader run 1
+
+WITH 305329, WITHOUT 189294, complete 20/20, cheaper 15/20.
+
+| Task | WITH | WITHOUT | Complete | Follow-up | MCP bytes | WITH sha256 | WITHOUT sha256 |
+|---|---:|---:|---|---|---:|---|---|
+| branchlore-orientation | 2170 | 25570 | 5/5 | False | 7925 | `9ae3fdf452c2656aaae3bbaac7f1fc3fb3087b099b9d63a2485dc08d00dd365e` | `cf8a6e33b948bb11c56b509d6d96165bf31a0d4677505cd1980ed4a14ae84948` |
+| branchlore-symbol | 2616 | 12989 | 5/5 | False | 9150 | `b70cdd4512e9260e7f5f38b211c1c1fde48f983dff90b932f648e8c329c4b417` | `a8507e832dfa9e4e3ab0563ffca42fcfd00550322e77657eb3dfa85d77a7c2aa` |
+| branchlore-impact | 1047 | 29958 | 6/6 | False | 3971 | `bafa323f682000fc78b9f38e6ae4f2c42a3a7b1c3f780cc192d9dcfa4a1b951e` | `a94b9a385a43809bc20a12587c47b9792bfcdb06d3f3b361f276f297ab4eb533` |
+| branchlore-entrypoint | 44327 | 7906 | 6/6 | True | 7160 | `69c499f59dcfb1de8094563f0532efe0422456effa00f29806c2594685986fe6` | `6cfd49c7020745a69bac2f2031d826ca938eea2982595688c0c1398da8a92d68` |
+| meldilorn-orientation | 2477 | 4410 | 5/5 | False | 7816 | `5ab5be475039abf759b8dd804687fa25e19d6b4d8cb1c1ce5ab00c4436091373` | `0d43bc82ec2093e856582c416a2149d77cee218c311ccf99e06a0d1efd2ce822` |
+| meldilorn-symbol | 2590 | 5101 | 5/5 | False | 9651 | `950c72f44346d331e382d8d58a1df98223c8a85879782a3ff44e51811aaf7264` | `16b4a84d9e2d7c27a8de3ed8fd9b746b1be3b03b31723dc467cd7c834cc6c29f` |
+| meldilorn-impact | 914 | 15692 | 5/5 | False | 3577 | `03b9860e80b6042f418af878014fc5801958af9ca31b7d615da5bbf6116ad3ba` | `8c736075f3d400210b738f6c1ffcdcb066f5ef016d2cce58ea622e9ef8ef3f51` |
+| meldilorn-entrypoint | 2174 | 11325 | 5/5 | False | 7329 | `58a9d23de026b321f7a0d1756a543d665290bf3bca81a5e045da462368db0abb` | `a3c92f17ea68688bbd1812f7f4f4f3eec1a2da93343a7e6f837d697bcaf7fc16` |
+| perelandra-orientation | 2413 | 3542 | 5/5 | False | 7815 | `76bf9e93b2f72b77b3f65c53382b930581a4b744381e14805959561a1148d35f` | `52d8d5f525c3bcfc360e3504645cff8a0d997da05a3037148bf79cadc991e0e2` |
+| perelandra-symbol | 2517 | 3327 | 4/4 | False | 8432 | `dd21ee10e57e1f7fb5ca44150a35594c9766200f089d12d3b835c6797def56f7` | `678fca3a48ca3570d3c70782909542a635d64692ebf93061125819dc064444b8` |
+| perelandra-impact | 1171 | 12827 | 6/6 | False | 4084 | `69b42be3f02c1cf3444605879196a5a64efde3a0c03deaa2a05b8e50d4d7aeb9` | `e45c6011462945a3e27fc42025fca965ab6360f0634fb22ab2297ec1d923315a` |
+| perelandra-entrypoint | 2169 | 7875 | 6/6 | False | 6872 | `657f17039f096723a191128dfb0908a793a65456bde16569da6d817f4f531605` | `91bff851f9e01fcb9c9bf8a11ee37e78cea9ec8893f86d46892109eadf606355` |
+| ufo-orientation | 108246 | 8925 | 5/5 | True | 7848 | `322fc772eb3b7be106cc3bb33917d6230d87ce912b2001f4ba9d14f438c07be8` | `2bc8418ad1c24b74291b8d8b0692d4b49d1d83f913df1cf4b5a49e9982dc2058` |
+| ufo-symbol | 27413 | 2953 | 4/4 | True | 7916 | `2c49202986151020ac745299b76a8a9f79a757673716741b30803964c710bb8c` | `c6a44f52d3b639047089c5deac63e54324f05ad0a3cabd4a14e74ef16f8e1d27` |
+| ufo-impact | 1048 | 7676 | 5/5 | False | 4027 | `95dc49fa3b2509119a754daad9712e1fa6a2d9759582317465d1c4c0ad280f91` | `6eed6e03153c2952ed18c182a43d9282488686fa7ef2e234890418f86f8afa17` |
+| ufo-entrypoint | 82369 | 538 | 5/5 | True | 5255 | `934ae63e36ccb516d2e6cd65b35db61d1599ef632064f0d3701ab484b137c083` | `0fe51027a23876386253182c8d655e2092a080d7dfda15b4a195f26b24c0fe4e` |
+| tomli-orientation | 1606 | 8905 | 5/5 | False | 5286 | `518282a5950c80c008341b40663381dcb90a05a5b8477a5b2602941612f3fb3b` | `a9900d8b0e275fd4233afe56e26b3e0d9dfbcd76036df378908f7a14e517a4bc` |
+| tomli-symbol | 2258 | 6964 | 4/4 | False | 8018 | `433316dedf1a3f481ecc42dd34a0d5ec8f61bb9c2329028806350dc394f8a6a1` | `9a2e497f35b2748c708302c71f1532ceee071c99e830500b6005bf49c3a357f0` |
+| tomli-impact | 1111 | 8814 | 5/5 | False | 4083 | `a9921832d4d0a15957e039e1662ae7fcce8cd68091ee2df20acd8fe2b5df8810` | `f297cb3806db1e1c8402d304d9c3fc42c970f070f19c24393a92744a49c58610` |
+| tomli-entrypoint | 14693 | 3997 | 4/4 | True | 5543 | `d830de978bf46399ff7bfcbb0c5ff68291b6635903d6f379f9533b454f545a73` | `41fe2c8f728d713a5336db9f3742f47b3a569a58cb9dece4d48ac6ea5aae04db` |
+
+### Raw grader run 2
+
+WITH 305345, WITHOUT 189294, complete 20/20, cheaper 15/20.
+
+| Task | WITH | WITHOUT | Complete | Follow-up | MCP bytes | WITH sha256 | WITHOUT sha256 |
+|---|---:|---:|---|---|---:|---|---|
+| branchlore-orientation | 2171 | 25570 | 5/5 | False | 7925 | `4d7ca5da517f0d091a826bc189ea289453140656f6a0d5bd1fd30433feb1e2ce` | `cf8a6e33b948bb11c56b509d6d96165bf31a0d4677505cd1980ed4a14ae84948` |
+| branchlore-symbol | 2612 | 12989 | 5/5 | False | 9150 | `656a91a4e08d423d83fe4ba18b492be7ac3ab403f7dfb725626541c3dd2df591` | `887357054b6a3bcad83228d6ead31f1b558b2d3bb43d1744db42fd77352626ca` |
+| branchlore-impact | 1047 | 29958 | 6/6 | False | 3971 | `bafa323f682000fc78b9f38e6ae4f2c42a3a7b1c3f780cc192d9dcfa4a1b951e` | `cacae407015ea2a0846fb3aef9fd014531d23060b713e37c51e57ad345d0a6a6` |
+| branchlore-entrypoint | 44327 | 7906 | 6/6 | True | 7160 | `69c499f59dcfb1de8094563f0532efe0422456effa00f29806c2594685986fe6` | `6cfd49c7020745a69bac2f2031d826ca938eea2982595688c0c1398da8a92d68` |
+| meldilorn-orientation | 2476 | 4410 | 5/5 | False | 7816 | `66ae9a3974c276014068e840db58eb98e31b8ecbf796200dd25b5b86d8d28c80` | `0d43bc82ec2093e856582c416a2149d77cee218c311ccf99e06a0d1efd2ce822` |
+| meldilorn-symbol | 2589 | 5101 | 5/5 | False | 9651 | `6f554cd8f4e2e1d4c6226d7f44fcf29d38bb56480284b7b2f720a88abaf3d74c` | `16b4a84d9e2d7c27a8de3ed8fd9b746b1be3b03b31723dc467cd7c834cc6c29f` |
+| meldilorn-impact | 914 | 15692 | 5/5 | False | 3577 | `03b9860e80b6042f418af878014fc5801958af9ca31b7d615da5bbf6116ad3ba` | `7c1e69989a2747535322e25cb2b8904986443468a248d0cfc2ab02c124d05142` |
+| meldilorn-entrypoint | 2174 | 11325 | 5/5 | False | 7329 | `58a9d23de026b321f7a0d1756a543d665290bf3bca81a5e045da462368db0abb` | `a3c92f17ea68688bbd1812f7f4f4f3eec1a2da93343a7e6f837d697bcaf7fc16` |
+| perelandra-orientation | 2414 | 3542 | 5/5 | False | 7815 | `ff330b28e10dfc90b5876c3fd8b8558d5c02a5d70945154b6b7450d50fd9c4cd` | `52d8d5f525c3bcfc360e3504645cff8a0d997da05a3037148bf79cadc991e0e2` |
+| perelandra-symbol | 2523 | 3327 | 4/4 | False | 8432 | `7bafea03a68b9f2c0dfea3a807dcdf57231d08584b51cc5fb6d84c88499426f6` | `1d1ad1d6280b3a51ec26b7044a60bdecf894b047d5fdadb691a73b893f37dab8` |
+| perelandra-impact | 1171 | 12827 | 6/6 | False | 4084 | `69b42be3f02c1cf3444605879196a5a64efde3a0c03deaa2a05b8e50d4d7aeb9` | `44268ed1b0a5976c6260a0aa80bcc63c75ee26bf1f388fc3a5d420cb21432892` |
+| perelandra-entrypoint | 2169 | 7875 | 6/6 | False | 6872 | `657f17039f096723a191128dfb0908a793a65456bde16569da6d817f4f531605` | `91bff851f9e01fcb9c9bf8a11ee37e78cea9ec8893f86d46892109eadf606355` |
+| ufo-orientation | 108255 | 8925 | 5/5 | True | 7848 | `475f760c8d7a1e21ca35cbcaf36b1b4e73d205d99f1405d34bde21a11acc0d69` | `2bc8418ad1c24b74291b8d8b0692d4b49d1d83f913df1cf4b5a49e9982dc2058` |
+| ufo-symbol | 27414 | 2953 | 4/4 | True | 7916 | `af27fa9dac3359f36a24cf7f088860824ad11d7c257f9da113c78ab11f10ed2c` | `c6a44f52d3b639047089c5deac63e54324f05ad0a3cabd4a14e74ef16f8e1d27` |
+| ufo-impact | 1048 | 7676 | 5/5 | False | 4027 | `95dc49fa3b2509119a754daad9712e1fa6a2d9759582317465d1c4c0ad280f91` | `6eed6e03153c2952ed18c182a43d9282488686fa7ef2e234890418f86f8afa17` |
+| ufo-entrypoint | 82369 | 538 | 5/5 | True | 5255 | `934ae63e36ccb516d2e6cd65b35db61d1599ef632064f0d3701ab484b137c083` | `0fe51027a23876386253182c8d655e2092a080d7dfda15b4a195f26b24c0fe4e` |
+| tomli-orientation | 1610 | 8905 | 5/5 | False | 5286 | `33a1fc2fa0f09902418185895d41c55cf33256db2a10c76cc67d5b3378d87afd` | `a9900d8b0e275fd4233afe56e26b3e0d9dfbcd76036df378908f7a14e517a4bc` |
+| tomli-symbol | 2258 | 6964 | 4/4 | False | 8018 | `433316dedf1a3f481ecc42dd34a0d5ec8f61bb9c2329028806350dc394f8a6a1` | `9a2e497f35b2748c708302c71f1532ceee071c99e830500b6005bf49c3a357f0` |
+| tomli-impact | 1111 | 8814 | 5/5 | False | 4083 | `a9921832d4d0a15957e039e1662ae7fcce8cd68091ee2df20acd8fe2b5df8810` | `9a651995f4859746a7208b4e9de286d5bca44039ec64c6f5ee039ad0170748e3` |
+| tomli-entrypoint | 14693 | 3997 | 4/4 | True | 5543 | `d830de978bf46399ff7bfcbb0c5ff68291b6635903d6f379f9533b454f545a73` | `41fe2c8f728d713a5336db9f3742f47b3a569a58cb9dece4d48ac6ea5aae04db` |
+
+### Held-out head
+
+WITH 9312, WITHOUT 17440, complete 4/4, cheaper 4/4.
+
+| Task | WITH | WITHOUT | Complete | Follow-up | MCP bytes | WITH sha256 | WITHOUT sha256 |
+|---|---:|---:|---|---|---:|---|---|
+| markupsafe-orientation | 1904 | 2752 | 5/5 | False | 6641 | `f36b638c222a4d9f92e5557694369a54044c8ca74415ddab22ffc291f5d1a4ec` | `db0523c8894b532dfc2c5c965c6e4818bf0549e9a573034ff0a3d5463f295a47` |
+| markupsafe-symbol | 2265 | 3427 | 4/4 | False | 7776 | `7ff29e9537d71ecc38f46cf8b77bfb8ea4b6ee7c5e281adb27e78956bfa9339a` | `b55a20da53b778c03908f076ddef7fc9ecc008773a2621f425e5b01e38ca4d2c` |
+| markupsafe-impact | 4129 | 6147 | 4/4 | True | 566 | `6f3128abd7fcff89b9aaf63b0d0fcd76a0031400217ff99b71623abf263aeab3` | `dd3c21526de3894394e0dd9ebd126c587f95ea1a018d8f33db932a642f73ad6f` |
+| markupsafe-entrypoint | 1014 | 5114 | 5/5 | False | 3190 | `b2432a7c921e5ed225759f85a99e90c24bba7d609499f9429dbe119f0d60ea61` | `d52635a798622fe190733cbade14036e7353f88caf700d5360bf6764d6caf670` |

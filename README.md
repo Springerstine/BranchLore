@@ -317,7 +317,7 @@ it also names an entry file. When a file row cites more than one window, `start_
 and `end_line` cover only the first window, and `ranges` lists every cited
 `[start, end]` pair. Mixed, orientation, and identifier packets can include
 `manifest`: one root `package.json`, `pyproject.toml`, or `Cargo.toml` name line.
-If that line is longer than 240 characters, the packet keeps the first 240 and
+If that line is longer than 240 bytes, the packet keeps the first 240 bytes and
 sets `truncated` true. When the packet is cut to the budget, `more`
 is a continuation handle for the omitted items, `next` holds span handles, new
 graph fields are dropped first, and any remaining cut sets `complete` false
