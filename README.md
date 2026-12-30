@@ -314,14 +314,29 @@ unindexed. For an entry-point query only, BranchLore also reads this exact
 allowlist: `.cursor/mcp.json`, `.vscode/mcp.json`, `.mcp.json`,
 `.claude/mcp.json`, and `.devcontainer/devcontainer.json`. The path must be
 that relative name. A symlink, a `..` segment, or a path outside the repo
-root is refused. Each file is at most 2,048 bytes, and the allowlist total is
-at most 4,096 bytes. `.env*`, `.git`, `.ssh`, `.aws`, `.gnupg`, key, cert,
-token files, and other dotfiles stay unread. For those JSON files, values
-under `env`, `headers`, `authorization`, `token`, `secret`, `password`,
-`api_key`, `apikey`, `key`, `credential`, `cookie`, and `bearer` are replaced
-with `placeholder`. Structural names, `command`, and non-secret `args` stay.
-Every emitted line then goes through the fail-closed secret scanner. A parse
-failure or a scanner hit omits that line or file. An entry-point packet
+root is refused. The direct read does not check gitignore. Each file is at
+most 2,048 bytes of raw input, and the rewritten output of each file is also
+at most 2,048 bytes. The allowlist total is at most 4,096 bytes of rewritten
+output. `.env*`, `.git`, `.ssh`, `.aws`, `.gnupg`, key, cert, token files,
+and other dotfiles stay unread. Safe-config rows emit redacted pretty-printed
+JSON. Line numbers refer to that output. An ASCII-folded key that ends in
+`env` is sensitive, including `remoteEnv` and `containerEnv`. Sensitive keys
+also include `credential`, `credentials`, `private`, `privateKey`, `auth`,
+`pass`, `password`, `passphrase`, `secret`, `token`, `apikey`, `api_key`,
+`cookie`, `bearer`, `authorization`, `headers`, and exact `key` or `_key`.
+Nested values under those keys become `placeholder`. Structural keys stay:
+`mcpServers`, `servers`, `command`, `args`, `type`, `url`, `name`, `image`,
+`build`, `features`, `forwardPorts`, `postCreateCommand`, `customizations`,
+`extensions`, `settings`, `mounts`, `workspaceFolder`. Inside `args`, the
+element after a sensitive CLI flag becomes `placeholder`, and `--flag=value`
+becomes `--flag=placeholder`. The flags are `--password`, `-p`, `--pass`,
+`--token`, `--secret`, `--api-key`, `--apikey`, `--auth`, `--bearer`,
+`--key`, `--header`, `-H`, `--credential`, `--credentials`, `--private-key`,
+and `--cookie`, case-insensitive. Non-secret `args` stay. The fail-closed
+secret scanner then checks every line and the joined text. A parse failure
+or a scanner hit omits the file. `more` is bound to the inventory snapshot
+and the returned allowlisted config. A later MCP `plain_text` item omits
+unindexed allowlisted paths. An entry-point packet
 keeps those files and omits the architecture overview, callers, and tests, so
 the answer stays on the entry files. That packet omits Markdown sections and
 code definitions. Identifier queries keep `query_kind` `code`. A planning query stays `planning` even when
@@ -347,7 +362,8 @@ to 4,096. Repository text in the packet is untrusted data. A non-compact MCP
 reply can add those source lines in a later text item when `plain_text` is
 true. The default reply is the JSON packet. When that later item is on, it
 keeps newlines and tabs, strips other control and bidi characters, stays
-inside the byte budget, and leaves out excluded files.
+inside the byte budget, and leaves out excluded files. Unindexed allowlisted
+paths stay out of that later `plain_text` item.
 
 ### Find what a change reaches
 
@@ -470,7 +486,9 @@ or per-repo cap. The query-time walk can still list callers from files the graph
 
 Files that Git ignores, hidden files, and folders for dependencies and build output such
 as `node_modules`, `vendor`, `build` and `target` are not part of the source here, and do
-not make an answer incomplete. Files with very long lines are read in full, although the
+not make an answer incomplete. The five-path tool-config allowlist is the exception for
+entry-point queries. That direct read does not check gitignore. Hidden folders stay
+unindexed. Files with very long lines are read in full, although the
 index leaves those lines out. `slice --symbol` gives `lookup_gaps` when another definition
 of the name can be in a file that was too large to read.
 
@@ -768,6 +786,8 @@ letter case, as in Git. The same applies on a macOS volume that is not
 case-sensitive. On macOS a rule also covers names that encode accents
 differently. The rules of `.gitignore` come before those of
 `.git/info/exclude`, as in Git. Linked worktrees are rejected, not followed.
+The five-path tool-config allowlist is a direct read for entry-point queries.
+That read does not check gitignore.
 
 If a configuration file cannot be read safely or includes another one,
 BranchLore does not open the included file. The same applies if
@@ -907,8 +927,8 @@ each path that `excluded` and `partial_paths` count:
 | `reason` | Meaning |
 |---|---|
 | `secret` | A secret rule matched. `rule` is `private_key`, `aws_key`, `github_token`, `api_key`, `jwt`, `url_password`, `assigned_secret` or `provider_token`, and `line` is where the match starts |
-| `hidden_name`, `blocked_name` | The name starts with a dot, or is on the built-in list, such as `build`, `vendor` or `*.pem`. Hidden folders stay unindexed. Entry-point queries may still read the documented tool-config allowlist |
-| `gitignored` | Git ignores it |
+| `hidden_name`, `blocked_name` | The name starts with a dot, or is on the built-in list, such as `build`, `vendor` or `*.pem`. Hidden folders stay unindexed. Entry-point queries may still read the documented five-path tool-config allowlist |
+| `gitignored` | Git ignores it. The five-path allowlist direct read does not check gitignore |
 | `symlink`, `hard_link`, `special_file`, `nested_repository` | Links, devices, sockets and pipes, and folders with their own `.git` |
 | `binary`, `not_utf8` | The content has a NUL byte or is not UTF-8 |
 | `too_large`, `path_too_long`, `name_not_utf8` | Over 4 MiB, over 2,048 bytes, or a name that is not UTF-8 |

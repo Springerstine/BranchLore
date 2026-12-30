@@ -1712,11 +1712,11 @@ void verify_snapshot(const fs::path& root, const Inventory& expected) {
         throw Error("snapshot_changed");
 }
 
+namespace {
 bool secret_found(string_view text, string_view path) {
     return find_secret(string(text), string(path)).at != none;
 }
 
-namespace {
 constexpr size_t safe_config_file_cap = 2048;
 constexpr size_t safe_config_total_cap = 4096;
 constexpr string_view safe_config_allowlist[] = {
@@ -1727,25 +1727,82 @@ constexpr string_view safe_config_allowlist[] = {
     ".devcontainer/devcontainer.json",
 };
 
-bool sensitive_config_key(string_view key) {
-    const auto folded = lower(string(key));
-    for (auto name : {"env", "headers", "authorization", "token", "secret", "password", "api_key", "apikey",
-                      "key", "credential", "cookie", "bearer"})
+bool structural_config_key(string_view folded) {
+    for (auto name : {"mcpservers", "servers", "command", "args", "type", "url", "name", "image", "build",
+                      "features", "forwardports", "postcreatecommand", "customizations", "extensions",
+                      "settings", "mounts", "workspacefolder"})
         if (folded == name) return true;
     return false;
+}
+
+bool sensitive_config_key(string_view key) {
+    const auto folded = lower(string(key));
+    if (structural_config_key(folded)) return false;
+    if (folded.size() >= 3 && folded.ends_with("env")) return true;
+    if (folded == "key" || folded == "_key" || folded.ends_with("_key")) return true;
+    for (auto name : {"headers", "authorization", "token", "secret", "password", "passphrase", "pass",
+                      "api_key", "apikey", "credential", "credentials", "cookie", "bearer", "auth",
+                      "private", "privatekey", "private_key"})
+        if (folded == name) return true;
+    for (auto part : {"credential", "private", "secret", "token", "password", "passphrase", "apikey",
+                      "api_key", "cookie", "bearer", "authorization"})
+        if (folded.find(part) != string::npos) return true;
+    if (folded.find("auth") != string::npos) return true;
+    return false;
+}
+
+bool sensitive_cli_flag(string_view flag) {
+    const auto folded = lower(string(flag));
+    for (auto name : {"--password", "-p", "--pass", "--token", "--secret", "--api-key", "--apikey",
+                      "--auth", "--bearer", "--key", "--header", "-h", "--credential", "--credentials",
+                      "--private-key", "--cookie"})
+        if (folded == name) return true;
+    return false;
+}
+
+void redact_config(json::value& value);
+
+void redact_args(json::value& value) {
+    if (!value.is_array()) {
+        redact_config(value);
+        return;
+    }
+    auto& items = value.as_array();
+    for (size_t i = 0; i < items.size(); ++i) {
+        if (!items[i].is_string()) {
+            redact_config(items[i]);
+            continue;
+        }
+        const string arg(items[i].as_string());
+        const auto eq = arg.find('=');
+        const auto flag = eq == string::npos ? arg : arg.substr(0, eq);
+        if (!sensitive_cli_flag(flag)) continue;
+        if (eq != string::npos) {
+            items[i] = flag + "=placeholder";
+        } else if (i + 1 < items.size() && items[i + 1].is_string()) {
+            items[i + 1] = "placeholder";
+            ++i;
+        }
+    }
+}
+
+void redact_nested(json::value& value) {
+    if (value.is_object()) {
+        for (auto& nested : value.as_object()) nested.value() = "placeholder";
+    } else if (value.is_array()) {
+        for (auto& nested : value.as_array()) nested = "placeholder";
+    } else {
+        value = "placeholder";
+    }
 }
 
 void redact_config(json::value& value) {
     if (value.is_object()) {
         for (auto& item : value.as_object()) {
             if (sensitive_config_key(item.key())) {
-                if (item.value().is_object()) {
-                    for (auto& nested : item.value().as_object()) nested.value() = "placeholder";
-                } else if (item.value().is_array()) {
-                    for (auto& nested : item.value().as_array()) nested = "placeholder";
-                } else {
-                    item.value() = "placeholder";
-                }
+                redact_nested(item.value());
+            } else if (lower(string(item.key())) == "args") {
+                redact_args(item.value());
             } else {
                 redact_config(item.value());
             }
@@ -1789,21 +1846,18 @@ void write_pretty(const json::value& value, string& out, int indent) {
     out += json::serialize(value);
 }
 
-string scanned_config_lines(string_view text, string_view path) {
-    string kept;
+bool config_secret_hit(string_view text, string_view path) {
+    if (secret_found(text, path)) return true;
     string_view rest = text;
     while (!rest.empty()) {
         auto end = rest.find('\n');
         auto line = rest.substr(0, end);
         if (line.ends_with('\r')) line.remove_suffix(1);
-        if (!line.empty() && !secret_found(line, path)) {
-            if (!kept.empty()) kept.push_back('\n');
-            kept.append(line);
-        }
+        if (!line.empty() && secret_found(line, path)) return true;
         if (end == string_view::npos) break;
         rest.remove_prefix(end + 1);
     }
-    return kept;
+    return false;
 }
 }
 
@@ -1818,21 +1872,22 @@ std::map<string, string> load_safe_config(const fs::path& root) {
         std::optional<string> raw;
         try {
             raw = read_local(root, fs::path(string(relative)), room);
-        } catch (const Error&) {
+        } catch (const Error& error) {
+            if (string_view(error.what()) == "snapshot_changed") throw;
             continue;
         }
         if (!raw || raw->empty() || raw->find('\0') != string::npos || !utf8(*raw)) continue;
+        if (raw->size() > safe_config_file_cap) continue;
         boost::system::error_code failed;
         auto parsed = json::parse(*raw, failed);
         if (failed) continue;
         redact_config(parsed);
         string pretty;
         write_pretty(parsed, pretty, 0);
-        auto text = scanned_config_lines(pretty, relative);
-        if (text.empty() || secret_found(text, relative)) continue;
-        if (text.size() > room) continue;
-        total += text.size();
-        found.emplace(string(relative), std::move(text));
+        if (pretty.empty() || pretty.size() > room || pretty.size() > safe_config_file_cap) continue;
+        if (config_secret_hit(pretty, relative)) continue;
+        total += pretty.size();
+        found.emplace(string(relative), std::move(pretty));
     }
     return found;
 }

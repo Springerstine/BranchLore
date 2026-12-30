@@ -707,7 +707,20 @@ object task_context(Database& db, const Inventory& inv, const object& args) {
     const bool entry = entrypoint_query(query);
     const auto terms = query_terms(query);
     const auto named = named_stems(query);
-    const auto page = parse_more(args, inv.snapshot, query);
+    std::map<string, string> safe_files;
+    string continuation = inv.snapshot;
+    if (entry && !inv.root.empty()) {
+        safe_files = load_safe_config(inv.root);
+        string bound = inv.snapshot;
+        for (const auto& [path, text] : safe_files) {
+            bound.push_back('\n');
+            bound += path;
+            bound.push_back('\0');
+            bound += text;
+        }
+        continuation = digest(bound);
+    }
+    const auto page = parse_more(args, continuation, query);
     std::vector<RankedHit> code, docs;
     array files, modules, subsystems, arch_files;
     std::vector<string> arch_candidates;
@@ -824,7 +837,7 @@ object task_context(Database& db, const Inventory& inv, const object& args) {
         }
     }
     if (entry && !inv.root.empty()) {
-        for (const auto& [path, text] : load_safe_config(inv.root)) {
+        for (const auto& [path, text] : safe_files) {
             if (inv.files.contains(path)) continue;
             bool seen = false;
             for (const auto& item : files)
@@ -1175,7 +1188,7 @@ object task_context(Database& db, const Inventory& inv, const object& args) {
                                 (!page.more && (packet.contains("architecture") || packet.contains("readme") ||
                                                 packet.contains("modules")));
         if (!progressed) throw Error("budget_too_small");
-        packet["more"] = more_handle(inv.snapshot, query, next_files, next_defs, next_secs);
+        packet["more"] = more_handle(continuation, query, next_files, next_defs, next_secs);
         auto note_removed = [&](string_view key) {
             const auto note = string(key) + "_omitted";
             int64_t prior = 0;
@@ -1215,7 +1228,7 @@ object task_context(Database& db, const Inventory& inv, const object& args) {
                 const size_t trial_secs = page.sections + kept_count("sections");
                 const bool trial_remain = trial_files < file_total || trial_defs < code.size() || trial_secs < docs.size();
                 if (!trial_remain) return;
-                packet["more"] = more_handle(inv.snapshot, query, trial_files, trial_defs, trial_secs);
+                packet["more"] = more_handle(continuation, query, trial_files, trial_defs, trial_secs);
                 if (fits(packet, budget)) return;
                 packet.erase("more");
             }
@@ -1252,7 +1265,7 @@ object task_context(Database& db, const Inventory& inv, const object& args) {
                 const size_t trial_secs = page.sections + kept_count("sections");
                 const bool trial_remain = trial_files < file_total || trial_defs < code.size() || trial_secs < docs.size();
                 if (!trial_remain) return;
-                packet["more"] = more_handle(inv.snapshot, query, trial_files, trial_defs, trial_secs);
+                packet["more"] = more_handle(continuation, query, trial_files, trial_defs, trial_secs);
                 if (fits(packet, budget)) return;
                 packet.erase("more");
                 for (string_view key : order) {
@@ -1280,7 +1293,7 @@ object task_context(Database& db, const Inventory& inv, const object& args) {
                                (!page.more && (packet.contains("architecture") || packet.contains("readme") ||
                                                packet.contains("modules")));
             if (!again) throw Error("budget_too_small");
-            packet["more"] = more_handle(inv.snapshot, query, again_files, again_defs, again_secs);
+            packet["more"] = more_handle(continuation, query, again_files, again_defs, again_secs);
         }
     };
     refresh_more();

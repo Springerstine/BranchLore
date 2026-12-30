@@ -138,8 +138,6 @@ string content_rules();
 Inventory scan(const fs::path& root, const PassedChecks* passed);
 void verify_snapshot(const fs::path& root, const Inventory& expected);
 std::optional<string> read_local(const fs::path& root, const fs::path& relative, size_t limit);
-// True when the fail-closed secret scanner matches `text`.
-bool secret_found(string_view text, string_view path);
 // Redacted allowlisted tool-config files. Hidden folders stay unindexed.
 std::map<string, string> load_safe_config(const fs::path& root);
 
