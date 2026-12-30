@@ -37,7 +37,10 @@ string_view word(string_view code, size_t at) {
 }
 string_view word_before(string_view code, size_t end) {
     auto begin = end;
-    while (begin && name_character(code[begin - 1])) --begin;
+    while (begin && name_character(code[begin - 1])) {
+        step();
+        --begin;
+    }
     return code.substr(begin, end - begin);
 }
 size_t skip_back(string_view code, size_t end) {
@@ -228,6 +231,7 @@ std::map<string_view, string_view> other_names(string_view code) {
             auto from = skip_back(code, at);
             for (auto end = before_dot(code, from); end != none && end > least; end = before_dot(code, from)) {
                 for (int depth = 0; end > least && (depth || code[end - 1] == ')' || code[end - 1] == ']'); --end) {
+                    step();
                     if (code[end - 1] == ')' || code[end - 1] == ']') ++depth;
                     if (code[end - 1] == '(' || code[end - 1] == '[') --depth;
                 }
@@ -344,6 +348,7 @@ string plugin_named(const CodeFile& file, size_t& at) {
         if (i >= stop || code[i] != '<') return;
         int depth = 0;
         for (; i < stop; ++i) {
+            step();
             if (code[i] == '<') ++depth;
             if (code[i] == '>' && !--depth) { ++i; break; }
         }
@@ -824,6 +829,15 @@ Boundaries::Boundaries(const CodeMap& map) : map(map) {
         (site.handler ? handlers : uses)[{site.protocol, command(site)}].push_back(i);
         at[site.place].push_back(i);
     }
+    for (size_t i = 0; i < sites.size(); ++i) {
+        const auto& site = sites[i];
+        if (!site.handler || site.protocol != tauri) continue;
+        for (const auto& item : listed) {
+            if (item.plugin.empty() || item.name != site.key || !belongs(site, item.plugin)) continue;
+            auto& all = by_plugin[{item.plugin, site.key}];
+            if (all.empty() || all.back() != i) all.push_back(i);
+        }
+    }
     size_t work = 0;
     for (const auto& [key, all] : uses)
         if (key.first == route)
@@ -835,6 +849,17 @@ Boundaries::Boundaries(const CodeMap& map) : map(map) {
     if (work > most_compared) complete = false;
     impact_counts.sites = sites.size();
     impact_counts.compared = work;
+    // Count non-route pair visits once per key, so a later ambiguous query cannot hide them.
+    std::map<std::pair<string_view, string>, std::vector<Link>> measured;
+    for (size_t i = 0; i < sites.size(); ++i) {
+        const auto& site = sites[i];
+        if (site.protocol == route || site.handler) continue;
+        auto& seen = measured[{site.protocol, string(command(site))}];
+        if (seen.size() == most_links) continue;
+        const bool was = complete;
+        links(i, seen);
+        complete = was;
+    }
 }
 
 ImpactScan impact_scan() { return impact_counts; }
@@ -926,23 +951,28 @@ bool Boundaries::links(size_t id, std::vector<Link>& out) const {
     const std::pair key{site.protocol, command(site)};
     const auto answers = handlers.find(key), asks = uses.find(key);
     if (answers == handlers.end() || asks == uses.end()) return true;
-    auto chosen = [&](const Site& use, const std::vector<size_t>& all) {
+    auto visit = [&] { ++impact_counts.compared; };
+    auto chosen = [&](const Site& use, const std::vector<size_t>& all) -> const std::vector<size_t>* {
         const auto plugin = use.protocol == tauri ? plugin_of(use.key) : string_view{};
-        if (plugin.empty()) return all;
-        std::vector<size_t> kept;
-        for (auto i : all) if (belongs(sites[i], plugin)) kept.push_back(i);
-        return kept;
+        if (plugin.empty()) return &all;
+        visit();
+        const auto found = by_plugin.find({string(plugin), string(command(use))});
+        return found == by_plugin.end() ? nullptr : &found->second;
     };
     if (site.handler) {
         return std::ranges::all_of(asks->second, [&](size_t other) {
-            const auto kept = chosen(sites[other], answers->second);
-            if (kept.empty() || std::ranges::find(kept, id) == kept.end()) return true;
-            return take(judge(sites[other], site, kept.size()));
+            visit();
+            const auto* kept = chosen(sites[other], answers->second);
+            if (!kept || kept->empty() || std::ranges::find(*kept, id) == kept->end()) return true;
+            return take(judge(sites[other], site, kept->size()));
         });
     }
-    const auto kept = chosen(site, answers->second);
-    if (kept.empty()) return true;
-    return std::ranges::all_of(kept, [&](size_t other) { return take(judge(site, sites[other], kept.size())); });
+    const auto* kept = chosen(site, answers->second);
+    if (!kept || kept->empty()) return true;
+    return std::ranges::all_of(*kept, [&](size_t other) {
+        visit();
+        return take(judge(site, sites[other], kept->size()));
+    });
 }
 
 std::vector<Link> Boundaries::route_links(const Site& use, size_t& work) const {

@@ -222,11 +222,15 @@ object impact(Database& db, const Inventory& inv, const object& args) {
     ensure_call_graph(db, inv);
     const CodeMap map(inv, db, load_bindings(db, inv, scalar(db, "SELECT project FROM meta")), {}, path);
     const Boundaries boundaries(map);
-    if (std::getenv("BRANCHLORE_PROFILE")) {
-        const auto seen = impact_scan();
-        std::fprintf(stderr, "profile_impact files=%zu bytes=%zu steps=%zu sites=%zu compared=%zu\n",
-                     seen.files, seen.bytes, seen.steps, seen.sites, seen.compared);
-    }
+    // Print after linking so `compared` includes pair visits in links(), not only route_links.
+    struct Report {
+        ~Report() {
+            if (!std::getenv("BRANCHLORE_PROFILE")) return;
+            const auto seen = impact_scan();
+            std::fprintf(stderr, "profile_impact files=%zu bytes=%zu steps=%zu sites=%zu compared=%zu\n",
+                         seen.files, seen.bytes, seen.steps, seen.sites, seen.compared);
+        }
+    } report;
     auto packet = begin_packet(inv, budget);
     packet["symbol"] = symbol;
 

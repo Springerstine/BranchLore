@@ -64,7 +64,10 @@ class Memory(unittest.TestCase):
                         self.assertGreater(left, 0, data)
                         ready = select.select([master], [], [], min(left, 0.025))[0]
                         if ready:
-                            data += os.read(master, 8192)
+                            chunk = os.read(master, 8192)
+                            if not chunk:
+                                break
+                            data += chunk
                     if op == "review":
                         self.assertIn(b'"lesson"', data)
                         self.assertIn(b'"scope"', data)

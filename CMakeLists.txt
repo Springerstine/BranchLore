@@ -250,7 +250,8 @@ if(BUILD_TESTING)
   # stats sends 60 MCP calls in one session. Under parallel ctest that can pass 120 seconds.
   set_tests_properties(stats PROPERTIES TIMEOUT 240)
   set_tests_properties(slice PROPERTIES TIMEOUT 600)
-  # These have time limits, which other tests at the same time would use up.
+  # Run these alone. secret_filter is CPU-heavy, and impact scan counts stay
+  # easier to read when the suite does not share the machine with other tests.
   set_tests_properties(impact secret_filter PROPERTIES RUN_SERIAL TRUE)
   # The same program with a stand-in for the embedding model. It is only for tests and is not installed.
   add_executable(repomem_stub tests/stub_embeddings.cpp "$<FILTER:$<TARGET_OBJECTS:repomem>,EXCLUDE,/embeddings[.][^/]*$>")

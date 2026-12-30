@@ -47,6 +47,7 @@ class Boundaries {
     void read(int file);
     void add(Site);
     std::map<size_t, std::vector<Link>> routed;                 // The routes that each handler answers and each client asks for.
+    std::map<std::pair<string, string>, std::vector<size_t>> by_plugin;   // Handlers of a plugin command.
     string_view unlisted(const Site& command) const;
     // Whether a list of this plugin, in the same folder tree, has the command of the handler.
     bool belongs(const Site& handler, string_view plugin) const;

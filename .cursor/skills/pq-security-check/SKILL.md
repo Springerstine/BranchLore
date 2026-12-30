@@ -17,6 +17,7 @@ description: Use when you add or change encryption, TLS, key exchange, signing, 
 - Our endpoints require `X25519MLKEM768`. Our clients offer it first.
 - Signing: hybrid ML-DSA, for example Ed25519 + ML-DSA-65. Both signatures must verify.
 - Symmetric encryption: AES-256-GCM or ChaCha20-Poly1305.
+- Checksums and hashes: SHA-512, SHA-384, or SHA-3 (never SHA-256 alone).
 
 ## Steps
 

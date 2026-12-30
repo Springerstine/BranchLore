@@ -81,7 +81,10 @@ class Changes(unittest.TestCase):
                         self.assertGreater(left, 0, data)
                         ready = select.select([master], [], [], min(left, 0.025))[0]
                         if ready:
-                            data += os.read(master, 8192)
+                            chunk = os.read(master, 8192)
+                            if not chunk:
+                                break
+                            data += chunk
                     os.write(master, b"yes\n")
                     out, _ = child.communicate(timeout=30)
                     self.assertEqual(child.returncode, 0, data)
