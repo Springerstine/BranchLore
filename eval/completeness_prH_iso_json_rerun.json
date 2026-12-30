@@ -1,0 +1,924 @@
+{
+  "suite": "completeness-baseline-1d6210f5",
+  "frozen_branchlore": "1d6210f5a3b2b34e9dfa3fa84d70162d03e1bfbe",
+  "tokenizer": "o200k_base",
+  "tokenizer_note": "Counts use gpt-tokenizer o200k_base. This is not Grok's tokenizer.",
+  "tokenizer_lock_integrity": "sha512-5GwcLcZd6IqCdrGTTPcoKqbJk8cCWHHsoTHR/uQGZKT29CFcnJEg69qisGbKesQpzxRq9yQO4lBgsaZ8SawcGQ==",
+  "binary": "/tmp/repomem-base-pre-review",
+  "repos": {
+    "BranchLore": {
+      "orientation": {
+        "id": "branchlore-orientation",
+        "WITHOUT": {
+          "arm": "WITHOUT",
+          "tokens": 25570,
+          "bytes": 100197,
+          "payload_sha256": "cf8a6e33b948bb11c56b509d6d96165bf31a0d4677505cd1980ed4a14ae84948",
+          "followup": false,
+          "hits": 5,
+          "total": 5,
+          "completeness": "5/5",
+          "complete": true,
+          "missed": [],
+          "found": [
+            "binary",
+            "src_core",
+            "src_mcp",
+            "cmake",
+            "task_context_tool"
+          ],
+          "payload_path": "/tmp/prh-iso-json-b/branchlore-orientation-WITHOUT.txt"
+        },
+        "WITH": {
+          "arm": "WITH",
+          "tokens": 2155,
+          "bytes": 7769,
+          "payload_sha256": "8905a2b9112903c2a1e4f7a3023ee6254075d0c7f43abc490b7ec5aa91546272",
+          "followup": false,
+          "mcp_bytes": 7769,
+          "mcp_calls": 2,
+          "hits": 5,
+          "total": 5,
+          "completeness": "5/5",
+          "complete": true,
+          "missed": [],
+          "found": [
+            "binary",
+            "src_core",
+            "src_mcp",
+            "cmake",
+            "task_context_tool"
+          ],
+          "payload_path": "/tmp/prh-iso-json-b/branchlore-orientation-WITH.txt"
+        }
+      },
+      "symbol": {
+        "id": "branchlore-symbol",
+        "WITHOUT": {
+          "arm": "WITHOUT",
+          "tokens": 12989,
+          "bytes": 52765,
+          "payload_sha256": "887357054b6a3bcad83228d6ead31f1b558b2d3bb43d1744db42fd77352626ca",
+          "followup": false,
+          "hits": 5,
+          "total": 5,
+          "completeness": "5/5",
+          "complete": true,
+          "missed": [],
+          "found": [
+            "file",
+            "signature",
+            "header",
+            "caller_file",
+            "caller_invoke"
+          ],
+          "payload_path": "/tmp/prh-iso-json-b/branchlore-symbol-WITHOUT.txt"
+        },
+        "WITH": {
+          "arm": "WITH",
+          "tokens": 2523,
+          "bytes": 8821,
+          "payload_sha256": "742b09592e22a81b7b3060cde0001f3ab1943200686fbe1336bed21b78b9a1a4",
+          "followup": false,
+          "mcp_bytes": 8821,
+          "mcp_calls": 3,
+          "hits": 5,
+          "total": 5,
+          "completeness": "5/5",
+          "complete": true,
+          "missed": [],
+          "found": [
+            "file",
+            "signature",
+            "header",
+            "caller_file",
+            "caller_invoke"
+          ],
+          "payload_path": "/tmp/prh-iso-json-b/branchlore-symbol-WITH.txt"
+        }
+      },
+      "impact": {
+        "id": "branchlore-impact",
+        "WITHOUT": {
+          "arm": "WITHOUT",
+          "tokens": 29958,
+          "bytes": 121002,
+          "payload_sha256": "be19c799ee14a74a68e1bbe1b1f3555f93d4ba18bec1f6f864243cf35060d152",
+          "followup": false,
+          "hits": 6,
+          "total": 6,
+          "completeness": "6/6",
+          "complete": true,
+          "missed": [],
+          "found": [
+            "definition",
+            "caller",
+            "callee_planning",
+            "callee_terms",
+            "contract",
+            "mcp"
+          ],
+          "payload_path": "/tmp/prh-iso-json-b/branchlore-impact-WITHOUT.txt"
+        },
+        "WITH": {
+          "arm": "WITH",
+          "tokens": 1070,
+          "bytes": 4066,
+          "payload_sha256": "e942b7a28bd35060186a839c8b0447dca1bdd0188b982cc04885e1b540af8b65",
+          "followup": false,
+          "mcp_bytes": 4066,
+          "mcp_calls": 1,
+          "hits": 6,
+          "total": 6,
+          "completeness": "6/6",
+          "complete": true,
+          "missed": [],
+          "found": [
+            "definition",
+            "caller",
+            "callee_planning",
+            "callee_terms",
+            "contract",
+            "mcp"
+          ],
+          "payload_path": "/tmp/prh-iso-json-b/branchlore-impact-WITH.txt"
+        }
+      },
+      "entrypoint": {
+        "id": "branchlore-entrypoint",
+        "WITHOUT": {
+          "arm": "WITHOUT",
+          "tokens": 7906,
+          "bytes": 29580,
+          "payload_sha256": "6cfd49c7020745a69bac2f2031d826ca938eea2982595688c0c1398da8a92d68",
+          "followup": false,
+          "hits": 6,
+          "total": 6,
+          "completeness": "6/6",
+          "complete": true,
+          "missed": [],
+          "found": [
+            "cmake_target",
+            "cli_main",
+            "mcp_branch",
+            "mcp_json",
+            "baked_bin",
+            "install"
+          ],
+          "payload_path": "/tmp/prh-iso-json-b/branchlore-entrypoint-WITHOUT.txt"
+        },
+        "WITH": {
+          "arm": "WITH",
+          "tokens": 42594,
+          "bytes": 168951,
+          "payload_sha256": "3d7c9751bf136d53c4c5aab91549684426d20fe525d546c94e5266e96fe5c0de",
+          "followup": true,
+          "mcp_bytes": 6293,
+          "mcp_calls": 2,
+          "hits": 6,
+          "total": 6,
+          "completeness": "6/6",
+          "complete": true,
+          "missed": [],
+          "found": [
+            "cmake_target",
+            "cli_main",
+            "mcp_branch",
+            "mcp_json",
+            "baked_bin",
+            "install"
+          ],
+          "payload_path": "/tmp/prh-iso-json-b/branchlore-entrypoint-WITH.txt"
+        }
+      }
+    },
+    "Meldilorn": {
+      "orientation": {
+        "id": "meldilorn-orientation",
+        "WITHOUT": {
+          "arm": "WITHOUT",
+          "tokens": 4410,
+          "bytes": 14115,
+          "payload_sha256": "0d43bc82ec2093e856582c416a2149d77cee218c311ccf99e06a0d1efd2ce822",
+          "followup": false,
+          "hits": 5,
+          "total": 5,
+          "completeness": "5/5",
+          "complete": true,
+          "missed": [],
+          "found": [
+            "core",
+            "shell",
+            "store",
+            "docs",
+            "spikes"
+          ],
+          "payload_path": "/tmp/prh-iso-json-b/meldilorn-orientation-WITHOUT.txt"
+        },
+        "WITH": {
+          "arm": "WITH",
+          "tokens": 2179,
+          "bytes": 7679,
+          "payload_sha256": "7c003ba2584bf6bbf771567c81d16233eba6178a3237a160635f89e9a9946540",
+          "followup": false,
+          "mcp_bytes": 7679,
+          "mcp_calls": 2,
+          "hits": 5,
+          "total": 5,
+          "completeness": "5/5",
+          "complete": true,
+          "missed": [],
+          "found": [
+            "core",
+            "shell",
+            "store",
+            "docs",
+            "spikes"
+          ],
+          "payload_path": "/tmp/prh-iso-json-b/meldilorn-orientation-WITH.txt"
+        }
+      },
+      "symbol": {
+        "id": "meldilorn-symbol",
+        "WITHOUT": {
+          "arm": "WITHOUT",
+          "tokens": 5101,
+          "bytes": 20992,
+          "payload_sha256": "782ce92df017d590be1ee1d26da2aae8accf333c0669c485c692d632d042e8ab",
+          "followup": false,
+          "hits": 5,
+          "total": 5,
+          "completeness": "5/5",
+          "complete": true,
+          "missed": [],
+          "found": [
+            "file",
+            "signature",
+            "helper",
+            "lib",
+            "grant_id"
+          ],
+          "payload_path": "/tmp/prh-iso-json-b/meldilorn-symbol-WITHOUT.txt"
+        },
+        "WITH": {
+          "arm": "WITH",
+          "tokens": 2894,
+          "bytes": 10298,
+          "payload_sha256": "507d77b298eca43db21d9833647413e304ceac6c25a2950f97681f636b52d4fe",
+          "followup": false,
+          "mcp_bytes": 10298,
+          "mcp_calls": 3,
+          "hits": 5,
+          "total": 5,
+          "completeness": "5/5",
+          "complete": true,
+          "missed": [],
+          "found": [
+            "file",
+            "signature",
+            "helper",
+            "lib",
+            "grant_id"
+          ],
+          "payload_path": "/tmp/prh-iso-json-b/meldilorn-symbol-WITH.txt"
+        }
+      },
+      "impact": {
+        "id": "meldilorn-impact",
+        "WITHOUT": {
+          "arm": "WITHOUT",
+          "tokens": 15692,
+          "bytes": 60452,
+          "payload_sha256": "05e72079e961116abe89d182fe4a1088e0a1cbf3cba779b333ffc31e5c88b991",
+          "followup": false,
+          "hits": 5,
+          "total": 5,
+          "completeness": "5/5",
+          "complete": true,
+          "missed": [],
+          "found": [
+            "definition",
+            "callee_to",
+            "callee_open",
+            "callee_bind",
+            "tests"
+          ],
+          "payload_path": "/tmp/prh-iso-json-b/meldilorn-impact-WITHOUT.txt"
+        },
+        "WITH": {
+          "arm": "WITH",
+          "tokens": 983,
+          "bytes": 3927,
+          "payload_sha256": "819cf0f538f6ad26ada2a890f84d4781de763c53f7530ddd40f45c04a1e9c078",
+          "followup": false,
+          "mcp_bytes": 3927,
+          "mcp_calls": 1,
+          "hits": 5,
+          "total": 5,
+          "completeness": "5/5",
+          "complete": true,
+          "missed": [],
+          "found": [
+            "definition",
+            "callee_to",
+            "callee_open",
+            "callee_bind",
+            "tests"
+          ],
+          "payload_path": "/tmp/prh-iso-json-b/meldilorn-impact-WITH.txt"
+        }
+      },
+      "entrypoint": {
+        "id": "meldilorn-entrypoint",
+        "WITHOUT": {
+          "arm": "WITHOUT",
+          "tokens": 11325,
+          "bytes": 48680,
+          "payload_sha256": "a3c92f17ea68688bbd1812f7f4f4f3eec1a2da93343a7e6f837d697bcaf7fc16",
+          "followup": false,
+          "hits": 5,
+          "total": 5,
+          "completeness": "5/5",
+          "complete": true,
+          "missed": [],
+          "found": [
+            "main_file",
+            "fn_main",
+            "toolchain",
+            "shell_pkg",
+            "app_workspace"
+          ],
+          "payload_path": "/tmp/prh-iso-json-b/meldilorn-entrypoint-WITHOUT.txt"
+        },
+        "WITH": {
+          "arm": "WITH",
+          "tokens": 2464,
+          "bytes": 8190,
+          "payload_sha256": "4dbf376100ab44de7e78ba3bf0af6819b18d9a6bc64c1dce694db2d650817d72",
+          "followup": false,
+          "mcp_bytes": 8190,
+          "mcp_calls": 2,
+          "hits": 5,
+          "total": 5,
+          "completeness": "5/5",
+          "complete": true,
+          "missed": [],
+          "found": [
+            "main_file",
+            "fn_main",
+            "toolchain",
+            "shell_pkg",
+            "app_workspace"
+          ],
+          "payload_path": "/tmp/prh-iso-json-b/meldilorn-entrypoint-WITH.txt"
+        }
+      }
+    },
+    "Perelandra": {
+      "orientation": {
+        "id": "perelandra-orientation",
+        "WITHOUT": {
+          "arm": "WITHOUT",
+          "tokens": 3542,
+          "bytes": 9443,
+          "payload_sha256": "52d8d5f525c3bcfc360e3504645cff8a0d997da05a3037148bf79cadc991e0e2",
+          "followup": false,
+          "hits": 5,
+          "total": 5,
+          "completeness": "5/5",
+          "complete": true,
+          "missed": [],
+          "found": [
+            "kernel",
+            "limine",
+            "run",
+            "nostd",
+            "boot_conf"
+          ],
+          "payload_path": "/tmp/prh-iso-json-b/perelandra-orientation-WITHOUT.txt"
+        },
+        "WITH": {
+          "arm": "WITH",
+          "tokens": 2433,
+          "bytes": 7915,
+          "payload_sha256": "b49953a3a7c3e129d9937138f81ab0bf690c371874e2dd9427565742af7fc501",
+          "followup": false,
+          "mcp_bytes": 7915,
+          "mcp_calls": 2,
+          "hits": 5,
+          "total": 5,
+          "completeness": "5/5",
+          "complete": true,
+          "missed": [],
+          "found": [
+            "kernel",
+            "limine",
+            "run",
+            "nostd",
+            "boot_conf"
+          ],
+          "payload_path": "/tmp/prh-iso-json-b/perelandra-orientation-WITH.txt"
+        }
+      },
+      "symbol": {
+        "id": "perelandra-symbol",
+        "WITHOUT": {
+          "arm": "WITHOUT",
+          "tokens": 3327,
+          "bytes": 11518,
+          "payload_sha256": "172c0325551b510de30c44839a8f2e3f53913496a4cd0c6136217cfcdbaa7039",
+          "followup": false,
+          "hits": 4,
+          "total": 4,
+          "completeness": "4/4",
+          "complete": true,
+          "missed": [],
+          "found": [
+            "file",
+            "signature",
+            "start",
+            "asm_call"
+          ],
+          "payload_path": "/tmp/prh-iso-json-b/perelandra-symbol-WITHOUT.txt"
+        },
+        "WITH": {
+          "arm": "WITH",
+          "tokens": 2689,
+          "bytes": 8770,
+          "payload_sha256": "e3f76fc57fc65b4e188f739ea9aba01fdc9d740456c2b9de7205b4a32eb0906b",
+          "followup": false,
+          "mcp_bytes": 8770,
+          "mcp_calls": 3,
+          "hits": 4,
+          "total": 4,
+          "completeness": "4/4",
+          "complete": true,
+          "missed": [],
+          "found": [
+            "file",
+            "signature",
+            "start",
+            "asm_call"
+          ],
+          "payload_path": "/tmp/prh-iso-json-b/perelandra-symbol-WITH.txt"
+        }
+      },
+      "impact": {
+        "id": "perelandra-impact",
+        "WITHOUT": {
+          "arm": "WITHOUT",
+          "tokens": 12827,
+          "bytes": 45496,
+          "payload_sha256": "1d18ba9f349306f667ee3281589225e34d04c45c630c42bd79893fcbf700cff9",
+          "followup": false,
+          "hits": 6,
+          "total": 6,
+          "completeness": "6/6",
+          "complete": true,
+          "missed": [],
+          "found": [
+            "definition",
+            "cli",
+            "uart",
+            "gdt",
+            "xsave",
+            "start"
+          ],
+          "payload_path": "/tmp/prh-iso-json-b/perelandra-impact-WITHOUT.txt"
+        },
+        "WITH": {
+          "arm": "WITH",
+          "tokens": 1171,
+          "bytes": 4084,
+          "payload_sha256": "69b42be3f02c1cf3444605879196a5a64efde3a0c03deaa2a05b8e50d4d7aeb9",
+          "followup": false,
+          "mcp_bytes": 4084,
+          "mcp_calls": 1,
+          "hits": 6,
+          "total": 6,
+          "completeness": "6/6",
+          "complete": true,
+          "missed": [],
+          "found": [
+            "definition",
+            "cli",
+            "uart",
+            "gdt",
+            "xsave",
+            "start"
+          ],
+          "payload_path": "/tmp/prh-iso-json-b/perelandra-impact-WITH.txt"
+        }
+      },
+      "entrypoint": {
+        "id": "perelandra-entrypoint",
+        "WITHOUT": {
+          "arm": "WITHOUT",
+          "tokens": 7875,
+          "bytes": 24165,
+          "payload_sha256": "91bff851f9e01fcb9c9bf8a11ee37e78cea9ec8893f86d46892109eadf606355",
+          "followup": false,
+          "hits": 6,
+          "total": 6,
+          "completeness": "6/6",
+          "complete": true,
+          "missed": [],
+          "found": [
+            "kernel_main",
+            "start",
+            "limine_conf",
+            "serial",
+            "run_sh",
+            "toolchain"
+          ],
+          "payload_path": "/tmp/prh-iso-json-b/perelandra-entrypoint-WITHOUT.txt"
+        },
+        "WITH": {
+          "arm": "WITH",
+          "tokens": 2276,
+          "bytes": 7241,
+          "payload_sha256": "687b826f5147f273052bfeed5ecc399ed8cea7b85c0afb2b27009f71802837bb",
+          "followup": false,
+          "mcp_bytes": 7241,
+          "mcp_calls": 2,
+          "hits": 6,
+          "total": 6,
+          "completeness": "6/6",
+          "complete": true,
+          "missed": [],
+          "found": [
+            "kernel_main",
+            "start",
+            "limine_conf",
+            "serial",
+            "run_sh",
+            "toolchain"
+          ],
+          "payload_path": "/tmp/prh-iso-json-b/perelandra-entrypoint-WITH.txt"
+        }
+      }
+    },
+    "ufo": {
+      "orientation": {
+        "id": "ufo-orientation",
+        "WITHOUT": {
+          "arm": "WITHOUT",
+          "tokens": 8925,
+          "bytes": 30544,
+          "payload_sha256": "2bc8418ad1c24b74291b8d8b0692d4b49d1d83f913df1cf4b5a49e9982dc2058",
+          "followup": true,
+          "hits": 5,
+          "total": 5,
+          "completeness": "5/5",
+          "complete": true,
+          "missed": [],
+          "found": [
+            "parse",
+            "encoding",
+            "query",
+            "index",
+            "pkg"
+          ],
+          "payload_path": "/tmp/prh-iso-json-b/ufo-orientation-WITHOUT.txt"
+        },
+        "WITH": {
+          "arm": "WITH",
+          "tokens": 26109,
+          "bytes": 82206,
+          "payload_sha256": "fc59029f266cadfd5f780f76e54622c9667169e64a2502d62c973afd2806b754",
+          "followup": true,
+          "mcp_bytes": 7841,
+          "mcp_calls": 2,
+          "hits": 5,
+          "total": 5,
+          "completeness": "5/5",
+          "complete": true,
+          "missed": [],
+          "found": [
+            "parse",
+            "encoding",
+            "query",
+            "index",
+            "pkg"
+          ],
+          "payload_path": "/tmp/prh-iso-json-b/ufo-orientation-WITH.txt"
+        }
+      },
+      "symbol": {
+        "id": "ufo-symbol",
+        "WITHOUT": {
+          "arm": "WITHOUT",
+          "tokens": 2953,
+          "bytes": 11182,
+          "payload_sha256": "c6a44f52d3b639047089c5deac63e54324f05ad0a3cabd4a14e74ef16f8e1d27",
+          "followup": false,
+          "hits": 4,
+          "total": 4,
+          "completeness": "4/4",
+          "complete": true,
+          "missed": [],
+          "found": [
+            "file",
+            "signature",
+            "index",
+            "caller"
+          ],
+          "payload_path": "/tmp/prh-iso-json-b/ufo-symbol-WITHOUT.txt"
+        },
+        "WITH": {
+          "arm": "WITH",
+          "tokens": 27594,
+          "bytes": 90425,
+          "payload_sha256": "7fa1326b194c95a925eed1ceab204115bc325371d8691a073ae9af387c9c5ec7",
+          "followup": true,
+          "mcp_bytes": 9813,
+          "mcp_calls": 3,
+          "hits": 4,
+          "total": 4,
+          "completeness": "4/4",
+          "complete": true,
+          "missed": [],
+          "found": [
+            "file",
+            "signature",
+            "index",
+            "caller"
+          ],
+          "payload_path": "/tmp/prh-iso-json-b/ufo-symbol-WITH.txt"
+        }
+      },
+      "impact": {
+        "id": "ufo-impact",
+        "WITHOUT": {
+          "arm": "WITHOUT",
+          "tokens": 7676,
+          "bytes": 29134,
+          "payload_sha256": "5070c45ba773c9710ec00ea5df8afb10e8ca6c6b6bf93ca2415ed9c9ef75cf87",
+          "followup": false,
+          "hits": 5,
+          "total": 5,
+          "completeness": "5/5",
+          "complete": true,
+          "missed": [],
+          "found": [
+            "definition",
+            "hasProtocol",
+            "parsePath",
+            "url_caller",
+            "utils_caller"
+          ],
+          "payload_path": "/tmp/prh-iso-json-b/ufo-impact-WITHOUT.txt"
+        },
+        "WITH": {
+          "arm": "WITH",
+          "tokens": 1039,
+          "bytes": 3996,
+          "payload_sha256": "b89ad3d9e70037c10d6e47bced0bafb2967f7a50f3bde61a7a6919e72f6f35f5",
+          "followup": false,
+          "mcp_bytes": 3996,
+          "mcp_calls": 1,
+          "hits": 5,
+          "total": 5,
+          "completeness": "5/5",
+          "complete": true,
+          "missed": [],
+          "found": [
+            "definition",
+            "hasProtocol",
+            "parsePath",
+            "url_caller",
+            "utils_caller"
+          ],
+          "payload_path": "/tmp/prh-iso-json-b/ufo-impact-WITH.txt"
+        }
+      },
+      "entrypoint": {
+        "id": "ufo-entrypoint",
+        "WITHOUT": {
+          "arm": "WITHOUT",
+          "tokens": 538,
+          "bytes": 1571,
+          "payload_sha256": "0fe51027a23876386253182c8d655e2092a080d7dfda15b4a195f26b24c0fe4e",
+          "followup": false,
+          "hits": 5,
+          "total": 5,
+          "completeness": "5/5",
+          "complete": true,
+          "missed": [],
+          "found": [
+            "pkg_name",
+            "index",
+            "reexport",
+            "dist",
+            "unbuild"
+          ],
+          "payload_path": "/tmp/prh-iso-json-b/ufo-entrypoint-WITHOUT.txt"
+        },
+        "WITH": {
+          "arm": "WITH",
+          "tokens": 1847,
+          "bytes": 5791,
+          "payload_sha256": "2991c5cb9feb2c635d135391e20664a5c52a4f8e23a75159015a4b13e80c830d",
+          "followup": false,
+          "mcp_bytes": 5791,
+          "mcp_calls": 2,
+          "hits": 5,
+          "total": 5,
+          "completeness": "5/5",
+          "complete": true,
+          "missed": [],
+          "found": [
+            "pkg_name",
+            "index",
+            "reexport",
+            "dist",
+            "unbuild"
+          ],
+          "payload_path": "/tmp/prh-iso-json-b/ufo-entrypoint-WITH.txt"
+        }
+      }
+    },
+    "tomli": {
+      "orientation": {
+        "id": "tomli-orientation",
+        "WITHOUT": {
+          "arm": "WITHOUT",
+          "tokens": 8905,
+          "bytes": 31900,
+          "payload_sha256": "a9900d8b0e275fd4233afe56e26b3e0d9dfbcd76036df378908f7a14e517a4bc",
+          "followup": true,
+          "hits": 5,
+          "total": 5,
+          "completeness": "5/5",
+          "complete": true,
+          "missed": [],
+          "found": [
+            "loads",
+            "parser",
+            "init",
+            "pyproject",
+            "toml"
+          ],
+          "payload_path": "/tmp/prh-iso-json-b/tomli-orientation-WITHOUT.txt"
+        },
+        "WITH": {
+          "arm": "WITH",
+          "tokens": 2329,
+          "bytes": 7934,
+          "payload_sha256": "3db82c3da0524dc19bceaabe09d01a4402d5be76f73f9f636e9d15debc23d890",
+          "followup": false,
+          "mcp_bytes": 7934,
+          "mcp_calls": 2,
+          "hits": 5,
+          "total": 5,
+          "completeness": "5/5",
+          "complete": true,
+          "missed": [],
+          "found": [
+            "loads",
+            "parser",
+            "init",
+            "pyproject",
+            "toml"
+          ],
+          "payload_path": "/tmp/prh-iso-json-b/tomli-orientation-WITH.txt"
+        }
+      },
+      "symbol": {
+        "id": "tomli-symbol",
+        "WITHOUT": {
+          "arm": "WITHOUT",
+          "tokens": 6964,
+          "bytes": 27218,
+          "payload_sha256": "9a2e497f35b2748c708302c71f1532ceee071c99e830500b6005bf49c3a357f0",
+          "followup": false,
+          "hits": 4,
+          "total": 4,
+          "completeness": "4/4",
+          "complete": true,
+          "missed": [],
+          "found": [
+            "file",
+            "signature",
+            "init",
+            "export"
+          ],
+          "payload_path": "/tmp/prh-iso-json-b/tomli-symbol-WITHOUT.txt"
+        },
+        "WITH": {
+          "arm": "WITH",
+          "tokens": 3545,
+          "bytes": 12257,
+          "payload_sha256": "3a33ce7b874f81768c5f58120301c676ec28e02a42c39ab5014c33a9c31be4b1",
+          "followup": false,
+          "mcp_bytes": 12257,
+          "mcp_calls": 3,
+          "hits": 4,
+          "total": 4,
+          "completeness": "4/4",
+          "complete": true,
+          "missed": [],
+          "found": [
+            "file",
+            "signature",
+            "init",
+            "export"
+          ],
+          "payload_path": "/tmp/prh-iso-json-b/tomli-symbol-WITH.txt"
+        }
+      },
+      "impact": {
+        "id": "tomli-impact",
+        "WITHOUT": {
+          "arm": "WITHOUT",
+          "tokens": 8814,
+          "bytes": 34896,
+          "payload_sha256": "9a651995f4859746a7208b4e9de286d5bca44039ec64c6f5ee039ad0170748e3",
+          "followup": false,
+          "hits": 5,
+          "total": 5,
+          "completeness": "5/5",
+          "complete": true,
+          "missed": [],
+          "found": [
+            "definition",
+            "load_caller",
+            "safe_float",
+            "skip",
+            "tests"
+          ],
+          "payload_path": "/tmp/prh-iso-json-b/tomli-impact-WITHOUT.txt"
+        },
+        "WITH": {
+          "arm": "WITH",
+          "tokens": 12220,
+          "bytes": 48315,
+          "payload_sha256": "5e27ef551bbde6f5f35455fb5d32c57867b5309ceef5f426c53e892cef3facda",
+          "followup": true,
+          "mcp_bytes": 4077,
+          "mcp_calls": 1,
+          "hits": 5,
+          "total": 5,
+          "completeness": "5/5",
+          "complete": true,
+          "missed": [],
+          "found": [
+            "definition",
+            "load_caller",
+            "safe_float",
+            "skip",
+            "tests"
+          ],
+          "payload_path": "/tmp/prh-iso-json-b/tomli-impact-WITH.txt"
+        }
+      },
+      "entrypoint": {
+        "id": "tomli-entrypoint",
+        "WITHOUT": {
+          "arm": "WITHOUT",
+          "tokens": 3997,
+          "bytes": 14950,
+          "payload_sha256": "41fe2c8f728d713a5336db9f3742f47b3a569a58cb9dece4d48ac6ea5aae04db",
+          "followup": false,
+          "hits": 4,
+          "total": 4,
+          "completeness": "4/4",
+          "complete": true,
+          "missed": [],
+          "found": [
+            "name",
+            "flit",
+            "init",
+            "all"
+          ],
+          "payload_path": "/tmp/prh-iso-json-b/tomli-entrypoint-WITHOUT.txt"
+        },
+        "WITH": {
+          "arm": "WITH",
+          "tokens": 1657,
+          "bytes": 5390,
+          "payload_sha256": "cd9b0919e37960c866a3fee2bafa6bf393c9611361d657c6dcac82f04c921870",
+          "followup": false,
+          "mcp_bytes": 5390,
+          "mcp_calls": 2,
+          "hits": 4,
+          "total": 4,
+          "completeness": "4/4",
+          "complete": true,
+          "missed": [],
+          "found": [
+            "name",
+            "flit",
+            "init",
+            "all"
+          ],
+          "payload_path": "/tmp/prh-iso-json-b/tomli-entrypoint-WITH.txt"
+        }
+      }
+    }
+  },
+  "tokenizer_package": "gpt-tokenizer",
+  "tokenizer_version": "4.1.2",
+  "tokenizer_encoding": "o200k_base",
+  "tokenizer_skipped": false
+}

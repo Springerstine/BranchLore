@@ -1,3 +1,4 @@
+import json
 import os
 import subprocess
 import sys
@@ -38,6 +39,24 @@ class CompletenessGrader(unittest.TestCase):
         self.assertEqual(hit["completeness"], "2/2")
         self.assertTrue(hit["complete"])
         self.assertEqual(hit["missed"], [])
+
+    def test_json_grader_walks_deep_packets_without_recursion(self):
+        nested = "leaf"
+        for _ in range(1200):
+            nested = {"k": nested}
+        payload = json.dumps({"text": nested})
+        hit = grade(payload, [{"id": "leaf", "needles": ["leaf"]}])
+        self.assertTrue(hit["complete"], hit)
+
+    def test_json_aware_grade_reads_escaped_quotes(self):
+        facts = [{"id": "quoted", "needles": ['"hello"']}]
+        payload = json.dumps({"text": 'say "hello"'})
+        self.assertIn('\\"hello\\"', payload)
+        self.assertNotIn('"hello"', payload)
+        hit = grade(payload, facts)
+        self.assertTrue(hit["complete"], hit)
+        miss = grade(json.dumps({"text": "say hello"}), facts)
+        self.assertFalse(miss["complete"], miss)
 
     def test_needles_are_literal_not_regex(self):
         facts = [{"id": "dot", "needles": ["a.b"]}]

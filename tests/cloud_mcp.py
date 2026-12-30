@@ -57,7 +57,7 @@ class CloudMcp(ProjectTest):
         self.assertEqual(outline["path"], "app.py")
         self.assertIn("needle", json.dumps(outline))
         search = self.packet(self.session([("tools/call", {"name": "search", "arguments": {"task": "needle"}})])[1][0])
-        self.assertTrue(search["lines"])
+        self.assertTrue(search["rows"])
         self.assertIn("needle", json.dumps(search))
         impact = self.packet(self.session([("tools/call", {"name": "impact", "arguments": {"symbol": "needle"}})])[1][0])
         self.assertTrue(impact)

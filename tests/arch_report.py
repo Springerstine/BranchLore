@@ -132,12 +132,18 @@ class ArchitectureReport(unittest.TestCase):
         omitted = [key for key in trimmed if key.endswith("_omitted")]
         nested = any(key.endswith("_omitted") for item in trimmed["subsystems"] for key in item)
         self.assertTrue(omitted or nested, trimmed)
-        for key in ("documentation", "constraints", "violations", "subsystems"):
+        for key in ("documentation", "constraints", "subsystems"):
             kept = trimmed[key]
             full = whole[key]
             self.assertEqual(kept, full[:len(kept)])
             if key + "_omitted" in trimmed:
                 self.assertEqual(trimmed[key + "_omitted"], len(full) - len(kept))
+        violations = trimmed["violations"]
+        self.assertTrue(violations, trimmed)
+        self.assertTrue(all(isinstance(item, dict) and "kind" in item and "count" in item and "path" not in item
+                            for item in violations), violations)
+        self.assertEqual(sum(item["count"] for item in violations), len(whole["violations"]))
+        self.assertEqual(trimmed.get("violations_omitted"), len(whole["violations"]))
         self.assertEqual(packet["architecture"], trimmed)
 
     def test_architecture_html_stays_outside_the_root(self):

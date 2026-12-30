@@ -280,7 +280,8 @@ outline.
 `--include tests` adds related tests, labeled `inferred` when they match by test
 path, name or import. `--include importers` adds files that import this one, with
 `certain` when the import names the file path on identifier boundaries and
-`inferred` otherwise. The same flags work on `impact`.
+`inferred` otherwise. The same flags work on `impact`. `impact` lists related
+test paths by default; `--include tests` then adds the full test rows.
 
 ### Task context
 
@@ -312,7 +313,12 @@ first relevant lines: `main`, `bin`, handler or CLI dispatch, `package.json`
 keeps those files and omits the architecture overview, callers, and tests, so
 the answer stays on the entry files. That packet omits Markdown sections and
 code definitions. Identifier queries keep `query_kind` `code`. A planning query stays `planning` even when
-it also names an entry file. When the packet is cut to the budget, `more`
+it also names an entry file. When a file row cites more than one window, `start_line`
+and `end_line` cover only the first window, and `ranges` lists every cited
+`[start, end]` pair. Mixed, orientation, and identifier packets can include
+`manifest`: one root `package.json`, `pyproject.toml`, or `Cargo.toml` name line.
+If that line is longer than 240 bytes, the packet keeps the first 240 bytes and
+sets `truncated` true. When the packet is cut to the budget, `more`
 is a continuation handle for the omitted items, `next` holds span handles, new
 graph fields are dropped first, and any remaining cut sets `complete` false
 with the matching `*_omitted` count. The handle is the full snapshot, a tag of
@@ -656,10 +662,10 @@ The default server advertises five tools. Call `task_context` first.
 
 | Tool | Example arguments or contract |
 |---|---|
-| `task_context` | `{"query":"get_user"}`, the same as [`task_context`](#task-context). Documented first call |
+| `task_context` | `{"query":"get_user"}`, the same as [`task_context`](#task-context). Documented first call. A multi-window row keeps `start_line`/`end_line` on the first window and lists every window in `ranges`. `manifest.truncated` is true when the name line was capped |
 | `outline` | `{"path":"src/app.py"}`, definitions or Markdown headings in one file |
-| `impact` | `{"symbol":"get_user","hops":3,"include":["tests"]}` |
-| `search` | `{"task":"stale"}`, compact `[path, line, text]` rows |
+| `impact` | `{"symbol":"get_user","hops":3}`. Related test paths are listed by default. `"include":["tests"]` adds the full test rows |
+| `search` | `{"task":"stale"}`, grouped rows. The first row of a file is `[path, line, text]`; later rows of that file are `[line, text]` |
 | `architecture` | `{}`, call-connected subsystems and documented constraints |
 | `context` | `--mcp-full` only. `{"task":"stale","budget":{"bytes":4096}}` |
 | `expand` | `--mcp-full` only. `{"handles":["HANDLE"],"budget":{"bytes":4096}}` |

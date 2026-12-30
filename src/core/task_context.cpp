@@ -47,6 +47,30 @@ int term_hits(string_view hay, const std::vector<string>& words) {
     return hits;
 }
 
+array line_ranges(const std::vector<int>& lines) {
+    array ranges;
+    if (lines.empty()) return ranges;
+    int start = lines.front(), end = lines.front();
+    for (size_t i = 1; i < lines.size(); ++i) {
+        if (lines[i] == end + 1) {
+            end = lines[i];
+            continue;
+        }
+        ranges.push_back(array{start, end});
+        start = end = lines[i];
+    }
+    ranges.push_back(array{start, end});
+    return ranges;
+}
+
+void set_row_ranges(object& row, const std::vector<int>& lines) {
+    const auto ranges = line_ranges(lines);
+    if (ranges.empty()) return;
+    row["start_line"] = ranges.front().as_array()[0];
+    row["end_line"] = ranges.front().as_array()[1];
+    if (ranges.size() > 1) row["ranges"] = ranges;
+}
+
 string_view line_of(string_view text, const std::vector<size_t>& starts, int first, int last) {
     if (first < 1 || last < first || static_cast<size_t>(first) > starts.size()) return {};
     const auto begin = starts[static_cast<size_t>(first) - 1];
@@ -129,10 +153,16 @@ bool config_path(string_view path) {
            name.ends_with(".conf");
 }
 
+bool install_script(string_view name) {
+    if (name == "setup.sh" || name == "bootstrap.sh" || name == "setup.py") return true;
+    return name.starts_with("install") && name.ends_with(".sh");
+}
+
 bool entry_path(string_view path) {
     const auto name = file_name(path);
     return name == "main.rs" || name == "main.cpp" || name == "main.c" || name == "main.py" || name == "index.ts" ||
-           name == "index.js" || name == "__init__.py" || name == "lib.rs" || name == "run.sh" || name == "main.ts";
+           name == "index.js" || name == "__init__.py" || name == "lib.rs" || name == "run.sh" || name == "main.ts" ||
+           install_script(name);
 }
 
 bool readme_path(string_view path) {
@@ -316,11 +346,22 @@ void note_module(array& modules, OmittedNames& omitted, string_view name) {
     else add_unique(modules, name);
 }
 
-void collect_modules(string_view text, array& modules, OmittedNames& omitted) {
+bool noise_module(string_view name) {
+    return name.starts_with('/') || name.find("//") != string_view::npos;
+}
+
+void collect_modules(string_view text, array& modules, OmittedNames& omitted, const std::set<string>& dirs,
+                     const std::set<string>& names) {
     string current;
     auto flush = [&] {
+        while (current.size() > 1 && current.back() == '.' && current[current.size() - 2] == '/')
+            current.pop_back();
+        if (noise_module(current)) {
+            current.clear();
+            return;
+        }
         const bool dir = current.ends_with('/') && current.find('.') == string::npos && current.size() >= 3;
-        if (dir) note_module(modules, omitted, current);
+        if (dir && dirs.contains(current)) note_module(modules, omitted, current);
         if (current.find('/') == string::npos) {
             current.clear();
             return;
@@ -328,9 +369,10 @@ void collect_modules(string_view text, array& modules, OmittedNames& omitted) {
         string_view piece = current;
         while (!piece.empty()) {
             const auto slash = piece.find('/');
-            const auto part = slash == string_view::npos ? piece : piece.substr(0, slash);
-            if (crate_name(part)) note_module(modules, omitted, part);
-            if (slash == string_view::npos) break;
+            const auto part = slash == string::npos ? piece : piece.substr(0, slash);
+            if (crate_name(part) && (names.contains(string(part)) || dirs.contains(string(part) + "/")))
+                note_module(modules, omitted, part);
+            if (slash == string::npos) break;
             piece = piece.substr(slash + 1);
         }
         current.clear();
@@ -453,6 +495,7 @@ object file_row(string_view path, string_view text, string_view kind, const std:
     if (kind == "config") {
         string picked;
         int number = 0, kept = 0, first_kept = 0, last_kept = 0;
+        std::vector<int> kept_lines;
         bool follow = false;
         string_view rest = text;
         auto distinctive = [&](string_view line) {
@@ -468,12 +511,19 @@ object file_row(string_view path, string_view text, string_view kind, const std:
                    folded_line.find("handler") != string::npos || folded_line.find("cli") != string::npos ||
                    folded_line.find("index") != string::npos || folded_line.find("script") != string::npos;
         };
+        auto requirement = [&](string_view line) {
+            const auto folded_line = folded(line);
+            return folded_line.find("requires-python") != string::npos ||
+                   folded_line.find("python_requires") != string::npos ||
+                   folded_line.find("rust-version") != string::npos ||
+                   folded_line.find("engines") != string::npos;
+        };
         while (!rest.empty() && kept < slice_lines) {
             ++number;
             auto end = rest.find('\n');
             auto line = rest.substr(0, end);
             const auto folded_line = folded(line);
-            const bool useful = distinctive(line) || folded_line.find("name") != string::npos ||
+            const bool useful = distinctive(line) || requirement(line) || folded_line.find("name") != string::npos ||
                                 folded_line.find("members") != string::npos ||
                                 folded_line.find("add_executable") != string::npos ||
                                 folded_line.find("add_library") != string::npos ||
@@ -494,14 +544,36 @@ object file_row(string_view path, string_view text, string_view kind, const std:
                 picked.append(line);
                 if (!first_kept) first_kept = number;
                 last_kept = number;
+                kept_lines.push_back(number);
                 ++kept;
             }
             if (end == string_view::npos) break;
             rest.remove_prefix(end + 1);
         }
+        if (kept >= slice_lines) {
+            string_view again = text;
+            int scan = 0;
+            while (!again.empty()) {
+                ++scan;
+                auto stop = again.find('\n');
+                auto line = again.substr(0, stop);
+                if (requirement(line) && picked.find(line) == string::npos) {
+                    const auto cut = picked.rfind('\n');
+                    if (cut != string::npos) picked.resize(cut);
+                    if (!picked.empty()) picked.push_back('\n');
+                    picked.append(line);
+                    last_kept = scan;
+                    if (!kept_lines.empty()) kept_lines.back() = scan;
+                    break;
+                }
+                if (stop == string_view::npos) break;
+                again.remove_prefix(stop + 1);
+            }
+        }
         if (!picked.empty()) {
             object row{{"path", string(path)}, {"kind", string(kind)}, {"start_line", first_kept}, {"end_line", last_kept},
                        {"why", string(kind)}, {"text", picked}};
+            set_row_ranges(row, kept_lines);
             return row;
         }
     }
@@ -517,19 +589,73 @@ object file_row(string_view path, string_view text, string_view kind, const std:
             const bool handler = folded_line.find("fn main") != string::npos || folded_line.find("int main") != string::npos ||
                                  folded_line.find("fn _start") != string::npos || folded_line.find("__all__") != string::npos ||
                                  folded_line.find("handler(") != string::npos;
+            const bool dispatch = kind == "entry" && (folded_line.find("strcmp") != string::npos ||
+                                                      folded_line.find("strncmp") != string::npos ||
+                                                      folded_line.find("op->name") != string::npos ||
+                                                      (folded_line.find("==") != string::npos &&
+                                                       (folded_line.find('"') != string::npos ||
+                                                        folded_line.find('\'') != string::npos) &&
+                                                       (folded_line.find("argv") != string::npos ||
+                                                        folded_line.find("name") != string::npos ||
+                                                        folded_line.find("command") != string::npos)));
             if (kind == "entry" && handler) need += 100;
+            if (kind == "entry" && dispatch) need += 80;
             if (need > best) {
                 best = need;
                 best_line = number;
             }
             if (!fallback && handler) fallback = number;
+            if (dispatch && !best_line) best_line = number;
             if (end == string_view::npos) break;
             rest.remove_prefix(end + 1);
+        }
+        int dispatch_line = 0;
+        if (kind == "entry") {
+            int scan = 0;
+            string_view again = text;
+            while (!again.empty()) {
+                ++scan;
+                auto stop = again.find('\n');
+                auto line = again.substr(0, stop);
+                const auto folded_line = folded(line);
+                const bool command = folded_line.find("strcmp") != string::npos ||
+                                     folded_line.find("strncmp") != string::npos ||
+                                     folded_line.find("op->name") != string::npos ||
+                                     (folded_line.find("==") != string::npos &&
+                                      (folded_line.find('"') != string::npos || folded_line.find('\'') != string::npos) &&
+                                      (folded_line.find("argv") != string::npos || folded_line.find("name") != string::npos ||
+                                       folded_line.find("command") != string::npos));
+                if (command) {
+                    dispatch_line = scan;
+                    break;
+                }
+                if (stop == string_view::npos) break;
+                again.remove_prefix(stop + 1);
+            }
         }
         const int focus = best_line ? best_line : fallback;
         if (focus) {
             first = std::max(1, focus - 1);
             last = std::min(first + slice_lines - 1, static_cast<int>(starts.size()));
+        }
+        if (dispatch_line && (dispatch_line < first || dispatch_line > last)) {
+            const int d_first = std::max(1, dispatch_line - 1);
+            const int d_last = std::min(d_first + slice_lines - 1, static_cast<int>(starts.size()));
+            string body = string(line_of(text, starts, d_first, d_last));
+            if (focus) {
+                body.push_back('\n');
+                body += string(line_of(text, starts, first, last));
+            }
+            object row{{"path", string(path)}, {"kind", string(kind)}, {"start_line", d_first},
+                       {"end_line", d_last}, {"why", string(kind)}, {"text", std::move(body)}};
+            std::vector<int> lines;
+            auto add_window = [&](int from, int to) {
+                for (int line = from; line <= to; ++line) lines.push_back(line);
+            };
+            add_window(d_first, d_last);
+            if (focus) add_window(first, last);
+            set_row_ranges(row, lines);
+            return row;
         }
     }
     object row{{"path", string(path)}, {"kind", string(kind)}, {"start_line", first}, {"end_line", last},
@@ -549,6 +675,7 @@ size_t overview_items(const object& packet) {
     if (packet.contains("modules") && packet.at("modules").is_array())
         count += packet.at("modules").as_array().size();
     if (packet.contains("readme")) ++count;
+    if (packet.contains("manifest")) ++count;
     return count;
 }
 
@@ -588,6 +715,17 @@ object task_context(Database& db, const Inventory& inv, const object& args) {
     size_t definition_total = 0, section_total = 0, file_total = 0, scanned = 0;
     OmittedNames modules_left, subsystems_left;
     bool skipped_for_cap = false;
+    std::set<string> real_dirs, real_names;
+    for (const auto& [path, _] : inv.files) {
+        real_names.insert(string(file_name(path)));
+        for (size_t slash = path.find('/'); slash != string_view::npos; slash = path.find('/', slash + 1)) {
+            real_dirs.insert(string(path.substr(0, slash + 1)));
+            real_names.insert(string(path.substr(0, slash)));
+            const auto start = path.rfind('/', slash ? slash - 1 : 0);
+            const auto begin = start == string_view::npos ? 0 : start + 1;
+            if (slash > begin) real_names.insert(string(path.substr(begin, slash - begin)));
+        }
+    }
     for (const auto& [path, text] : inv.files) {
         if (text.size() > most_source - scanned) {
             skipped_for_cap = true;
@@ -625,10 +763,10 @@ object task_context(Database& db, const Inventory& inv, const object& args) {
         if (readme_path(path) && (readme_text.empty() || (path.find('/') == string::npos && readme_file.find('/') != string::npos))) {
             readme_file = path;
             readme_text = excerpt(text, mixed || entry ? 900 : 0, terms);
-            collect_modules(text, modules, modules_left);
+            collect_modules(text, modules, modules_left, real_dirs, real_names);
         }
         if ((config_path(path) || entry_path(path)) && (entry || mixed || term_hits(path, terms))) {
-            collect_modules(text, modules, modules_left);
+            collect_modules(text, modules, modules_left, real_dirs, real_names);
         }
         const auto starts = line_starts(text);
         if (markdown_path(path)) {
@@ -693,6 +831,11 @@ object task_context(Database& db, const Inventory& inv, const object& args) {
         refresh_parsed(inv, window);
         for (size_t i = 0; i < window.size(); ++i) code[page.definitions + i] = std::move(window[i]);
     }
+    std::vector<string> entry_paths;
+    for (const auto& item : files) {
+        const auto path = string(item.as_object().at("path").as_string());
+        if (entry_path(path)) entry_paths.push_back(path);
+    }
     std::ranges::sort(files, [&](const json::value& a, const json::value& b) {
         const auto& left = a.as_object();
         const auto& right = b.as_object();
@@ -700,9 +843,24 @@ object task_context(Database& db, const Inventory& inv, const object& args) {
         const auto right_path = string(right.at("path").as_string());
         auto file_score = [&](string_view path) {
             int score = term_hits(file_name(path), terms) * 30 + term_hits(path, terms) * 10 + (entry_path(path) ? 8 : 0);
-            if (path == "Cargo.toml" || path == "app/Cargo.toml" || path == "CMakeLists.txt" || path == "package.json" ||
-                path == "pyproject.toml")
+            if (file_name(path) == "Cargo.toml" || file_name(path) == "CMakeLists.txt" || file_name(path) == "package.json" ||
+                file_name(path) == "pyproject.toml")
                 score += 80;
+            if (entry) {
+                for (const auto& other : entry_paths) {
+                    const auto slash = other.rfind('/');
+                    if (slash == string::npos) continue;
+                    string_view dir = string_view(other).substr(0, slash);
+                    while (!dir.empty()) {
+                        if (path == string(dir) + "/Cargo.toml" || path == string(dir) + "/package.json" ||
+                            path == string(dir) + "/pyproject.toml" || path == string(dir) + "/CMakeLists.txt")
+                            score += 40;
+                        const auto cut = dir.rfind('/');
+                        if (cut == string_view::npos) break;
+                        dir = dir.substr(0, cut);
+                    }
+                }
+            }
             if (path.starts_with("spikes/")) score -= 40;
             static constexpr string_view generic[] = {"main", "entry", "point", "rust", "toolchain", "package",
                                                       "install", "json", "mcp", "cmakelists", "index"};
@@ -756,6 +914,41 @@ object task_context(Database& db, const Inventory& inv, const object& args) {
     if (!fits(packet, budget)) throw Error("budget_too_small");
 
     size_t overview_cut = 0;
+    auto attach_manifest = [&] {
+        if (packet.contains("manifest") || page.more) return;
+        for (string_view manifest : {"package.json", "pyproject.toml", "Cargo.toml"}) {
+            auto found = inv.files.find(string(manifest));
+            if (found == inv.files.end()) continue;
+            string_view text = found->second;
+            string_view rest = text;
+            while (!rest.empty()) {
+                auto end = rest.find('\n');
+                auto line = rest.substr(0, end);
+                const auto folded_line = folded(line);
+                if (folded_line.find("\"name\"") != string::npos || folded_line.find("name") != string::npos) {
+                    constexpr size_t most_manifest = 240;
+                    object manifest_row{{"path", string(manifest)}, {"text", string(line.substr(0, most_manifest))}};
+                    if (line.size() > most_manifest) manifest_row["truncated"] = true;
+                    packet["manifest"] = std::move(manifest_row);
+                    break;
+                }
+                if (end == string_view::npos) break;
+                rest.remove_prefix(end + 1);
+            }
+            if (packet.contains("manifest")) break;
+        }
+    };
+    auto drop_manifest = [&] {
+        if (!packet.contains("manifest")) return;
+        packet.erase("manifest");
+        int64_t prior = 0;
+        if (packet.contains("overview_omitted")) {
+            const auto& value = packet.at("overview_omitted");
+            prior = value.is_int64() ? value.as_int64() : static_cast<int64_t>(value.to_number<uint64_t>());
+        }
+        packet["overview_omitted"] = prior + 1;
+        packet["complete"] = false;
+    };
     auto attach_overview = [&] {
         if (!(mixed && !entry && !page.more)) return;
         object architecture{{"subsystems", subsystems}, {"files", arch_files}};
@@ -764,6 +957,7 @@ object task_context(Database& db, const Inventory& inv, const object& args) {
         if (!readme_text.empty()) {
             packet["readme"] = object{{"path", readme_file}, {"text", readme_text}};
         }
+        attach_manifest();
         if (arch_total > arch_files.size()) {
             packet["architecture_files_omitted"] = static_cast<int64_t>(arch_total - arch_files.size());
             packet["complete"] = false;
@@ -786,6 +980,9 @@ object task_context(Database& db, const Inventory& inv, const object& args) {
             } else if (packet.contains("readme")) {
                 packet.erase("readme");
                 ++overview_cut;
+            } else if (packet.contains("manifest")) {
+                packet.erase("manifest");
+                ++overview_cut;
             } else if (packet.contains("modules") && packet.at("modules").as_array().size() > 4) {
                 packet.at("modules").as_array().pop_back();
                 ++overview_cut;
@@ -800,6 +997,7 @@ object task_context(Database& db, const Inventory& inv, const object& args) {
             packet.erase("architecture");
             packet.erase("modules");
             packet.erase("readme");
+            packet.erase("manifest");
             packet["overview_omitted"] = static_cast<int64_t>(overview_cut + removed);
             packet["complete"] = false;
         }
@@ -853,6 +1051,15 @@ object task_context(Database& db, const Inventory& inv, const object& args) {
         }
         tests = related_tests(inv, code[0].path, code[0].name, test_total);
         for (auto& item : tests) item.as_object()["certainty"] = "inferred";
+        std::ranges::stable_sort(callers, [](const json::value& a, const json::value& b) {
+            auto rank = [](const json::value& row) {
+                const auto& item = row.as_object();
+                if (item.contains("certainty") && item.at("certainty").as_string() == "certain") return 0;
+                if (item.contains("why") && item.at("why").as_string() == "unknown_receiver") return 2;
+                return 1;
+            };
+            return rank(a) < rank(b);
+        });
     }
 
     const size_t remain_files = files.size();
@@ -874,10 +1081,59 @@ object task_context(Database& db, const Inventory& inv, const object& args) {
     attach_overview();
     if (mixed && !entry) take("sections", sections, remain_secs, budget);
     if (!entry) take("definitions", definitions, remain_defs, budget);
+    auto slim_definition = [&](object row, bool paths_only) {
+        if (paths_only) {
+            object slim{{"path", row.at("path")}, {"start_line", row.at("start_line")}};
+            if (row.contains("name")) slim["name"] = row.at("name");
+            return slim;
+        }
+        if (row.contains("text") && row.at("text").is_string()) {
+            string body = string(row.at("text").as_string());
+            const auto cut = body.find('\n');
+            if (cut != string::npos) body.resize(cut);
+            row["text"] = body;
+            row.erase("end_line");
+        }
+        return row;
+    };
+    auto shorten_definitions = [&](bool paths_only, bool refill) {
+        if (entry || definitions.empty() || !packet.contains("definitions")) return;
+        array rows;
+        const auto& source = refill ? definitions : packet.at("definitions").as_array();
+        for (const auto& item : source) rows.push_back(slim_definition(item.as_object(), paths_only));
+        const size_t total = refill ? remain_defs : rows.size() + (packet.contains("definitions_omitted")
+            ? static_cast<size_t>(packet.at("definitions_omitted").to_number<int64_t>()) : 0);
+        packet["definitions"] = array{};
+        packet["definitions_omitted"] = static_cast<int64_t>(total);
+        fill(packet, "definitions", std::move(rows), total, budget);
+        packet["complete"] = false;
+    };
+    bool expanded_definitions = false;
+    auto fit_definitions = [&](bool restore = false) {
+        if (entry || !packet.contains("definitions")) return;
+        const bool omitted = packet.contains("definitions_omitted");
+        if (fits(packet, budget) && !omitted) return;
+        const bool refill = !expanded_definitions && omitted;
+        shorten_definitions(false, refill);
+        if (!fits(packet, budget) || packet.contains("definitions_omitted"))
+            shorten_definitions(true, restore && packet.contains("definitions_omitted"));
+        expanded_definitions = true;
+    };
+    auto shorten_for_more = [&] {
+        if (entry || !packet.contains("definitions") || packet.at("definitions").as_array().empty()) return;
+        bool bulky = false;
+        for (const auto& item : packet.at("definitions").as_array()) {
+            if (item.is_object() && item.as_object().contains("text")) bulky = true;
+        }
+        if (!bulky && !packet.contains("definitions_omitted")) return;
+        shorten_definitions(false, false);
+        if (!fits(packet, budget) || packet.contains("definitions_omitted")) shorten_definitions(true, false);
+        expanded_definitions = true;
+    };
+    if (!entry && packet.contains("definitions_omitted")) fit_definitions();
     if (!mixed && !entry) take("sections", sections, remain_secs, budget);
     if (!entry) take("callers", callers, caller_total, budget);
     if (!entry) take("tests", tests, test_total, budget);
-
     array next;
     auto omitted_handles = [&](string_view key, const std::vector<RankedHit>& hits, size_t offset) {
         if (!packet.contains(key)) return;
@@ -920,12 +1176,14 @@ object task_context(Database& db, const Inventory& inv, const object& args) {
             packet["complete"] = false;
         };
         auto drop_overview = [&] {
-            if (!(packet.contains("architecture") || packet.contains("modules") || packet.contains("readme")))
+            if (!(packet.contains("architecture") || packet.contains("modules") || packet.contains("readme") ||
+                  packet.contains("manifest")))
                 return false;
             const size_t removed = overview_items(packet);
             packet.erase("architecture");
             packet.erase("modules");
             packet.erase("readme");
+            packet.erase("manifest");
             int64_t prior = 0;
             if (packet.contains("overview_omitted")) {
                 const auto& value = packet.at("overview_omitted");
@@ -937,11 +1195,28 @@ object task_context(Database& db, const Inventory& inv, const object& args) {
         };
         while (!fits(packet, budget)) {
             packet.erase("more");
+            packet.erase("next");
+            shorten_for_more();
             bool dropped = false;
+            if (fits(packet, budget)) {
+                const size_t trial_files = page.files + kept_count("files");
+                const size_t trial_defs = page.definitions + kept_count("definitions");
+                const size_t trial_secs = page.sections + kept_count("sections");
+                const bool trial_remain = trial_files < file_total || trial_defs < code.size() || trial_secs < docs.size();
+                if (!trial_remain) return;
+                packet["more"] = more_handle(inv.snapshot, query, trial_files, trial_defs, trial_secs);
+                if (fits(packet, budget)) return;
+                packet.erase("more");
+            }
             // Entry packets keep ranked files. Orientation packets keep the overview.
-            const char* order[] = {"tests", "callers", "definitions", "sections", "files"};
+            const char* order[] = {"importers", "tests", "callers", "definitions", "sections", "files"};
             for (string_view key : order) {
                 if (entry && key == "files") break;
+                if (key == "definitions") fit_definitions();
+                if (fits(packet, budget)) {
+                    dropped = true;
+                    break;
+                }
                 if (!packet.contains(key) || packet.at(key).as_array().empty()) continue;
                 if (key == "callers") {
                     const auto dropped = caller_key(packet.at(key).as_array().back());
@@ -959,8 +1234,32 @@ object task_context(Database& db, const Inventory& inv, const object& args) {
                 note_removed("files");
                 dropped = true;
             }
-            if (!dropped && !entry) dropped = drop_overview();
-            if (!dropped) throw Error("budget_too_small");
+            if (!dropped && !fits(packet, budget) && !entry) dropped = drop_overview();
+            if (fits(packet, budget)) {
+                const size_t trial_files = page.files + kept_count("files");
+                const size_t trial_defs = page.definitions + kept_count("definitions");
+                const size_t trial_secs = page.sections + kept_count("sections");
+                const bool trial_remain = trial_files < file_total || trial_defs < code.size() || trial_secs < docs.size();
+                if (!trial_remain) return;
+                packet["more"] = more_handle(inv.snapshot, query, trial_files, trial_defs, trial_secs);
+                if (fits(packet, budget)) return;
+                packet.erase("more");
+                for (string_view key : order) {
+                    if (!packet.contains(key) || packet.at(key).as_array().empty()) continue;
+                    if (key == "callers") {
+                        const auto gone = caller_key(packet.at(key).as_array().back());
+                        omitted_callers.add(gone);
+                        caller_universe.add(gone);
+                    }
+                    packet.at(key).as_array().pop_back();
+                    note_removed(key);
+                    dropped = true;
+                    break;
+                }
+            }
+            if (!dropped) {
+                throw Error("budget_too_small");
+            }
             const size_t again_files = page.files + kept_count("files");
             const size_t again_defs = page.definitions + kept_count("definitions");
             const size_t again_secs = page.sections + kept_count("sections");
@@ -1016,6 +1315,20 @@ object task_context(Database& db, const Inventory& inv, const object& args) {
             packet["complete"] = false;
         }
     };
+    auto drop_importers = [&] {
+        if (!packet.contains("importers")) return;
+        const size_t kept = packet.at("importers").as_array().size();
+        packet.erase("importers");
+        int64_t omitted = static_cast<int64_t>(kept);
+        if (packet.contains("importers_omitted")) {
+            const auto& value = packet.at("importers_omitted");
+            omitted += value.is_int64() ? value.as_int64() : static_cast<int64_t>(value.to_number<uint64_t>());
+        }
+        if (omitted) {
+            packet["importers_omitted"] = omitted;
+            packet["complete"] = false;
+        }
+    };
     if (graph_context) {
         loaded_graph_callers = graph_callers(db, inv, code[0].name, code[0].path, 1);
         for (const auto& item : loaded_graph_callers) caller_universe.add(caller_key(item));
@@ -1024,8 +1337,10 @@ object task_context(Database& db, const Inventory& inv, const object& args) {
     if (!packet.contains("callers")) packet["callers"] = json::array{};
     write_caller_omitted();
     if (!fits(packet, budget)) {
+        drop_importers();
         drop_tail(packet, "tests", budget);
         drop_tail(packet, "callers", budget);
+        fit_definitions(true);
         drop_tail(packet, "definitions", budget);
         drop_tail(packet, "sections", budget);
         drop_tail(packet, "files", budget);
@@ -1065,11 +1380,13 @@ object task_context(Database& db, const Inventory& inv, const object& args) {
     else if (!skipped_for_cap) packet["complete"] = true;
     if (!fits(packet, budget)) {
         packet.erase("more");
-        if (entry && (packet.contains("architecture") || packet.contains("modules") || packet.contains("readme"))) {
+        if (entry && (packet.contains("architecture") || packet.contains("modules") || packet.contains("readme") ||
+                      packet.contains("manifest"))) {
             const size_t removed = overview_items(packet);
             packet.erase("architecture");
             packet.erase("modules");
             packet.erase("readme");
+            packet.erase("manifest");
             int64_t prior = 0;
             if (packet.contains("overview_omitted")) {
                 const auto& value = packet.at("overview_omitted");
@@ -1077,8 +1394,11 @@ object task_context(Database& db, const Inventory& inv, const object& args) {
             }
             packet["overview_omitted"] = prior + static_cast<int64_t>(removed);
         }
+        drop_importers();
         drop_tail(packet, "tests", budget);
         drop_tail(packet, "callers", budget);
+        shorten_for_more();
+        fit_definitions(true);
         drop_tail(packet, "definitions", budget);
         drop_tail(packet, "sections", budget);
         drop_tail(packet, "files", budget);
@@ -1089,6 +1409,115 @@ object task_context(Database& db, const Inventory& inv, const object& args) {
         write_caller_omitted();
         recount("tests", test_total);
         packet["complete"] = false;
+        if (!fits(packet, budget)) throw Error("budget_too_small");
+    }
+    if (ident_query(query) && !code.empty() && !entry) {
+        size_t importer_total = 0;
+        string defining = code[0].path;
+        if (packet.contains("definitions")) {
+            for (const auto& item : packet.at("definitions").as_array()) {
+                if (!item.is_object()) continue;
+                const auto& row = item.as_object();
+                if (row.contains("why") && row.at("why").as_string() == "exact_name" && row.contains("path")) {
+                    defining = string(row.at("path").as_string());
+                    break;
+                }
+            }
+        }
+        auto items = related_importers(inv, defining, importer_total);
+        auto library_root = [](string_view path) {
+            const auto slash = path.rfind('/');
+            const auto name = slash == string_view::npos ? path : path.substr(slash + 1);
+            return name == "lib.rs" || name == "mod.rs" || name == "__init__.py" || name == "index.ts" ||
+                   name == "index.js";
+        };
+        string_view dir = defining;
+        while (true) {
+            const auto slash = dir.rfind('/');
+            const string prefix = slash == string_view::npos ? string{} : string(dir.substr(0, slash + 1));
+            for (const auto& [other, text] : inv.files) {
+                if (!library_root(other)) continue;
+                const auto other_slash = other.rfind('/');
+                const string other_dir = other_slash == string::npos ? string{} : other.substr(0, other_slash + 1);
+                if (other_dir != prefix) continue;
+                if (text.find(query) == string::npos) continue;
+                int line = 1;
+                string_view rest = text;
+                while (!rest.empty()) {
+                    auto end = rest.find('\n');
+                    if (rest.substr(0, end).find(query) != string_view::npos) break;
+                    if (end == string_view::npos) break;
+                    rest.remove_prefix(end + 1);
+                    ++line;
+                }
+                bool seen = false;
+                for (const auto& item : items)
+                    if (item.as_object().at("path").as_string() == other) seen = true;
+                if (!seen) items.push_back(object{{"path", other}, {"line", line}, {"certainty", "inferred"}});
+                break;
+            }
+            if (slash == string_view::npos) break;
+            dir = dir.substr(0, slash);
+        }
+        auto barrel = [](string_view path) {
+            const auto slash = path.rfind('/');
+            const auto name = slash == string_view::npos ? path : path.substr(slash + 1);
+            return name == "index.ts" || name == "index.js" || name == "index.tsx" || name == "__init__.py" ||
+                   name == "mod.rs" || name == "lib.rs";
+        };
+        std::ranges::stable_sort(items, [&](const json::value& a, const json::value& b) {
+            const auto& left = a.as_object();
+            const auto& right = b.as_object();
+            const bool left_barrel = barrel(left.at("path").as_string());
+            const bool right_barrel = barrel(right.at("path").as_string());
+            if (left_barrel != right_barrel) return left_barrel;
+            const bool left_certain = left.contains("certainty") && left.at("certainty").as_string() == "certain";
+            const bool right_certain = right.contains("certainty") && right.at("certainty").as_string() == "certain";
+            return left_certain && !right_certain;
+        });
+        array compact;
+        constexpr size_t most_importers = 8;
+        for (const auto& item : items) {
+            if (compact.size() >= most_importers) break;
+            const auto& row = item.as_object();
+            compact.push_back(object{{"path", row.at("path")}, {"line", row.at("line")}});
+        }
+        const size_t available = std::max(importer_total, items.size());
+        if (!compact.empty()) {
+            array retry = compact;
+            reserve(packet, "importers", available);
+            fill(packet, "importers", std::move(compact), available, budget);
+            if (!fits(packet, budget) || !packet.contains("importers") || packet.at("importers").as_array().empty()) {
+                packet.erase("importers");
+                packet.erase("importers_omitted");
+                if (packet.contains("definitions")) {
+                    for (auto& item : packet.at("definitions").as_array()) {
+                        if (!item.is_object()) continue;
+                        auto& row = item.as_object();
+                        if (row.contains("why") && row.at("why").as_string() == "exact_name") continue;
+                        row = slim_definition(std::move(row), true);
+                    }
+                }
+                fit_definitions(true);
+                shorten_for_more();
+                reserve(packet, "importers", available);
+                fill(packet, "importers", std::move(retry), available, budget);
+                if (!fits(packet, budget) || !packet.contains("importers") || packet.at("importers").as_array().empty()) {
+                    packet.erase("importers");
+                    packet["importers_omitted"] = static_cast<int64_t>(available);
+                }
+            }
+        } else if (available) {
+            packet["importers_omitted"] = static_cast<int64_t>(available);
+        }
+        if (packet.contains("importers_omitted")) packet["complete"] = false;
+        if (fits(packet, budget)) {
+            attach_manifest();
+            if (!fits(packet, budget)) drop_manifest();
+        }
+        if (!fits(packet, budget)) drop_importers();
+        if (!fits(packet, budget)) drop_tail(packet, "callers", budget);
+        if (!fits(packet, budget)) fit_definitions(true);
         if (!fits(packet, budget)) throw Error("budget_too_small");
     }
     return packet;

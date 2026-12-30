@@ -187,18 +187,23 @@ array related_importers(const Inventory& inv, string_view path, size_t& total) {
 
 void attach_related(object& packet, const Inventory& inv, string_view path, string_view symbol,
                     const object& args, int64_t budget) {
-    auto* parts = args.if_contains("include");
-    if (!parts) return;
     bool tests = false, importers = false;
-    for (const auto& part : parts->as_array()) {
-        tests |= part.as_string() == "tests";
-        importers |= part.as_string() == "importers";
+    if (auto* parts = args.if_contains("include")) {
+        for (const auto& part : parts->as_array()) {
+            tests |= part.as_string() == "tests";
+            importers |= part.as_string() == "importers";
+        }
     }
+    size_t test_total = 0;
+    auto test_items = related_tests(inv, path, symbol, test_total);
     if (tests) {
-        size_t total = 0;
-        auto items = related_tests(inv, path, symbol, total);
-        reserve(packet, "tests", total);
-        fill(packet, "tests", std::move(items), total, budget);
+        reserve(packet, "tests", test_total);
+        fill(packet, "tests", std::move(test_items), test_total, budget);
+    } else if (test_total) {
+        array paths;
+        for (const auto& item : test_items) paths.emplace_back(string(item.as_object().at("path").as_string()));
+        reserve(packet, "tests", paths.size());
+        fill(packet, "tests", std::move(paths), test_total, budget);
     }
     if (importers && !path.empty()) {
         size_t total = 0;
