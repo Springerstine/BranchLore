@@ -207,8 +207,8 @@ class SafeConfig(ProjectTest):
             json.dumps({
                 "name": "demo",
                 "image": "demo-image",
-                "remoteEnv": {"TOKEN": OPAQUE},
-                "containerEnv": {"TOKEN": OPAQUE_TWO},
+                "remoteEnv": {"APP_CUSTOM_VAL": OPAQUE},
+                "containerEnv": {"APP_CUSTOM_VAL": OPAQUE_TWO},
             }) + "\n",
         )
         packet = self.entry_packet()
@@ -237,6 +237,53 @@ class SafeConfig(ProjectTest):
         self.assertIn("mcp", blob)
         self.assertIn("--token", blob)
         self.assertIn("--api-key=placeholder", blob)
+
+    def test_pass_pwd_and_api_key_names_are_redacted(self):
+        self.write("package.json", '{\n  "name": "demo"\n}\n')
+        self.write(
+            ".mcp.json",
+            json.dumps({
+                "command": "ok-command",
+                "DB_PASS": OPAQUE,
+                "X-API-Key": OPAQUE_TWO,
+                "pwd": OPAQUE,
+            }) + "\n",
+        )
+        packet = self.entry_packet()
+        blob = self.packet_blob(packet)
+        self.assertNotIn(OPAQUE, blob)
+        self.assertNotIn(OPAQUE_TWO, blob)
+        self.assertIn("placeholder", blob)
+        self.assertIn("ok-command", blob)
+
+    def test_more_args_flags_and_runargs_are_redacted(self):
+        self.write("package.json", '{\n  "name": "demo"\n}\n')
+        self.write(
+            ".mcp.json",
+            json.dumps({
+                "command": "ok-command",
+                "args": [
+                    "mcp",
+                    "--client-secret", OPAQUE,
+                    "--access-token=" + OPAQUE_TWO,
+                    "--env", OPAQUE,
+                    "-e", OPAQUE_TWO,
+                ],
+                "runArgs": ["--client-secret", OPAQUE, "--access-token", OPAQUE_TWO],
+            }) + "\n",
+        )
+        packet = self.entry_packet()
+        blob = self.packet_blob(packet)
+        self.assertNotIn(OPAQUE, blob)
+        self.assertNotIn(OPAQUE_TWO, blob)
+        self.assertIn("placeholder", blob)
+        self.assertIn("ok-command", blob)
+        self.assertIn("--client-secret", blob)
+        self.assertIn("--access-token=placeholder", blob)
+        self.assertIn("--access-token", blob)
+        self.assertIn("runArgs", blob)
+        self.assertIn("--env", blob)
+        self.assertIn("-e", blob)
 
     def test_credentials_private_auth_and_pass_are_redacted(self):
         self.write("package.json", '{\n  "name": "demo"\n}\n')

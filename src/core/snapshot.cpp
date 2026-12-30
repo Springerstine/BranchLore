@@ -1728,10 +1728,25 @@ constexpr string_view safe_config_allowlist[] = {
 };
 
 bool structural_config_key(string_view folded) {
-    for (auto name : {"mcpservers", "servers", "command", "args", "type", "url", "name", "image", "build",
-                      "features", "forwardports", "postcreatecommand", "customizations", "extensions",
+    for (auto name : {"mcpservers", "servers", "command", "args", "runargs", "type", "url", "name", "image",
+                      "build", "features", "forwardports", "postcreatecommand", "customizations", "extensions",
                       "settings", "mounts", "workspacefolder"})
         if (folded == name) return true;
+    return false;
+}
+
+bool key_alnum(char c) {
+    return (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9');
+}
+
+bool key_component_is(string_view folded, string_view name) {
+    size_t pos = 0;
+    while (pos < folded.size()) {
+        while (pos < folded.size() && !key_alnum(folded[pos])) ++pos;
+        const size_t start = pos;
+        while (pos < folded.size() && key_alnum(folded[pos])) ++pos;
+        if (start < pos && folded.substr(start, pos - start) == name) return true;
+    }
     return false;
 }
 
@@ -1740,24 +1755,29 @@ bool sensitive_config_key(string_view key) {
     if (structural_config_key(folded)) return false;
     if (folded.size() >= 3 && folded.ends_with("env")) return true;
     if (folded == "key" || folded == "_key" || folded.ends_with("_key")) return true;
+    if (folded == "api-key" || folded == "x-api-key" || folded.ends_with("-api-key") ||
+        folded.find("api-key") != string::npos)
+        return true;
     for (auto name : {"headers", "authorization", "token", "secret", "password", "passphrase", "pass",
-                      "api_key", "apikey", "credential", "credentials", "cookie", "bearer", "auth",
-                      "private", "privatekey", "private_key"})
+                      "passwd", "pwd", "api_key", "apikey", "credential", "credentials", "cookie", "bearer",
+                      "auth", "private", "privatekey", "private_key"})
         if (folded == name) return true;
-    for (auto part : {"credential", "private", "secret", "token", "password", "passphrase", "apikey",
-                      "api_key", "cookie", "bearer", "authorization"})
+    for (auto part : {"credential", "private", "secret", "token", "password", "passphrase", "passwd",
+                      "apikey", "api_key", "cookie", "bearer", "authorization"})
         if (folded.find(part) != string::npos) return true;
+    for (auto name : {"pass", "passwd", "password", "passphrase", "pwd"})
+        if (key_component_is(folded, name)) return true;
     if (folded.find("auth") != string::npos) return true;
     return false;
 }
 
 bool sensitive_cli_flag(string_view flag) {
     const auto folded = lower(string(flag));
-    for (auto name : {"--password", "-p", "--pass", "--token", "--secret", "--api-key", "--apikey",
-                      "--auth", "--bearer", "--key", "--header", "-h", "--credential", "--credentials",
-                      "--private-key", "--cookie"})
-        if (folded == name) return true;
-    return false;
+    if (folded == "-e" || folded == "-p" || folded == "-h") return true;
+    size_t start = 0;
+    while (start < folded.size() && folded[start] == '-') ++start;
+    if (start == 0 || start == folded.size()) return false;
+    return sensitive_config_key(string_view(folded).substr(start));
 }
 
 void redact_config(json::value& value);
@@ -1801,7 +1821,8 @@ void redact_config(json::value& value) {
         for (auto& item : value.as_object()) {
             if (sensitive_config_key(item.key())) {
                 redact_nested(item.value());
-            } else if (lower(string(item.key())) == "args") {
+            } else if (const auto folded_key = lower(string(item.key()));
+                       folded_key == "args" || folded_key == "runargs") {
                 redact_args(item.value());
             } else {
                 redact_config(item.value());
