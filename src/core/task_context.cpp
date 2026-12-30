@@ -914,14 +914,8 @@ object task_context(Database& db, const Inventory& inv, const object& args) {
     if (!fits(packet, budget)) throw Error("budget_too_small");
 
     size_t overview_cut = 0;
-    auto attach_overview = [&] {
-        if (!(mixed && !entry && !page.more)) return;
-        object architecture{{"subsystems", subsystems}, {"files", arch_files}};
-        packet["architecture"] = std::move(architecture);
-        if (!modules.empty()) packet["modules"] = modules;
-        if (!readme_text.empty()) {
-            packet["readme"] = object{{"path", readme_file}, {"text", readme_text}};
-        }
+    auto attach_manifest = [&] {
+        if (packet.contains("manifest") || page.more) return;
         for (string_view manifest : {"package.json", "pyproject.toml", "Cargo.toml"}) {
             auto found = inv.files.find(string(manifest));
             if (found == inv.files.end()) continue;
@@ -943,6 +937,27 @@ object task_context(Database& db, const Inventory& inv, const object& args) {
             }
             if (packet.contains("manifest")) break;
         }
+    };
+    auto drop_manifest = [&] {
+        if (!packet.contains("manifest")) return;
+        packet.erase("manifest");
+        int64_t prior = 0;
+        if (packet.contains("overview_omitted")) {
+            const auto& value = packet.at("overview_omitted");
+            prior = value.is_int64() ? value.as_int64() : static_cast<int64_t>(value.to_number<uint64_t>());
+        }
+        packet["overview_omitted"] = prior + 1;
+        packet["complete"] = false;
+    };
+    auto attach_overview = [&] {
+        if (!(mixed && !entry && !page.more)) return;
+        object architecture{{"subsystems", subsystems}, {"files", arch_files}};
+        packet["architecture"] = std::move(architecture);
+        if (!modules.empty()) packet["modules"] = modules;
+        if (!readme_text.empty()) {
+            packet["readme"] = object{{"path", readme_file}, {"text", readme_text}};
+        }
+        attach_manifest();
         if (arch_total > arch_files.size()) {
             packet["architecture_files_omitted"] = static_cast<int64_t>(arch_total - arch_files.size());
             packet["complete"] = false;
@@ -1397,6 +1412,8 @@ object task_context(Database& db, const Inventory& inv, const object& args) {
         if (!fits(packet, budget)) throw Error("budget_too_small");
     }
     if (ident_query(query) && !code.empty() && !entry) {
+        attach_manifest();
+        if (!fits(packet, budget)) drop_manifest();
         size_t importer_total = 0;
         string defining = code[0].path;
         if (packet.contains("definitions")) {
@@ -1496,7 +1513,10 @@ object task_context(Database& db, const Inventory& inv, const object& args) {
             packet["importers_omitted"] = static_cast<int64_t>(available);
         }
         if (packet.contains("importers_omitted")) packet["complete"] = false;
-        if (!fits(packet, budget) && packet.contains("manifest")) packet.erase("manifest");
+        if (!fits(packet, budget)) drop_manifest();
+        if (!fits(packet, budget)) drop_importers();
+        if (!fits(packet, budget)) drop_tail(packet, "callers", budget);
+        if (!fits(packet, budget)) fit_definitions(true);
         if (!fits(packet, budget)) throw Error("budget_too_small");
     }
     return packet;

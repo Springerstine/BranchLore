@@ -300,6 +300,27 @@ class TokenUse(ProjectTest):
         self.assertLessEqual(len(manifest.get("text", "")), 512, packet)
         self.assertTrue(manifest.get("truncated"), packet)
 
+    def test_importer_budget_counts_dropped_manifest(self):
+        self.write("app.py", "def widget():\n    return 1\n")
+        self.write("package.json", '{\n  "name": "lantern-manifest-marker",\n  "main": "app.py"\n}\n')
+        for i in range(12):
+            self.write(f"use{i}.py", f"from app import widget\n\ndef u{i}():\n    return widget()\n")
+        wide = self.cli("task_context", "--query", "widget", "--budget-bytes", "4096")
+        self.assertEqual(wide.get("manifest", {}).get("path"), "package.json", wide)
+        self.assertIn("lantern-manifest-marker", wide.get("manifest", {}).get("text", ""), wide)
+        # 960 still carries the manifest. 975 is over budget until the importer
+        # step drops that manifest, then counts the drop.
+        kept = self.cli("task_context", "--query", "widget", "--budget-bytes", "960")
+        self.assertIn("lantern-manifest-marker", kept.get("manifest", {}).get("text", ""), kept)
+        result = self.run_cli("task_context", "--query", "widget", "--budget-bytes", "975")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        packet = json.loads(result.stdout)
+        self.assertNotIn("manifest", packet)
+        self.assertGreaterEqual(packet.get("overview_omitted", 0), 1, packet)
+        self.assertIs(packet.get("complete"), False, packet)
+        self.assertIn("importers_omitted", packet)
+        self.assertLessEqual(len(result.stdout), 975, packet)
+
     def test_plain_text_drop_counts_remaining_lines(self):
         self.write("app.py", "def greet():\n\treturn \"hello\"\n")
         found = None
