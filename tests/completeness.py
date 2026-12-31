@@ -144,6 +144,10 @@ class CompletenessGrader(unittest.TestCase):
     def test_strict_cheaper_fails_empty_or_mismatched_task_rows(self):
         suite = {"tasks": [{"id": "demo-symbol"}, {"id": "demo-impact"}]}
         self.assertEqual(strict_cheaper_failures({"repos": {}}, suite), ["empty repos"])
+        self.assertEqual(
+            strict_cheaper_failures({"repos": {"Demo": {}}}, suite),
+            ["empty task rows"],
+        )
         short = {
             "repos": {
                 "Demo": {

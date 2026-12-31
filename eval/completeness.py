@@ -468,6 +468,9 @@ def strict_cheaper_failures(results: dict, suite: dict | None = None) -> list[st
         failures.append("empty repos")
         return failures
     rows = counted_task_rows(results)
+    if not rows:
+        failures.append("empty task rows")
+        return failures
     expected = None
     if suite is not None:
         expected = len(suite.get("tasks") or [])

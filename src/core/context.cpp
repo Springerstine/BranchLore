@@ -375,18 +375,20 @@ string tag_of(string_view text) {
     return out;
 }
 
+void append_query_field(string& key, string_view value) {
+    key += std::to_string(value.size());
+    key += ':';
+    key += value;
+}
+
 string search_query_key(const Request& req) {
-    string key = lower(req.task);
-    key += '\n';
-    key += req.since;
-    key += '\n';
-    key += req.only_changed ? "only" : "prefer";
-    key += '\n';
-    key += req.prefix;
-    key += '\n';
-    key += std::to_string(req.around);
-    key += '\n';
-    key += req.focus;
+    string key;
+    append_query_field(key, lower(req.task));
+    append_query_field(key, req.since);
+    append_query_field(key, req.only_changed ? "only" : "prefer");
+    append_query_field(key, req.prefix);
+    append_query_field(key, std::to_string(req.around));
+    append_query_field(key, req.focus);
     return key;
 }
 
@@ -404,7 +406,7 @@ size_t parse_offset(string_view text) {
     return offset;
 }
 
-size_t parse_search_more(string_view text, string_view snapshot, const Request& req) {
+size_t parse_search_more(string_view text, string_view snapshot, string_view query_tag) {
     if (text.empty()) return 0;
     const auto first = text.find(':');
     const auto second = first == string_view::npos ? string_view::npos : text.find(':', first + 1);
@@ -416,20 +418,22 @@ size_t parse_search_more(string_view text, string_view snapshot, const Request& 
     for (char c : prefix)
         if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'))) throw Error("invalid_arguments");
     if (prefix != snapshot) throw Error("stale_handle");
-    if (tag != search_query_tag(req)) throw Error("invalid_arguments");
+    if (tag != query_tag) throw Error("invalid_arguments");
     const auto rest = text.substr(second + 1);
     if (rest.find(':') != string_view::npos) throw Error("invalid_arguments");
     return parse_offset(rest);
 }
 
-string search_more_handle(string_view snapshot, const Request& req, size_t offset) {
-    return string(snapshot) + ":" + search_query_tag(req) + ":" + std::to_string(offset);
+string search_more_handle(string_view snapshot, string_view query_tag, size_t offset) {
+    return string(snapshot) + ":" + string(query_tag) + ":" + std::to_string(offset);
 }
 
 json::object search_page_answer(const Inventory& inv, const Request& req, const Embeddings& model, bool grouped,
-                                const std::vector<const Span*>& spans, const Branch* branch, size_t capped) {
+                                const std::vector<const Span*>& spans, const Branch* branch, size_t capped,
+                                string_view bound_tag = {}) {
+    const string query_tag = bound_tag.empty() ? search_query_tag(req) : string(bound_tag);
     const size_t kept = capped && spans.size() >= capped ? spans.size() - capped : spans.size();
-    const size_t offset = parse_search_more(req.more, inv.snapshot, req);
+    const size_t offset = parse_search_more(req.more, inv.snapshot, query_tag);
     if (!req.more.empty() && offset >= spans.size()) throw Error("invalid_arguments");
     const size_t page_end = offset == 0 ? kept : spans.size();
     json::object packet{{"mode", model.reason.empty() ? "hybrid" : "lexical_only"}, {"snapshot", inv.snapshot}};
@@ -437,7 +441,7 @@ json::object search_page_answer(const Inventory& inv, const Request& req, const 
     if (!grouped || inv.partial) packet["partial_paths"] = inv.partial;
     packet["omitted"] = static_cast<int64_t>(spans.size());
     packet["complete"] = false;
-    packet["more"] = search_more_handle(inv.snapshot, req, spans.size());
+    packet["more"] = search_more_handle(inv.snapshot, query_tag, spans.size());
     if (branch) packet["since"] = json::object{{"commit", branch->commit}, {"changed", branch->files.size()}};
     auto key = grouped ? "rows" : "lines";
     packet[key] = json::array{};
@@ -483,7 +487,7 @@ json::object search_page_answer(const Inventory& inv, const Request& req, const 
         return json::array{first + 1, text};
     };
     const size_t limit = static_cast<size_t>(req.budget);
-    auto fits_alone = [&](const Span& span) {
+    auto fits_alone = [&](const Span& span, size_t index, size_t skipped_now) {
         const auto saved_previous = previous;
         const auto saved_sent = sent;
         previous = {};
@@ -491,15 +495,23 @@ json::object search_page_answer(const Inventory& inv, const Request& req, const 
         json::object empty{{"mode", model.reason.empty() ? "hybrid" : "lexical_only"}, {"snapshot", inv.snapshot}};
         if (!grouped || inv.excluded) empty["excluded"] = inv.excluded;
         if (!grouped || inv.partial) empty["partial_paths"] = inv.partial;
-        empty["omitted"] = static_cast<int64_t>(spans.size());
-        empty["complete"] = false;
-        empty["more"] = search_more_handle(inv.snapshot, req, spans.size());
         if (branch) empty["since"] = json::object{{"commit", branch->commit}, {"changed", branch->files.size()}};
         empty[key] = json::array{};
         if (!model.reason.empty() && model.reason != "model_not_configured") empty["reason"] = model.reason;
         const size_t room = limit > json_size(empty) + 1 ? limit - json_size(empty) - 1 : 0;
         const size_t size = measure(span, room);
         if (size) empty.at(key).as_array().emplace_back(make(span));
+        if (index + 1 < spans.size()) {
+            empty["omitted"] = static_cast<int64_t>(skipped_now + (spans.size() - (index + 1)));
+            empty["complete"] = false;
+            empty["more"] = search_more_handle(inv.snapshot, query_tag, index + 1);
+        } else if (skipped_now) {
+            empty["omitted"] = static_cast<int64_t>(skipped_now);
+            empty["complete"] = true;
+        } else {
+            empty["complete"] = true;
+            if (!grouped) empty["omitted"] = 0;
+        }
         const bool fits = json_size(empty) + 1 <= limit;
         previous = saved_previous;
         sent = saved_sent;
@@ -519,7 +531,7 @@ json::object search_page_answer(const Inventory& inv, const Request& req, const 
         trial["omitted"] = static_cast<int64_t>(remain_after);
         if (remain_after) {
             trial["complete"] = false;
-            trial["more"] = search_more_handle(inv.snapshot, req, next + 1);
+            trial["more"] = search_more_handle(inv.snapshot, query_tag, next + 1);
         } else {
             trial.erase("more");
             trial["complete"] = true;
@@ -529,7 +541,7 @@ json::object search_page_answer(const Inventory& inv, const Request& req, const 
         if (json_size(trial) + 1 > limit) {
             previous = saved_previous;
             sent = saved_sent;
-            if (!fits_alone(span)) {
+            if (!fits_alone(span, next, skipped)) {
                 ++skipped;
                 ++next;
                 continue;
@@ -544,7 +556,7 @@ json::object search_page_answer(const Inventory& inv, const Request& req, const 
     if (next < spans.size()) {
         packet["omitted"] = static_cast<int64_t>(remain);
         packet["complete"] = false;
-        packet["more"] = search_more_handle(inv.snapshot, req, next);
+        packet["more"] = search_more_handle(inv.snapshot, query_tag, next);
     } else if (skipped) {
         packet["omitted"] = static_cast<int64_t>(skipped);
         packet["complete"] = true;
@@ -557,7 +569,7 @@ json::object search_page_answer(const Inventory& inv, const Request& req, const 
     if (req.around && remain && packet.at(key).as_array().size() < (page_end - offset)) {
         Request bare = req;
         bare.around = 0;
-        auto fallback = search_page_answer(inv, bare, model, grouped, spans, branch, capped);
+        auto fallback = search_page_answer(inv, bare, model, grouped, spans, branch, capped, query_tag);
         if (fallback.at(grouped ? "rows" : "lines").as_array().size() >
             packet.at(grouped ? "rows" : "lines").as_array().size())
             return fallback;

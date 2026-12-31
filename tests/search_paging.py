@@ -124,16 +124,18 @@ class SearchPaging(ProjectTest):
         seen = []
         packet = self.default_search("needle_huge")
         pages = 0
-        skipped = False
+        skip_omitted = None
         while True:
             pages += 1
             self.assertLessEqual(pages, 10, packet)
             rows = collect_rows(packet)
             seen.extend(rows)
-            if any(len(row[2]) > 4096 for row in rows):
+            texts_on_page = [row[2] for row in rows]
+            if any(len(text) > 4096 for text in texts_on_page):
                 self.fail(packet)
-            if packet.get("omitted", 0):
-                skipped = True
+            huge_on_page = any(text.startswith("needle_huge ") and len(text) > 4000 for text in texts_on_page)
+            if not huge_on_page and packet.get("omitted", 0) >= 1:
+                skip_omitted = packet.get("omitted")
             if packet.get("complete") is True:
                 self.assertNotIn("more", packet)
                 break
@@ -142,7 +144,8 @@ class SearchPaging(ProjectTest):
         self.assertTrue(any("small_before" in text for text in texts), seen)
         self.assertTrue(any("small_after" in text for text in texts), seen)
         self.assertFalse(any(text.startswith("needle_huge ") and len(text) > 4000 for text in texts), seen)
-        self.assertTrue(skipped or packet.get("omitted", 0) >= 1, packet)
+        self.assertIsNotNone(skip_omitted, packet)
+        self.assertGreaterEqual(skip_omitted, 1, packet)
 
     def test_entry_word_cap_defers_rows(self):
         for i in range(8):
@@ -194,6 +197,34 @@ class SearchPaging(ProjectTest):
             self.compact_search_error("needle_page", scope="src", around=1, more=compact["more"]),
             "invalid_arguments",
         )
+
+    def test_around_fallback_pages_keep_the_query_tag(self):
+        pad = "y" * 200
+        for i in range(80):
+            self.write(
+                f"src/win_{i:02d}.cpp",
+                f"{pad}\nint around_hit_{i}() {{ return {i}; }} // needle_around {('x' * 40)}\n{pad}\n",
+            )
+        self.cli("index")
+        packet = self.compact_search("needle_around", around=1)
+        first_rows = collect_rows(packet)
+        self.assertTrue(first_rows, packet)
+        self.assertTrue(all("\n" not in row[2] for row in first_rows), packet)
+        self.assertTrue(packet.get("more"), packet)
+        seen = list(first_rows)
+        pages = 0
+        while packet.get("complete") is not True:
+            pages += 1
+            self.assertLessEqual(pages, 40, packet)
+            self.assertTrue(packet.get("more"), packet)
+            packet = self.compact_search("needle_around", around=1, more=packet["more"])
+            seen.extend(collect_rows(packet))
+        self.assertGreater(pages, 0)
+        self.assertIs(packet.get("complete"), True, packet)
+        self.assertEqual(len(seen), len(set(seen)), seen)
+        texts = [row[2] for row in seen]
+        for i in range(80):
+            self.assertTrue(any(f"around_hit_{i}" in text for text in texts), i)
 
     def test_cli_search_rejects_more(self):
         self.fill_matches()

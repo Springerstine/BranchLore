@@ -15,7 +15,9 @@ This is a scripted retrieval baseline, not a live agent session.
 
 `--strict-cheaper` is an optional release gate. Default runs stay
 unchanged. The gate exits non-zero unless every task is 100% complete
-and WITH tokens are strictly below WITHOUT tokens.
+and WITH tokens are strictly below WITHOUT tokens. The gate also fails
+when the counted task total is 0. `results.json` keys each task entry
+by `id` and records `suite_task_count`.
 
 ## Tokenizer
 

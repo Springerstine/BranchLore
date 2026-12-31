@@ -535,9 +535,13 @@ BranchLore. `--records off` leaves them out.
 
 The MCP `search` tool ranks every match, then returns page 1 under the
 default 4,096-byte page. MCP search pages both default and `--compact`
-MCP output. The default reply stays verbose JSON. A row that cannot fit
-alone in an empty page is skipped, counted in `omitted`, and later rows
-stay reachable. When ranked rows remain, the packet sets `complete`
+MCP output. The default reply stays verbose JSON. Paged search keeps
+strict rank order across stateless offsets. It stops at the first
+fitting row that does not fit the remaining page space, so later pages
+never duplicate or reorder rows. A row that cannot fit alone in an empty
+page is skipped, counted in `omitted`, and later rows stay reachable.
+`omitted` counts rows skipped on the current page plus rows remaining
+after it. When ranked rows remain, the packet sets `complete`
 false, reports the omitted count, and returns a stateless `more` handle.
 The handle is the full snapshot, a tag of the query parameters `task`,
 `since`, `since_mode`, `scope`, `around`, and `focus`, and the next row
