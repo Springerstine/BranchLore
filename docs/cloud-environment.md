@@ -106,7 +106,8 @@ The per-project directory is
 that directory, not in the shared parent.
 
 The indexer holds `flock` on `index.lock` for the whole run, including
-status writes. Status and health files are written to a per-run temp file
+status writes. If the `flock` command is missing, the script takes that
+same lock with Python `fcntl.flock`. Status and health files are written to a per-run temp file
 and then renamed. A background start that finds the lock busy returns
 without writing status or PID. A manual `repomem index` or `repomem status` takes the same lock
 before it writes `ready`. If the lock is held, that write is skipped, so

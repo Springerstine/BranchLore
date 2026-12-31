@@ -90,15 +90,19 @@ int main() {
         std::cerr << "git init failed\n";
         return 1;
     }
+    // git init writes core.ignorecase=true when the volume ignores case.
+    // Local config would hide the later change of the global setting that this check looks for.
 #ifdef _WIN32
-    // git init writes core.ignorecase=true into the repository here. Local config
-    // would hide the later change of the global setting that this check looks for.
+    const string get_case = "git -C \"" + mine.string() + "\" config --get core.ignorecase >NUL";
     const string unset = "git -C \"" + mine.string() + "\" config --unset core.ignorecase";
-    if (std::system(unset.c_str())) {
+#else
+    const string get_case = "git -C '" + mine.string() + "' config --get core.ignorecase >/dev/null";
+    const string unset = "git -C '" + mine.string() + "' config --unset core.ignorecase";
+#endif
+    if (std::system(get_case.c_str()) == 0 && std::system(unset.c_str())) {
         std::cerr << "git init failed\n";
         return 1;
     }
-#endif
     {
         GitScope scope(mine);
         std::ofstream(global, std::ios::trunc) << "[user]\n\tname = b\n";

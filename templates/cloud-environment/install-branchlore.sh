@@ -55,6 +55,30 @@ write_atomic() {
 write_status() { write_atomic "$proj/index.status" "$1"; }
 write_health() { write_atomic "$proj/health.txt" "$1"; }
 
+# Exclusive non-blocking lock on fd 9. The flock command is util-linux.
+# macOS has flock(2) but not that command, so Python takes the same lock
+# that repomem uses on index.lock.
+can_lock() {
+  command -v flock >/dev/null 2>&1 || command -v python3 >/dev/null 2>&1
+}
+
+lock_fd9() {
+  if command -v flock >/dev/null 2>&1; then
+    flock -n 9
+    return $?
+  fi
+  if command -v python3 >/dev/null 2>&1; then
+    python3 -c 'import fcntl, sys
+try:
+    fcntl.flock(9, fcntl.LOCK_EX | fcntl.LOCK_NB)
+except OSError:
+    sys.exit(75)
+'
+    return $?
+  fi
+  return 1
+}
+
 indexer_running() {
   [ -f "$proj/index.pid" ] || return 1
   pid=$(cat "$proj/index.pid" 2>/dev/null) || return 1
@@ -131,9 +155,9 @@ run_index() {
       write_status stale
       return 0
     fi
-    if command -v flock >/dev/null 2>&1; then
+    if can_lock; then
       (
-        flock -n 9 || exit 75
+        lock_fd9 || exit 75
         run_locked
       ) 9>"$proj/index.lock"
       rc=$?
@@ -141,7 +165,8 @@ run_index() {
         return 0
       fi
     else
-      run_locked
+      warn "cannot take index.lock; refusing to index without a lock"
+      write_status stale
       return 0
     fi
     tries=$((tries + 1))
@@ -162,12 +187,12 @@ if [ "$background" -eq 1 ]; then
     warn "index lock is a symlink; refusing to use it"
     exit 0
   fi
-  if ! command -v flock >/dev/null 2>&1; then
-    warn "flock is missing; refusing to start a background index"
+  if ! can_lock; then
+    warn "cannot take index.lock; refusing to start a background index"
     exit 0
   fi
   exec 9>"$proj/index.lock" || exit 0
-  if ! flock -n 9; then
+  if ! lock_fd9; then
     exec 9>&-
     exit 0
   fi
