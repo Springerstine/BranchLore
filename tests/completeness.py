@@ -10,6 +10,7 @@ from completeness import (
     cited_files,
     count_tokens,
     grade,
+    grade_raw,
     load_suite,
     resolve_tokenizer,
     strict_cheaper_failures,
@@ -57,6 +58,20 @@ class CompletenessGrader(unittest.TestCase):
         hit = grade(payload, facts)
         self.assertTrue(hit["complete"], hit)
         miss = grade(json.dumps({"text": "say hello"}), facts)
+        self.assertFalse(miss["complete"], miss)
+
+    def test_raw_grader_unescapes_mcp_json_quotes(self):
+        # Hand-written MCP JSON. This payload does not come from the head build.
+        facts = [{"id": "mcp_branch", "needles": ['op->name == "mcp"']}]
+        payload = json.dumps({"text": 'if (op->name == "mcp") {'})
+        self.assertIn('\\"mcp\\"', payload)
+        self.assertNotIn('op->name == "mcp"', payload)
+        # The old raw grader matched the escaped payload as a substring.
+        old_missing = [needle for needle in facts[0]["needles"] if needle not in payload]
+        self.assertEqual(old_missing, ['op->name == "mcp"'])
+        hit = grade_raw(payload, facts)
+        self.assertTrue(hit["complete"], hit)
+        miss = grade_raw(json.dumps({"text": "if (op->name == 0) {"}), facts)
         self.assertFalse(miss["complete"], miss)
 
     def test_needles_are_literal_not_regex(self):
