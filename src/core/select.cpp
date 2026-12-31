@@ -614,7 +614,9 @@ void add_reexport_rows(Index& index, const Inventory& inv, const Request& req, b
     }
     if (stems.empty()) return;
     std::unordered_map<string, const Span*> stored;
-    if (loaded) {
+    bool stored_ready = false;
+    auto ensure_stored = [&]() {
+        if (!loaded || stored_ready) return;
         stored.reserve(index.spans.size());
         for (const auto& span : index.spans) {
             string key(span.path);
@@ -622,7 +624,8 @@ void add_reexport_rows(Index& index, const Inventory& inv, const Request& req, b
             key += std::to_string(span.line);
             stored.emplace(std::move(key), &span);
         }
-    }
+        stored_ready = true;
+    };
     std::set<std::pair<string, int>> have;
     for (auto* span : selected) have.insert({string(span->path), span->line});
     for (const auto& [path, text] : inv.files) {
@@ -635,6 +638,7 @@ void add_reexport_rows(Index& index, const Inventory& inv, const Request& req, b
                 reexports = true;
         }
         if (!reexports) continue;
+        ensure_stored();
         int added = 0;
         each_line(text, [&](int number, string_view line) {
             if (added >= 8) return;

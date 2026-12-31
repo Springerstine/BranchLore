@@ -37,7 +37,7 @@ const Parameter excluded{.key = "excluded", .flag = "--excluded", .kind = Kind::
 const Parameter plain{.key = "plain_text", .flag = {}, .kind = Kind::flag,
     .about = "Add a later MCP text item with source lines. Off by default. The whole reply stays within the byte budget."};
 const Parameter full_packet{.key = "full", .flag = "--full", .kind = Kind::flag,
-    .about = "Restore file-row kind, duplicate why fields, and the full text of small config files."};
+    .about = "Restore file-row kind, duplicate why fields, the full text of small config files, and callees."};
 
 Parameter toggle(string_view key, string_view flag, string_view fallback, string_view about) {
     return {.key = key, .flag = flag, .kind = Kind::toggle, .choices = {"on", "off"}, .fallback = fallback,
