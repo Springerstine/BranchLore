@@ -39,6 +39,20 @@ bool ident_query(string_view query) {
     return ident && !space;
 }
 
+bool ident_byte(char c) {
+    return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_';
+}
+
+bool whole_word(string_view text, string_view name) {
+    if (name.empty()) return false;
+    for (size_t at = 0; (at = text.find(name, at)) != string_view::npos; at += name.size()) {
+        const bool left = at == 0 || !ident_byte(text[at - 1]);
+        const bool right = at + name.size() == text.size() || !ident_byte(text[at + name.size()]);
+        if (left && right) return true;
+    }
+    return false;
+}
+
 int term_hits(string_view hay, const std::vector<string>& words) {
     const auto text = folded(hay);
     int hits = 0;
@@ -175,12 +189,14 @@ struct Page {
     size_t files = 0, definitions = 0, sections = 0;
 };
 
-string query_tag(string_view query) {
+string query_tag(string_view query, bool full) {
     uint32_t hash = 2166136261u;
     for (unsigned char c : folded(query)) {
         hash ^= c;
         hash *= 16777619u;
     }
+    hash ^= static_cast<unsigned char>(full ? 1 : 0);
+    hash *= 16777619u;
     static constexpr char hex[] = "0123456789abcdef";
     string out(8, '0');
     for (int i = 7; i >= 0; --i) {
@@ -208,7 +224,7 @@ bool hex8(string_view text) {
     return true;
 }
 
-Page parse_more(const object& args, string_view snapshot, string_view query) {
+Page parse_more(const object& args, string_view snapshot, string_view query, bool full) {
     Page page;
     auto* more = args.if_contains("more");
     if (!more) return page;
@@ -224,7 +240,7 @@ Page parse_more(const object& args, string_view snapshot, string_view query) {
     for (char c : prefix)
         if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'))) throw Error("invalid_arguments");
     if (prefix != snapshot) throw Error("stale_handle");
-    if (tag != query_tag(query)) throw Error("invalid_arguments");
+    if (tag != query_tag(query, full)) throw Error("invalid_arguments");
     const auto rest = string_view(text).substr(second + 1);
     const auto dot1 = rest.find('.');
     const auto dot2 = dot1 == string_view::npos ? string_view::npos : rest.find('.', dot1 + 1);
@@ -237,8 +253,8 @@ Page parse_more(const object& args, string_view snapshot, string_view query) {
     return page;
 }
 
-string more_handle(string_view snapshot, string_view query, size_t files, size_t definitions, size_t sections) {
-    return string(snapshot) + ":" + query_tag(query) + ":" + std::to_string(files) + "." +
+string more_handle(string_view snapshot, string_view query, bool full, size_t files, size_t definitions, size_t sections) {
+    return string(snapshot) + ":" + query_tag(query, full) + ":" + std::to_string(files) + "." +
            std::to_string(definitions) + "." + std::to_string(sections);
 }
 
@@ -482,11 +498,11 @@ std::vector<string> named_stems(string_view query) {
 }
 
 object file_row(string_view path, string_view text, string_view kind, const std::vector<string>& terms,
-                const std::vector<string>& named) {
+                const std::vector<string>& named, bool full) {
     const auto starts = line_starts(text);
     int first = 1;
     int last = std::min(slice_lines, static_cast<int>(starts.size()));
-    if (kind == "config" && text.size() <= 2048) {
+    if (full && kind == "config" && text.size() <= 2048) {
         last = static_cast<int>(starts.size());
         object row{{"path", string(path)}, {"kind", string(kind)}, {"start_line", first}, {"end_line", last},
                    {"why", string(kind)}, {"text", string(span_of(text, starts, first, last))}};
@@ -502,14 +518,18 @@ object file_row(string_view path, string_view text, string_view kind, const std:
             const auto folded_line = folded(line);
             int hits = 0;
             for (const auto& word : terms)
-                if (word.size() >= 4 && folded_line.find(word) != string::npos) ++hits;
+                if (word.size() >= 4 && std::ranges::find(named, word) == named.end() &&
+                    folded_line.find(word) != string::npos)
+                    ++hits;
             return hits;
         };
         auto dispatch = [&](string_view line) {
             const auto folded_line = folded(line);
             return folded_line.find("main") != string::npos || folded_line.find("bin") != string::npos ||
                    folded_line.find("handler") != string::npos || folded_line.find("cli") != string::npos ||
-                   folded_line.find("index") != string::npos || folded_line.find("script") != string::npos;
+                   folded_line.find("script") != string::npos ||
+                   folded_line.find("exports") != string::npos || folded_line.find("\"import\"") != string::npos ||
+                   folded_line.find("\"require\"") != string::npos || folded_line.find("\"types\"") != string::npos;
         };
         auto requirement = [&](string_view line) {
             const auto folded_line = folded(line);
@@ -531,10 +551,14 @@ object file_row(string_view path, string_view text, string_view kind, const std:
                                 folded_line.find("scripts") != string::npos ||
                                 folded_line.find("\"bin\"") != string::npos ||
                                 folded_line.find("\"main\"") != string::npos ||
+                                folded_line.find("exports") != string::npos ||
+                                folded_line.find("\"import\"") != string::npos ||
+                                folded_line.find("\"require\"") != string::npos ||
+                                folded_line.find("\"types\"") != string::npos ||
                                 (follow && dispatch(line));
             if (folded_line.find("add_executable") != string::npos || folded_line.find("add_library") != string::npos ||
                 folded_line.find("scripts") != string::npos || folded_line.find("\"bin\"") != string::npos ||
-                folded_line.find("\"main\"") != string::npos)
+                folded_line.find("\"main\"") != string::npos || folded_line.find("exports") != string::npos)
                 follow = true;
             if (follow && (line.find(')') != string_view::npos || line.find(']') != string_view::npos ||
                            line.find('}') != string_view::npos))
@@ -702,6 +726,7 @@ void drop_tail(object& packet, string_view key, int64_t budget) {
 object task_context(Database& db, const Inventory& inv, const object& args) {
     const string query(args.at("query").as_string());
     const int64_t budget = args.at("budget").as_object().at("bytes").as_int64();
+    const bool full = args.contains("full") && args.at("full").is_bool() && args.at("full").as_bool();
     const bool planning = planning_query(query);
     const bool mixed = mixed_query(query);
     const bool entry = entrypoint_query(query);
@@ -720,7 +745,7 @@ object task_context(Database& db, const Inventory& inv, const object& args) {
         }
         continuation = digest(bound);
     }
-    const auto page = parse_more(args, continuation, query);
+    const auto page = parse_more(args, continuation, query, full);
     std::vector<RankedHit> code, docs;
     array files, modules, subsystems, arch_files;
     std::vector<string> arch_candidates;
@@ -810,7 +835,8 @@ object task_context(Database& db, const Inventory& inv, const object& args) {
         }
         if (entry && !skip_auto_path(path) && (config_path(path) || entry_path(path))) {
             ++file_total;
-            files.push_back(file_row(path, text, config_path(path) ? "config" : "entry", terms, named));
+            files.push_back(file_row(path, text, config_path(path) ? "config" : "entry", terms, named,
+                                    full || safe_files.contains(path)));
         }
         if (source_language(path).empty()) continue;
         if ((mixed || entry) && skip_auto_path(path)) continue;
@@ -844,7 +870,7 @@ object task_context(Database& db, const Inventory& inv, const object& args) {
                 if (item.as_object().at("path").as_string() == path) seen = true;
             if (seen) continue;
             ++file_total;
-            files.push_back(file_row(path, text, "config", terms, named));
+            files.push_back(file_row(path, text, "config", terms, named, true));
         }
     }
     sort_hits(code);
@@ -906,6 +932,81 @@ object task_context(Database& db, const Inventory& inv, const object& args) {
         if (left_config != right_config) return left_config;
         return left_path < right_path;
     });
+    if (entry) {
+        constexpr size_t most_config = 4;
+        const auto folded_query = folded(query);
+        string top_entry;
+        for (const auto& item : files) {
+            if (!item.is_object()) continue;
+            const auto path = string(item.as_object().at("path").as_string());
+            if (entry_path(path)) {
+                top_entry = path;
+                break;
+            }
+        }
+        auto required_config = [&](string_view path) {
+            const auto name = folded(file_name(path));
+            auto stem = name;
+            if (const auto dot = stem.rfind('.'); dot != string::npos && dot > 0) stem.resize(dot);
+            if (stem.size() >= 4 && folded_query.find(stem) != string::npos) return true;
+            string word;
+            auto hyphen_name = [&](string_view piece) {
+                return piece.size() >= 4 && piece.find('-') != string_view::npos &&
+                       folded(path).find(piece) != string::npos;
+            };
+            for (char c : folded_query) {
+                if ((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c == '-') word.push_back(c);
+                else {
+                    if (hyphen_name(word)) return true;
+                    word.clear();
+                }
+            }
+            if (hyphen_name(word)) return true;
+            if (top_entry.empty()) return false;
+            const auto slash = path.rfind('/');
+            const string_view dir = slash == string::npos ? string_view{} : string_view(path).substr(0, slash);
+            if (dir.empty()) return false;
+            return top_entry == dir || top_entry.starts_with(string(dir) + "/");
+        };
+        std::unordered_set<string> keep_config;
+        size_t configs = 0;
+        for (const auto& item : files) {
+            if (!item.is_object()) continue;
+            const auto& row = item.as_object();
+            if (!row.contains("kind") || row.at("kind").as_string() != "config") continue;
+            const auto path = string(row.at("path").as_string());
+            if (!required_config(path)) continue;
+            keep_config.insert(path);
+            ++configs;
+        }
+        for (const auto& item : files) {
+            if (!item.is_object()) continue;
+            const auto& row = item.as_object();
+            if (!row.contains("kind") || row.at("kind").as_string() != "config") continue;
+            const auto path = string(row.at("path").as_string());
+            if (keep_config.contains(path)) continue;
+            if (configs >= most_config) continue;
+            keep_config.insert(path);
+            ++configs;
+        }
+        array kept;
+        array deferred;
+        for (auto& item : files) {
+            if (item.is_object()) {
+                const auto& row = item.as_object();
+                if (row.contains("kind") && row.at("kind").as_string() == "config") {
+                    const auto path = string(row.at("path").as_string());
+                    if (!keep_config.contains(path)) {
+                        deferred.push_back(std::move(item));
+                        continue;
+                    }
+                }
+            }
+            kept.push_back(std::move(item));
+        }
+        for (auto& item : deferred) kept.push_back(std::move(item));
+        files = std::move(kept);
+    }
     std::ranges::sort(arch_candidates, [&](const string& left, const string& right) {
         auto arch_score = [&](string_view path) {
             int score = term_hits(file_name(path), terms) * 20 + term_hits(path, terms) * 8;
@@ -1030,6 +1131,36 @@ object task_context(Database& db, const Inventory& inv, const object& args) {
     array definitions, sections, callers, tests;
     for (const auto& hit : code) definitions.push_back(hit_row(db, hit));
     for (const auto& hit : docs) sections.push_back(hit_row(db, hit));
+    if (ident_query(query) && !code.empty() && !page.more) {
+        auto found = inv.files.find(code[0].path);
+        if (found != inv.files.end()) {
+            const auto starts = line_starts(found->second);
+            string docs_text;
+            int first = 0, last = 0;
+            for (int line = 1; line <= static_cast<int>(starts.size()) && line <= 24; ++line) {
+                auto text = line_of(found->second, starts, line, line);
+                while (!text.empty() && (text.front() == ' ' || text.front() == '\t')) text.remove_prefix(1);
+                if (text.empty()) {
+                    if (first) break;
+                    continue;
+                }
+                const bool comment = text.starts_with("//") || text.starts_with("/*") || text.starts_with("*") ||
+                                     text.starts_with("\"\"\"") ||
+                                     (text.starts_with("#") && !text.starts_with("#include"));
+                if (!comment) break;
+                if (!whole_word(text, code[0].name) && docs_text.empty()) continue;
+                if (!first) first = line;
+                last = line;
+                if (!docs_text.empty()) docs_text.push_back('\n');
+                docs_text += string(text);
+            }
+            if (first && whole_word(docs_text, code[0].name)) {
+                object row{{"path", code[0].path}, {"start_line", first}, {"end_line", last},
+                           {"kind", "comment"}, {"why", "module_doc"}, {"text", docs_text}};
+                sections.insert(sections.begin(), std::move(row));
+            }
+        }
+    }
 
     auto skip_n = [&](array& items, size_t offset) {
         if (offset > items.size()) throw Error("invalid_arguments");
@@ -1176,6 +1307,32 @@ object task_context(Database& db, const Inventory& inv, const object& args) {
     auto kept_count = [&](string_view key) {
         return packet.contains(key) && packet.at(key).is_array() ? packet.at(key).as_array().size() : 0;
     };
+    auto fill_caller_text = [&](bool only_if_fits) {
+        if (!packet.contains("callers") || !packet.at("callers").is_array()) return;
+        for (auto& item : packet.at("callers").as_array()) {
+            if (!item.is_object()) continue;
+            auto& row = item.as_object();
+            if (row.contains("text") || !row.contains("path")) continue;
+            auto found = inv.files.find(string(row.at("path").as_string()));
+            if (found == inv.files.end()) continue;
+            const int line = row.contains("call_line") ? static_cast<int>(row.at("call_line").as_int64())
+                             : row.contains("line") ? static_cast<int>(row.at("line").as_int64()) : 0;
+            if (line < 1) continue;
+            const auto starts = line_starts(found->second);
+            auto call = line_of(found->second, starts, line, line);
+            if (call.empty() || !whole_word(call, query)) continue;
+            row["text"] = string(call);
+            if (only_if_fits && !fits(packet, budget)) row.erase("text");
+        }
+    };
+    auto drop_caller_text = [&] {
+        if (fits(packet, budget) || !packet.contains("callers") || !packet.at("callers").is_array()) return;
+        auto& rows = packet.at("callers").as_array();
+        for (size_t n = rows.size(); n-- > 0 && !fits(packet, budget);) {
+            if (!rows[n].is_object()) continue;
+            rows[n].as_object().erase("text");
+        }
+    };
     CappedCallerKeys omitted_callers;
     auto refresh_more = [&] {
         const size_t next_files = page.files + kept_count("files");
@@ -1188,7 +1345,7 @@ object task_context(Database& db, const Inventory& inv, const object& args) {
                                 (!page.more && (packet.contains("architecture") || packet.contains("readme") ||
                                                 packet.contains("modules")));
         if (!progressed) throw Error("budget_too_small");
-        packet["more"] = more_handle(continuation, query, next_files, next_defs, next_secs);
+        packet["more"] = more_handle(continuation, query, full, next_files, next_defs, next_secs);
         auto note_removed = [&](string_view key) {
             const auto note = string(key) + "_omitted";
             int64_t prior = 0;
@@ -1220,6 +1377,7 @@ object task_context(Database& db, const Inventory& inv, const object& args) {
         while (!fits(packet, budget)) {
             packet.erase("more");
             packet.erase("next");
+            drop_caller_text();
             shorten_for_more();
             bool dropped = false;
             if (fits(packet, budget)) {
@@ -1228,7 +1386,7 @@ object task_context(Database& db, const Inventory& inv, const object& args) {
                 const size_t trial_secs = page.sections + kept_count("sections");
                 const bool trial_remain = trial_files < file_total || trial_defs < code.size() || trial_secs < docs.size();
                 if (!trial_remain) return;
-                packet["more"] = more_handle(continuation, query, trial_files, trial_defs, trial_secs);
+                packet["more"] = more_handle(continuation, query, full, trial_files, trial_defs, trial_secs);
                 if (fits(packet, budget)) return;
                 packet.erase("more");
             }
@@ -1265,7 +1423,7 @@ object task_context(Database& db, const Inventory& inv, const object& args) {
                 const size_t trial_secs = page.sections + kept_count("sections");
                 const bool trial_remain = trial_files < file_total || trial_defs < code.size() || trial_secs < docs.size();
                 if (!trial_remain) return;
-                packet["more"] = more_handle(continuation, query, trial_files, trial_defs, trial_secs);
+                packet["more"] = more_handle(continuation, query, full, trial_files, trial_defs, trial_secs);
                 if (fits(packet, budget)) return;
                 packet.erase("more");
                 for (string_view key : order) {
@@ -1293,7 +1451,7 @@ object task_context(Database& db, const Inventory& inv, const object& args) {
                                (!page.more && (packet.contains("architecture") || packet.contains("readme") ||
                                                packet.contains("modules")));
             if (!again) throw Error("budget_too_small");
-            packet["more"] = more_handle(continuation, query, again_files, again_defs, again_secs);
+            packet["more"] = more_handle(continuation, query, full, again_files, again_defs, again_secs);
         }
     };
     refresh_more();
@@ -1359,10 +1517,13 @@ object task_context(Database& db, const Inventory& inv, const object& args) {
         attach_graph_context(packet, db, inv, code[0].name, code[0].path, budget, &loaded_graph_callers);
     }
     if (!packet.contains("callers")) packet["callers"] = json::array{};
+    fill_caller_text(false);
+    drop_caller_text();
     write_caller_omitted();
     if (!fits(packet, budget)) {
         drop_importers();
         drop_tail(packet, "tests", budget);
+        drop_caller_text();
         drop_tail(packet, "callers", budget);
         fit_definitions(true);
         drop_tail(packet, "definitions", budget);
@@ -1420,6 +1581,7 @@ object task_context(Database& db, const Inventory& inv, const object& args) {
         }
         drop_importers();
         drop_tail(packet, "tests", budget);
+        drop_caller_text();
         drop_tail(packet, "callers", budget);
         shorten_for_more();
         fit_definitions(true);
@@ -1540,10 +1702,26 @@ object task_context(Database& db, const Inventory& inv, const object& args) {
             if (!fits(packet, budget)) drop_manifest();
         }
         if (!fits(packet, budget)) drop_importers();
+        if (!fits(packet, budget)) drop_caller_text();
         if (!fits(packet, budget)) drop_tail(packet, "callers", budget);
         if (!fits(packet, budget)) fit_definitions(true);
         if (!fits(packet, budget)) throw Error("budget_too_small");
     }
+    if (!full) {
+        if (packet.contains("files")) {
+            for (auto& item : packet.at("files").as_array()) {
+                if (!item.is_object()) continue;
+                auto& row = item.as_object();
+                if (row.contains("why") && row.contains("kind") && row.at("why") == row.at("kind"))
+                    row.erase("why");
+                row.erase("kind");
+            }
+        }
+        if (!fits(packet, budget)) throw Error("budget_too_small");
+    }
+    // Later fitting can free bytes. Restore caller text only when each row
+    // still fits, so a tight budget keeps the caller rows.
+    fill_caller_text(true);
     return packet;
 }
 }

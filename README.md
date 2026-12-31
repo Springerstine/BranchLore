@@ -293,6 +293,16 @@ build/repomem task_context --root "$repo" --query 'ADR slice design' --budget-by
 `task_context` returns one byte-verified packet: top matching code definition
 slices, Markdown or ADR heading sections, direct callers of the top code symbol,
 related tests, a short `why` on each entry, and `*_omitted` counts.
+The default packet stays verbose JSON. It omits file-row `kind`, a
+file-row `why` that repeats `kind`, and the unused lines of a small
+config file. Compatibility: `schema_version` stays 1. Clients that
+expect `kind` on every file row, or a `why` that repeats `kind`, must
+pass `--full` or `"full": true`. `--full` restores those fields and
+the full text of a config file that is at most 2,048 bytes. For a
+config file over 2,048 bytes, `--full` still uses the new line
+filters. `more` continues omitted items and is bound to the snapshot,
+the query, and `full`. Changing `full` between pages returns
+`invalid_arguments`.
 `callers_omitted_at_least` is true when `callers_omitted` is a lower bound, because
 the caller set passed its storage cap or a distinct caller was dropped on a hash
 collision. `callers` is
@@ -533,10 +543,13 @@ BranchLore. `--records off` leaves them out.
 
 ### Search paging
 
-The MCP `search` tool ranks every match, then returns page 1 under the
-default 4,096-byte page. MCP search pages both default and `--compact`
-MCP output. The default reply stays verbose JSON. Paged search keeps
-strict rank order across stateless offsets. It stops at the first
+The MCP `search` tool ranks every match, then returns page 1 under a
+512-byte page. Later pages use the 4,096-byte cap. MCP search pages both
+default and `--compact` MCP output. The default reply stays verbose JSON.
+When the query is one symbol name, page 1 keeps exact definitions,
+imports, re-exports, and `sym name` matches first, then fills by rank.
+Pages take rows in that order, then the server groups each page by file.
+Paged search keeps the same order across stateless offsets. It stops at the first
 fitting row that does not fit the remaining page space, so later pages
 never duplicate or reorder rows. A row that cannot fit alone in an empty
 page is skipped, counted in `omitted`, and later rows stay reachable.
@@ -724,10 +737,10 @@ The default server advertises five tools. Call `task_context` first.
 
 | Tool | Example arguments or contract |
 |---|---|
-| `task_context` | `{"query":"get_user"}`, the same as [`task_context`](#task-context). Documented first call. A multi-window row keeps `start_line`/`end_line` on the first window and lists every window in `ranges`. `manifest.truncated` is true when the name line was capped |
+| `task_context` | `{"query":"get_user"}`, the same as [`task_context`](#task-context). Documented first call. Default packets omit file-row `kind` and a duplicate `why`. `schema_version` stays 1. Pass `"full": true` to restore those fields and the full text of a config file that is at most 2,048 bytes. For a config file over 2,048 bytes, `"full": true` still uses the new line filters. `more` is bound to `full`. A multi-window row keeps `start_line`/`end_line` on the first window and lists every window in `ranges`. `manifest.truncated` is true when the name line was capped |
 | `outline` | `{"path":"src/app.py"}`, definitions or Markdown headings in one file |
 | `impact` | `{"symbol":"get_user","hops":3}`. Related test paths are listed by default. `"include":["tests"]` adds the full test rows |
-| `search` | `{"task":"stale"}`, grouped rows. The first row of a file is `[path, line, text]`; later rows of that file are `[line, text]`. MCP search pages both default and `--compact` output. Page 1 uses the 4,096-byte page. When rows remain, `complete` is false and `more` continues the same snapshot and query parameters. CLI search stays unpaged |
+| `search` | `{"task":"stale"}`, grouped rows. The first row of a file is `[path, line, text]`; later rows of that file are `[line, text]`. MCP search pages both default and `--compact` output. Page 1 uses a 512-byte page. Later pages use 4,096 bytes. A one-name query keeps exact definitions, imports, re-exports, and `sym name` matches on page 1, then fills by rank. The server groups each page by file. When rows remain, `complete` is false and `more` continues the same snapshot and query parameters. CLI search stays unpaged |
 | `architecture` | `{}`, call-connected subsystems and documented constraints |
 | `context` | `--mcp-full` only. `{"task":"stale","budget":{"bytes":4096}}` |
 | `expand` | `--mcp-full` only. `{"handles":["HANDLE"],"budget":{"bytes":4096}}` |

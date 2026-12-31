@@ -32,7 +32,7 @@ const TSLanguage* tree_sitter_tsx();
 namespace lore {
 namespace {
 
-constexpr const char* graph_rules = "call-graph-v3";
+constexpr const char* graph_rules = "call-graph-v4";
 constexpr size_t most_edges = 4096;
 constexpr size_t most_mentions = 64;
 constexpr size_t most_file_defs = 4096;
@@ -659,15 +659,16 @@ void resolve_edges(const Inventory& inv, const std::vector<Def>& defs, const std
         if (!target.empty()) imported[{item.path, item.local}] = target;
         imported[{item.path, module_stem(item.module)}] = target.empty() ? item.module : target;
     }
-    auto language = [&](string_view path) { return string(graph_language(path)); };
 
     for (const auto& site : sites) {
         auto found = by_name.find(site.callee);
         if (found == by_name.end()) continue;
         std::vector<const Def*> candidates;
-        const auto from_lang = family_of(language(site.path));
+        // graph_language returns a stable view. Do not wrap it in a temporary string:
+        // family_of can return that view, and a dangling language skips every edge.
+        const auto from_lang = family_of(graph_language(site.path));
         for (auto* def : found->second) {
-            const auto to_lang = family_of(language(def->path));
+            const auto to_lang = family_of(graph_language(def->path));
             if (!from_lang.empty() && !to_lang.empty() && from_lang != to_lang && from_lang != "asm" && to_lang != "asm" &&
                 from_lang != "linker" && to_lang != "linker")
                 continue;
@@ -900,14 +901,15 @@ void fit_graph_packet(json::object& packet, int64_t budget, size_t keep_callers,
 
     auto drop_mentions_after = [&](size_t keep) {
         if (!packet.contains("mentions") || !packet.at("mentions").is_array()) return;
-        auto& rows = packet.at("mentions").as_array();
         size_t dropped = 0;
-        while (rows.size() > keep && over()) {
-            rows.pop_back();
+        while (packet.contains("mentions") && packet.at("mentions").as_array().size() > keep && over()) {
+            packet.at("mentions").as_array().pop_back();
             ++dropped;
         }
+        // note_omitted inserts keys and can move the object storage. Do not keep a
+        // reference to the mentions array across that call.
         note_omitted(packet, "mentions", dropped);
-        if (rows.empty()) packet.erase("mentions");
+        if (packet.contains("mentions") && packet.at("mentions").as_array().empty()) packet.erase("mentions");
     };
     drop_mentions_after(6);
     if (!over()) return;
@@ -927,9 +929,9 @@ void fit_graph_packet(json::object& packet, int64_t budget, size_t keep_callers,
 
     auto drop_indirect_rows = [&](string_view key, size_t keep, bool newer_only) {
         if (!packet.contains(key) || !packet.at(key).is_array()) return;
-        auto& rows = packet.at(key).as_array();
         size_t dropped = 0;
-        for (size_t n = rows.size(); n-- > 0 && over();) {
+        for (size_t n = packet.at(key).as_array().size(); n-- > 0 && over();) {
+            auto& rows = packet.at(key).as_array();
             const size_t i = n;
             if (newer_only && i < keep) continue;
             if (!newer_only && i >= keep) continue;
@@ -969,10 +971,9 @@ void fit_graph_packet(json::object& packet, int64_t budget, size_t keep_callers,
 
     auto drop_new_rows = [&](string_view key, size_t keep) {
         if (!packet.contains(key) || !packet.at(key).is_array()) return;
-        auto& rows = packet.at(key).as_array();
         size_t dropped = 0;
-        while (rows.size() > keep && over()) {
-            rows.pop_back();
+        while (packet.contains(key) && packet.at(key).as_array().size() > keep && over()) {
+            packet.at(key).as_array().pop_back();
             ++dropped;
         }
         note_omitted(packet, key, dropped);
@@ -983,10 +984,9 @@ void fit_graph_packet(json::object& packet, int64_t budget, size_t keep_callers,
 
     auto drop_existing_rows = [&](string_view key) {
         if (!packet.contains(key) || !packet.at(key).is_array()) return;
-        auto& rows = packet.at(key).as_array();
         size_t dropped = 0;
-        while (!rows.empty() && over()) {
-            rows.pop_back();
+        while (packet.contains(key) && !packet.at(key).as_array().empty() && over()) {
+            packet.at(key).as_array().pop_back();
             ++dropped;
         }
         note_omitted(packet, key, dropped);
@@ -1350,21 +1350,13 @@ void attach_graph_context(json::object& packet, Database& db, const Inventory& i
     ensure_call_graph(db, inv);
     if (!packet.contains("callers")) packet["callers"] = json::array{};
     const size_t keep_callers = packet.at("callers").as_array().size();
-    const size_t keep_callees = packet.contains("callees") ? packet.at("callees").as_array().size() : 0;
     auto callers = loaded_callers ? *loaded_callers : graph_callers(db, inv, symbol, path, 1);
-    auto callees = graph_callees(db, inv, symbol, path, 1);
     note_omitted(packet, "callers", cap_rows(callers));
-    note_omitted(packet, "callees", cap_rows(callees));
     enrich_existing(packet.at("callers").as_array(), callers);
     // New graph callers stay after the callers already in the packet, so trim
     // can drop those new rows before the existing ones.
     merge_rows(packet.at("callers").as_array(), callers);
     note_omitted(packet, "callers", cap_rows(packet.at("callers").as_array()));
-    if (!callees.empty()) {
-        packet["callees"] = std::move(callees);
-        rank_rows(packet.at("callees").as_array());
-        note_omitted(packet, "callees", cap_rows(packet.at("callees").as_array()));
-    }
     if (auto signature = graph_signature(db, inv, symbol, path); !signature.empty()) {
         if (packet.contains("definitions") && !packet.at("definitions").as_array().empty()) {
             auto& first = packet.at("definitions").as_array()[0].as_object();
@@ -1372,7 +1364,7 @@ void attach_graph_context(json::object& packet, Database& db, const Inventory& i
         }
     }
     if (call_graph_limited(db)) packet["call_graph_limit"] = true;
-    fit_graph_packet(packet, budget, keep_callers, keep_callees);
+    fit_graph_packet(packet, budget, keep_callers, 0);
 }
 
 void attach_graph_search(json::object& packet, Database& db, const Inventory& inv, string_view task, int64_t budget) {

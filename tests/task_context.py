@@ -28,6 +28,38 @@ class TaskContext(ProjectTest):
         self.assertLessEqual(len(result.stdout), 4096)
         return json.loads(result.stdout)
 
+    def test_default_packet_is_lean_and_full_restores_fields(self):
+        self.write("app.py", CODE)
+        self.write("package.json", '{\n  "name": "demo",\n  "description": "unused blurb",\n  "main": "src/index.ts"\n}\n')
+        self.write("src/index.ts", "export * from \"./app\";\n")
+        lean = self.cli("task_context", "--query", "package.json src/index.ts entry point")
+        self.assertEqual(lean["schema_version"], 1)
+        self.assertEqual(lean["query_kind"], "entrypoint")
+        self.assertIn("snapshot", lean)
+        rows = {row["path"]: row for row in lean.get("files", [])}
+        self.assertIn("src/index.ts", rows)
+        self.assertIn('"name": "demo"', rows["package.json"]["text"])
+        self.assertNotIn("unused blurb", rows["package.json"]["text"])
+        self.assertNotIn("why", rows["package.json"])
+        self.assertNotIn("kind", rows["package.json"])
+        full = self.cli("task_context", "--query", "package.json src/index.ts entry point", "--full")
+        full_rows = {row["path"]: row for row in full.get("files", [])}
+        self.assertIn("unused blurb", full_rows["package.json"]["text"])
+        self.assertEqual(full_rows["package.json"].get("why"), "config")
+        self.assertEqual(full_rows["package.json"].get("kind"), "config")
+        mcp_full = self.call("task_context", query="package.json src/index.ts entry point", full=True)
+        mcp_rows = {row["path"]: row for row in mcp_full.get("files", [])}
+        self.assertIn("unused blurb", mcp_rows["package.json"]["text"])
+        mcp_default = self.call("task_context", query="package.json src/index.ts entry point")
+        default_rows = {row["path"]: row for row in mcp_default.get("files", [])}
+        self.assertNotIn("why", default_rows["package.json"])
+        self.assertNotIn("kind", default_rows["package.json"])
+        mcp_false = self.call("task_context", query="package.json src/index.ts entry point", full=False)
+        false_rows = {row["path"]: row for row in mcp_false.get("files", [])}
+        self.assertNotIn("why", false_rows["package.json"])
+        self.assertNotIn("kind", false_rows["package.json"])
+        self.assertNotIn("unused blurb", false_rows["package.json"]["text"])
+
     def test_cli_and_mcp_parity(self):
         self.write("app.py", CODE)
         self.write("docs/adr.md", ADR)
@@ -355,6 +387,26 @@ class TaskContext(ProjectTest):
         self.cli("task_context", "--query", "item", "--more", stale, error="stale_handle")
         past = handle.rsplit(".", 1)[0] + ".9999"
         self.cli("task_context", "--query", "item", "--more", past, error="invalid_arguments")
+
+    def test_more_handle_binds_full(self):
+        body = "".join(f"def item_{i:02d}():\n    return {i}\n\n" for i in range(24))
+        self.write("many.py", body)
+        first = self.cli("task_context", "--query", "item", "--budget-bytes", "900")
+        self.assertIn("more", first)
+        handle = first["more"]
+        self.cli("task_context", "--query", "item", "--more", handle, "--full", "--budget-bytes", "900",
+                 error="invalid_arguments")
+        self.call("task_context", query="item", more=handle, full=True, budget={"bytes": 900},
+                  error="invalid_arguments")
+        second = self.cli("task_context", "--query", "item", "--more", handle, "--budget-bytes", "900")
+        self.assertTrue(second.get("definitions"), second)
+        full_first = self.cli("task_context", "--query", "item", "--full", "--budget-bytes", "900")
+        self.assertIn("more", full_first)
+        self.cli("task_context", "--query", "item", "--more", full_first["more"], "--budget-bytes", "900",
+                 error="invalid_arguments")
+        full_second = self.cli("task_context", "--query", "item", "--more", full_first["more"], "--full",
+                               "--budget-bytes", "900")
+        self.assertTrue(full_second.get("definitions"), full_second)
 
     def test_entry_count_is_not_an_entrypoint_query(self):
         self.write("app.py", "def entry_count():\n    return 1\n")

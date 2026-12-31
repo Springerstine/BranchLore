@@ -295,7 +295,9 @@ object invoke(const Project& project, Call& call, Quoted& quoted) {
             chosen.compact = true;
             if (call.op->tool == "search") chosen.search_page = true;
             if (call.op->tool == "search" && !project.compact) chosen.grouped = true;
-            call.args["budget"] = object{{"bytes", compact_budget}};
+            const bool search_more = call.op->tool == "search" && call.args.contains("more") &&
+                                     call.args.at("more").is_string() && !call.args.at("more").as_string().empty();
+            call.args["budget"] = object{{"bytes", call.op->tool == "search" && !search_more ? search_first_page : compact_budget}};
             if (!call.args.contains("task") && call.args.contains("query")) call.args["task"] = call.args["query"];
             op = "context";
         } else if (call.op->tool == "outline") {
