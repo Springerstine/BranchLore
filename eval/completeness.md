@@ -1049,6 +1049,8 @@ match misses a fact that is present and the follow-up rule then reads
 cited files. Needles, gold answers, the task list, command lists, MCP
 calls, JSON escaping, and MCP content order are unchanged. `--grader raw`
 keeps the old substring match so the grader change can be measured alone.
+The current raw grader now decodes JSON string values before it matches
+needles (`eval/completeness.py:84`).
 The grader change landed in commit
 `2f8c17bc33d743e1aa567f933893b9e54847205d`.
 
@@ -1638,3 +1640,52 @@ WITH 9312, WITHOUT 17440, complete 4/4, cheaper 4/4.
 | markupsafe-symbol | 2265 | 3427 | 4/4 | False | 7776 | `7ff29e9537d71ecc38f46cf8b77bfb8ea4b6ee7c5e281adb27e78956bfa9339a` | `b55a20da53b778c03908f076ddef7fc9ecc008773a2621f425e5b01e38ca4d2c` |
 | markupsafe-impact | 4129 | 6147 | 4/4 | True | 566 | `6f3128abd7fcff89b9aaf63b0d0fcd76a0031400217ff99b71623abf263aeab3` | `dd3c21526de3894394e0dd9ebd126c587f95ea1a018d8f33db932a642f73ad6f` |
 | markupsafe-entrypoint | 1014 | 5114 | 5/5 | False | 3190 | `b2432a7c921e5ed225759f85a99e90c24bba7d609499f9429dbe119f0d60ea61` | `d52635a798622fe190733cbade14036e7353f88caf700d5360bf6764d6caf670` |
+
+## PR 36 raw grader
+
+The raw grader now decodes JSON string values before it matches needles
+(`eval/completeness.py:84`). Needles, gold answers, the suite, the
+tokenizer, and the thresholds stay the same.
+
+The Dev Performance gate file
+`/workspace/reviews/GATE-branchlore-pr36-cd50592-DP.md` was not on this
+machine. The table below is a Linux reproduction. These numbers are not
+gate numbers.
+
+Source: Linux reproduction on 2026-12-31. Base src is
+`2e4e87428e9f85dbbb345b28c3b71160c569cad6`. Head src is
+`8ad65467b547f9131d7018c31c24be2a8c16e463`. The old grader is
+`eval/completeness.py` from the base commit. The new grader is the
+current raw grader. Tokenizer: gpt-tokenizer 4.1.2 `o200k_base`.
+The binaries used linked grammars. `GIT_CONFIG_PARAMETERS` was unset.
+
+Old raw grader: WITH is complete 20/20. WITH is cheaper than WITHOUT on
+15/20 for base and for head. New raw grader: WITH is complete 20/20.
+WITH is cheaper than WITHOUT on 20/20 for base and for head.
+
+| Task | WITHOUT | old raw base | old raw head | new raw base | new raw head |
+|---|---:|---:|---:|---:|---:|
+| branchlore-orientation | 25570 | 2172 | 2173 | 2172 | 2172 |
+| branchlore-symbol | 12989 | 1764 | 1755 | 1757 | 1764 |
+| branchlore-impact | 29958 | 1047 | 1047 | 1047 | 1047 |
+| branchlore-entrypoint | 7906 | 10787 | 10787 | 1295 | 1295 |
+| meldilorn-orientation | 4410 | 2478 | 2475 | 2473 | 2471 |
+| meldilorn-symbol | 5101 | 2434 | 2403 | 2420 | 2415 |
+| meldilorn-impact | 15692 | 914 | 914 | 914 | 914 |
+| meldilorn-entrypoint | 11325 | 1277 | 1277 | 1277 | 1277 |
+| perelandra-orientation | 3542 | 2411 | 2408 | 2407 | 2410 |
+| perelandra-symbol | 3327 | 1675 | 1680 | 1694 | 1683 |
+| perelandra-impact | 12827 | 1157 | 1157 | 1157 | 1157 |
+| perelandra-entrypoint | 7875 | 926 | 926 | 926 | 926 |
+| ufo-orientation | 8925 | 108246 | 108248 | 2365 | 2369 |
+| ufo-symbol | 2953 | 15543 | 15544 | 1438 | 1440 |
+| ufo-impact | 7676 | 1048 | 1048 | 1048 | 1048 |
+| ufo-entrypoint | 538 | 6642 | 6642 | 530 | 530 |
+| tomli-orientation | 8905 | 1610 | 1609 | 1616 | 1607 |
+| tomli-symbol | 6964 | 1335 | 1335 | 1335 | 1335 |
+| tomli-impact | 8814 | 1111 | 1111 | 1111 | 1111 |
+| tomli-entrypoint | 3997 | 11626 | 11626 | 719 | 719 |
+
+Old raw tasks that stay above WITHOUT: `branchlore-entrypoint`,
+`ufo-orientation`, `ufo-symbol`, `ufo-entrypoint`, `tomli-entrypoint`.
+The new raw grader recovers all five.
