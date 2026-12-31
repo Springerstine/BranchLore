@@ -437,6 +437,23 @@ class SafeConfig(ProjectTest):
             error="stale_handle",
         )
 
+    def test_full_and_plain_text_keep_allowlisted_config_redacted(self):
+        self.write("package.json", '{\n  "name": "demo"\n}\n')
+        self.write(".cursor/mcp.json", MCP)
+        full = self.entry_packet("--full")
+        full_blob = self.packet_blob(full)
+        self.assertIn(".cursor/mcp.json", [row["path"] for row in full.get("files", [])], full)
+        self.assert_secret_gone(full_blob)
+        reply, = self.session([("tools/call", {"name": "task_context", "arguments": {
+            "query": "package.json mcp.json entry point", "full": True, "plain_text": True,
+            "budget": {"bytes": 4096}}})])
+        self.assertNotIn("error", reply, reply)
+        texts = [item["text"] for item in reply["result"]["content"]]
+        blob = "\n".join(texts)
+        self.assertIn(".cursor/mcp.json", blob)
+        self.assert_secret_gone(blob)
+        self.assertNotIn(OPAQUE, blob)
+
 
 if __name__ == "__main__":
     unittest.main()

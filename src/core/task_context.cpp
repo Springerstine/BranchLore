@@ -175,12 +175,14 @@ struct Page {
     size_t files = 0, definitions = 0, sections = 0;
 };
 
-string query_tag(string_view query) {
+string query_tag(string_view query, bool full) {
     uint32_t hash = 2166136261u;
     for (unsigned char c : folded(query)) {
         hash ^= c;
         hash *= 16777619u;
     }
+    hash ^= static_cast<unsigned char>(full ? 1 : 0);
+    hash *= 16777619u;
     static constexpr char hex[] = "0123456789abcdef";
     string out(8, '0');
     for (int i = 7; i >= 0; --i) {
@@ -208,7 +210,7 @@ bool hex8(string_view text) {
     return true;
 }
 
-Page parse_more(const object& args, string_view snapshot, string_view query) {
+Page parse_more(const object& args, string_view snapshot, string_view query, bool full) {
     Page page;
     auto* more = args.if_contains("more");
     if (!more) return page;
@@ -224,7 +226,7 @@ Page parse_more(const object& args, string_view snapshot, string_view query) {
     for (char c : prefix)
         if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'))) throw Error("invalid_arguments");
     if (prefix != snapshot) throw Error("stale_handle");
-    if (tag != query_tag(query)) throw Error("invalid_arguments");
+    if (tag != query_tag(query, full)) throw Error("invalid_arguments");
     const auto rest = string_view(text).substr(second + 1);
     const auto dot1 = rest.find('.');
     const auto dot2 = dot1 == string_view::npos ? string_view::npos : rest.find('.', dot1 + 1);
@@ -237,8 +239,8 @@ Page parse_more(const object& args, string_view snapshot, string_view query) {
     return page;
 }
 
-string more_handle(string_view snapshot, string_view query, size_t files, size_t definitions, size_t sections) {
-    return string(snapshot) + ":" + query_tag(query) + ":" + std::to_string(files) + "." +
+string more_handle(string_view snapshot, string_view query, bool full, size_t files, size_t definitions, size_t sections) {
+    return string(snapshot) + ":" + query_tag(query, full) + ":" + std::to_string(files) + "." +
            std::to_string(definitions) + "." + std::to_string(sections);
 }
 
@@ -729,7 +731,7 @@ object task_context(Database& db, const Inventory& inv, const object& args) {
         }
         continuation = digest(bound);
     }
-    const auto page = parse_more(args, continuation, query);
+    const auto page = parse_more(args, continuation, query, full);
     std::vector<RankedHit> code, docs;
     array files, modules, subsystems, arch_files;
     std::vector<string> arch_candidates;
@@ -1198,7 +1200,7 @@ object task_context(Database& db, const Inventory& inv, const object& args) {
                                 (!page.more && (packet.contains("architecture") || packet.contains("readme") ||
                                                 packet.contains("modules")));
         if (!progressed) throw Error("budget_too_small");
-        packet["more"] = more_handle(continuation, query, next_files, next_defs, next_secs);
+        packet["more"] = more_handle(continuation, query, full, next_files, next_defs, next_secs);
         auto note_removed = [&](string_view key) {
             const auto note = string(key) + "_omitted";
             int64_t prior = 0;
@@ -1238,7 +1240,7 @@ object task_context(Database& db, const Inventory& inv, const object& args) {
                 const size_t trial_secs = page.sections + kept_count("sections");
                 const bool trial_remain = trial_files < file_total || trial_defs < code.size() || trial_secs < docs.size();
                 if (!trial_remain) return;
-                packet["more"] = more_handle(continuation, query, trial_files, trial_defs, trial_secs);
+                packet["more"] = more_handle(continuation, query, full, trial_files, trial_defs, trial_secs);
                 if (fits(packet, budget)) return;
                 packet.erase("more");
             }
@@ -1275,7 +1277,7 @@ object task_context(Database& db, const Inventory& inv, const object& args) {
                 const size_t trial_secs = page.sections + kept_count("sections");
                 const bool trial_remain = trial_files < file_total || trial_defs < code.size() || trial_secs < docs.size();
                 if (!trial_remain) return;
-                packet["more"] = more_handle(continuation, query, trial_files, trial_defs, trial_secs);
+                packet["more"] = more_handle(continuation, query, full, trial_files, trial_defs, trial_secs);
                 if (fits(packet, budget)) return;
                 packet.erase("more");
                 for (string_view key : order) {
@@ -1303,7 +1305,7 @@ object task_context(Database& db, const Inventory& inv, const object& args) {
                                (!page.more && (packet.contains("architecture") || packet.contains("readme") ||
                                                packet.contains("modules")));
             if (!again) throw Error("budget_too_small");
-            packet["more"] = more_handle(continuation, query, again_files, again_defs, again_secs);
+            packet["more"] = more_handle(continuation, query, full, again_files, again_defs, again_secs);
         }
     };
     refresh_more();

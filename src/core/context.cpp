@@ -719,14 +719,8 @@ json::object answer(Database& db, const Project& project, const Request& req, co
             spans = {*hit};
             capped = 0;
         }
-        if (project.search_page) {
-            size_t indexed = 0;
-            for (const auto& [_, text] : inv.files) indexed += text.size();
-            const size_t scaled = std::max(static_cast<size_t>(search_page_floor),
-                                           indexed / static_cast<size_t>(search_page_divisor));
-            ranked.budget = static_cast<int>(std::min(static_cast<size_t>(compact_budget), scaled));
+        if (project.search_page)
             return search_page_answer(inv, ranked, model, project.grouped, spans, changed, capped);
-        }
         return compact_answer(inv, ranked, model, project.grouped, spans, changed, capped);
     }
     if (!errors.empty()) packet["errors"] = std::move(errors);

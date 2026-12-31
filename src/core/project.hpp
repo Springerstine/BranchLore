@@ -98,11 +98,6 @@ constexpr int max_budget = 1048576;
 constexpr int max_handles = 32;
 constexpr int compact_budget = 4096;
 constexpr int max_around = 4;
-// MCP search page: min(4096, max(512, indexed_bytes / 512)).
-// 512 is one part in 512 of the indexed repo. The floor keeps unit-test fixtures pageable.
-// Repos above 4096 * 512 bytes stay at the 4096-byte cap.
-constexpr int search_page_floor = 512;
-constexpr int search_page_divisor = 512;
 
 struct Span {
     // Views of the inventory, or of Index::storage for a row read back from the database.
