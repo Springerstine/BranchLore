@@ -39,6 +39,20 @@ bool ident_query(string_view query) {
     return ident && !space;
 }
 
+bool ident_byte(char c) {
+    return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_';
+}
+
+bool whole_word(string_view text, string_view name) {
+    if (name.empty()) return false;
+    for (size_t at = 0; (at = text.find(name, at)) != string_view::npos; at += name.size()) {
+        const bool left = at == 0 || !ident_byte(text[at - 1]);
+        const bool right = at + name.size() == text.size() || !ident_byte(text[at + name.size()]);
+        if (left && right) return true;
+    }
+    return false;
+}
+
 int term_hits(string_view hay, const std::vector<string>& words) {
     const auto text = folded(hay);
     int hits = 0;
@@ -918,6 +932,81 @@ object task_context(Database& db, const Inventory& inv, const object& args) {
         if (left_config != right_config) return left_config;
         return left_path < right_path;
     });
+    if (entry) {
+        constexpr size_t most_config = 4;
+        const auto folded_query = folded(query);
+        string top_entry;
+        for (const auto& item : files) {
+            if (!item.is_object()) continue;
+            const auto path = string(item.as_object().at("path").as_string());
+            if (entry_path(path)) {
+                top_entry = path;
+                break;
+            }
+        }
+        auto required_config = [&](string_view path) {
+            const auto name = folded(file_name(path));
+            auto stem = name;
+            if (const auto dot = stem.rfind('.'); dot != string::npos && dot > 0) stem.resize(dot);
+            if (stem.size() >= 4 && folded_query.find(stem) != string::npos) return true;
+            string word;
+            auto hyphen_name = [&](string_view piece) {
+                return piece.size() >= 4 && piece.find('-') != string_view::npos &&
+                       folded(path).find(piece) != string::npos;
+            };
+            for (char c : folded_query) {
+                if ((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c == '-') word.push_back(c);
+                else {
+                    if (hyphen_name(word)) return true;
+                    word.clear();
+                }
+            }
+            if (hyphen_name(word)) return true;
+            if (top_entry.empty()) return false;
+            const auto slash = path.rfind('/');
+            const string_view dir = slash == string::npos ? string_view{} : string_view(path).substr(0, slash);
+            if (dir.empty()) return false;
+            return top_entry == dir || top_entry.starts_with(string(dir) + "/");
+        };
+        std::unordered_set<string> keep_config;
+        size_t configs = 0;
+        for (const auto& item : files) {
+            if (!item.is_object()) continue;
+            const auto& row = item.as_object();
+            if (!row.contains("kind") || row.at("kind").as_string() != "config") continue;
+            const auto path = string(row.at("path").as_string());
+            if (!required_config(path)) continue;
+            keep_config.insert(path);
+            ++configs;
+        }
+        for (const auto& item : files) {
+            if (!item.is_object()) continue;
+            const auto& row = item.as_object();
+            if (!row.contains("kind") || row.at("kind").as_string() != "config") continue;
+            const auto path = string(row.at("path").as_string());
+            if (keep_config.contains(path)) continue;
+            if (configs >= most_config) continue;
+            keep_config.insert(path);
+            ++configs;
+        }
+        array kept;
+        array deferred;
+        for (auto& item : files) {
+            if (item.is_object()) {
+                const auto& row = item.as_object();
+                if (row.contains("kind") && row.at("kind").as_string() == "config") {
+                    const auto path = string(row.at("path").as_string());
+                    if (!keep_config.contains(path)) {
+                        deferred.push_back(std::move(item));
+                        continue;
+                    }
+                }
+            }
+            kept.push_back(std::move(item));
+        }
+        for (auto& item : deferred) kept.push_back(std::move(item));
+        files = std::move(kept);
+    }
     std::ranges::sort(arch_candidates, [&](const string& left, const string& right) {
         auto arch_score = [&](string_view path) {
             int score = term_hits(file_name(path), terms) * 20 + term_hits(path, terms) * 8;
@@ -1042,6 +1131,36 @@ object task_context(Database& db, const Inventory& inv, const object& args) {
     array definitions, sections, callers, tests;
     for (const auto& hit : code) definitions.push_back(hit_row(db, hit));
     for (const auto& hit : docs) sections.push_back(hit_row(db, hit));
+    if (ident_query(query) && !code.empty() && !page.more) {
+        auto found = inv.files.find(code[0].path);
+        if (found != inv.files.end()) {
+            const auto starts = line_starts(found->second);
+            string docs_text;
+            int first = 0, last = 0;
+            for (int line = 1; line <= static_cast<int>(starts.size()) && line <= 24; ++line) {
+                auto text = line_of(found->second, starts, line, line);
+                while (!text.empty() && (text.front() == ' ' || text.front() == '\t')) text.remove_prefix(1);
+                if (text.empty()) {
+                    if (first) break;
+                    continue;
+                }
+                const bool comment = text.starts_with("//") || text.starts_with("/*") || text.starts_with("*") ||
+                                     text.starts_with("\"\"\"") ||
+                                     (text.starts_with("#") && !text.starts_with("#include"));
+                if (!comment) break;
+                if (!whole_word(text, code[0].name) && docs_text.empty()) continue;
+                if (!first) first = line;
+                last = line;
+                if (!docs_text.empty()) docs_text.push_back('\n');
+                docs_text += string(text);
+            }
+            if (first && whole_word(docs_text, code[0].name)) {
+                object row{{"path", code[0].path}, {"start_line", first}, {"end_line", last},
+                           {"kind", "comment"}, {"why", "module_doc"}, {"text", docs_text}};
+                sections.insert(sections.begin(), std::move(row));
+            }
+        }
+    }
 
     auto skip_n = [&](array& items, size_t offset) {
         if (offset > items.size()) throw Error("invalid_arguments");
@@ -1188,6 +1307,32 @@ object task_context(Database& db, const Inventory& inv, const object& args) {
     auto kept_count = [&](string_view key) {
         return packet.contains(key) && packet.at(key).is_array() ? packet.at(key).as_array().size() : 0;
     };
+    auto fill_caller_text = [&](bool only_if_fits) {
+        if (!packet.contains("callers") || !packet.at("callers").is_array()) return;
+        for (auto& item : packet.at("callers").as_array()) {
+            if (!item.is_object()) continue;
+            auto& row = item.as_object();
+            if (row.contains("text") || !row.contains("path")) continue;
+            auto found = inv.files.find(string(row.at("path").as_string()));
+            if (found == inv.files.end()) continue;
+            const int line = row.contains("call_line") ? static_cast<int>(row.at("call_line").as_int64())
+                             : row.contains("line") ? static_cast<int>(row.at("line").as_int64()) : 0;
+            if (line < 1) continue;
+            const auto starts = line_starts(found->second);
+            auto call = line_of(found->second, starts, line, line);
+            if (call.empty() || !whole_word(call, query)) continue;
+            row["text"] = string(call);
+            if (only_if_fits && !fits(packet, budget)) row.erase("text");
+        }
+    };
+    auto drop_caller_text = [&] {
+        if (fits(packet, budget) || !packet.contains("callers") || !packet.at("callers").is_array()) return;
+        auto& rows = packet.at("callers").as_array();
+        for (size_t n = rows.size(); n-- > 0 && !fits(packet, budget);) {
+            if (!rows[n].is_object()) continue;
+            rows[n].as_object().erase("text");
+        }
+    };
     CappedCallerKeys omitted_callers;
     auto refresh_more = [&] {
         const size_t next_files = page.files + kept_count("files");
@@ -1232,6 +1377,7 @@ object task_context(Database& db, const Inventory& inv, const object& args) {
         while (!fits(packet, budget)) {
             packet.erase("more");
             packet.erase("next");
+            drop_caller_text();
             shorten_for_more();
             bool dropped = false;
             if (fits(packet, budget)) {
@@ -1371,10 +1517,13 @@ object task_context(Database& db, const Inventory& inv, const object& args) {
         attach_graph_context(packet, db, inv, code[0].name, code[0].path, budget, &loaded_graph_callers);
     }
     if (!packet.contains("callers")) packet["callers"] = json::array{};
+    fill_caller_text(false);
+    drop_caller_text();
     write_caller_omitted();
     if (!fits(packet, budget)) {
         drop_importers();
         drop_tail(packet, "tests", budget);
+        drop_caller_text();
         drop_tail(packet, "callers", budget);
         fit_definitions(true);
         drop_tail(packet, "definitions", budget);
@@ -1432,6 +1581,7 @@ object task_context(Database& db, const Inventory& inv, const object& args) {
         }
         drop_importers();
         drop_tail(packet, "tests", budget);
+        drop_caller_text();
         drop_tail(packet, "callers", budget);
         shorten_for_more();
         fit_definitions(true);
@@ -1552,6 +1702,7 @@ object task_context(Database& db, const Inventory& inv, const object& args) {
             if (!fits(packet, budget)) drop_manifest();
         }
         if (!fits(packet, budget)) drop_importers();
+        if (!fits(packet, budget)) drop_caller_text();
         if (!fits(packet, budget)) drop_tail(packet, "callers", budget);
         if (!fits(packet, budget)) fit_definitions(true);
         if (!fits(packet, budget)) throw Error("budget_too_small");
@@ -1568,6 +1719,9 @@ object task_context(Database& db, const Inventory& inv, const object& args) {
         }
         if (!fits(packet, budget)) throw Error("budget_too_small");
     }
+    // Later fitting can free bytes. Restore caller text only when each row
+    // still fits, so a tight budget keeps the caller rows.
+    fill_caller_text(true);
     return packet;
 }
 }

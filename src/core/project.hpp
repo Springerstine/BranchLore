@@ -97,6 +97,10 @@ constexpr size_t max_line = 4096;
 constexpr int max_budget = 1048576;
 constexpr int max_handles = 32;
 constexpr int compact_budget = 4096;
+// MCP search page 1 uses a small byte cap. Later pages keep compact_budget.
+// The cap is the same for every query. Exact definition and name matches still
+// enter page 1 even when rank would place them after that cap.
+constexpr int search_first_page = 512;
 constexpr int max_around = 4;
 
 struct Span {

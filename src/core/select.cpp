@@ -562,6 +562,83 @@ std::vector<std::pair<File*, const Passage*>> passages(std::deque<File>& files, 
     if (out.size() > 4) out.resize(4);
     return out;
 }
+
+bool ident_task_name(string_view task) {
+    if (task.empty() || task.size() > 192 || (task.front() >= '0' && task.front() <= '9')) return false;
+    for (char c : task)
+        if (!ident_char(c) && c != ':' && c != '.') return false;
+    return true;
+}
+
+bool index_file_name(string_view path) {
+    const auto slash = path.rfind('/');
+    const auto name = slash == string_view::npos ? path : path.substr(slash + 1);
+    return name == "index.ts" || name == "index.js" || name == "index.tsx" || name == "__init__.py";
+}
+
+string_view path_stem(string_view path) {
+    const auto slash = path.rfind('/');
+    auto name = slash == string_view::npos ? path : path.substr(slash + 1);
+    const auto dot = name.rfind('.');
+    return dot == string_view::npos ? name : name.substr(0, dot);
+}
+
+// A symbol query can miss the package index when that file re-exports the module
+// and never names the symbol. Add those re-export lines so page 1 can cite them.
+void add_reexport_rows(Index& index, const Inventory& inv, const Request& req, bool loaded,
+                       std::vector<const Span*>& selected) {
+    if (!req.search_page || !ident_task_name(req.task)) return;
+    std::set<string> defining;
+    auto consider = [&](string_view path, string_view text) {
+        const auto trimmed = trimmed_view(text);
+        if (looks_like_definition(trimmed) && defined_name(trimmed) == req.task) defining.insert(string(path));
+    };
+    for (auto* span : selected) consider(span->path, span->text);
+    if (defining.empty()) {
+        for (const auto& [path, text] : inv.files) {
+            each_line(text, [&](int, string_view line) { consider(path, line); });
+            if (defining.size() >= 4) break;
+        }
+    }
+    if (defining.empty()) return;
+    std::set<std::pair<string, int>> have;
+    for (auto* span : selected) have.insert({string(span->path), span->line});
+    for (const auto& [path, text] : inv.files) {
+        if (!index_file_name(path)) continue;
+        bool reexports = false;
+        for (const auto& def : defining) {
+            const auto stem = path_stem(def);
+            if (stem.empty()) continue;
+            if (text.find(string(stem)) != string::npos &&
+                (text.find("export") != string::npos || text.find("from ") != string::npos ||
+                 text.find("import") != string::npos))
+                reexports = true;
+        }
+        if (!reexports) continue;
+        int added = 0;
+        each_line(text, [&](int number, string_view line) {
+            if (added >= 8) return;
+            bool stem_hit = false;
+            for (const auto& def : defining) {
+                const auto stem = path_stem(def);
+                if (!stem.empty() && line.find(string(stem)) != string_view::npos) stem_hit = true;
+            }
+            if (!stem_hit) return;
+            if (!have.insert({path, number}).second) return;
+            if (loaded) {
+                auto it = std::ranges::find_if(index.spans, [&](const Span& span) {
+                    return span.path == path && span.line == number;
+                });
+                if (it == index.spans.end()) return;
+                selected.push_back(&*it);
+            } else {
+                selected.push_back(&index.spans.emplace_back(
+                    Span{path, line, {}, number, {}, &text}));
+            }
+            ++added;
+        });
+    }
+}
 }
 
 std::vector<const Span*> select(Index& index, const Request& req, const Inventory& inv,
@@ -927,6 +1004,7 @@ std::vector<const Span*> select(Index& index, const Request& req, const Inventor
             selected.swap(capped_spans);
             if (capped) *capped = dropped;
         }
+        add_reexport_rows(index, inv, req, loaded, selected);
         return selected;
     }
 
@@ -1005,6 +1083,7 @@ std::vector<const Span*> select(Index& index, const Request& req, const Inventor
         selected.swap(capped_spans);
         if (capped) *capped = dropped;
     }
+    add_reexport_rows(index, inv, req, loaded, selected);
     return selected;
 }
 }

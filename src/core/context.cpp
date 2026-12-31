@@ -40,6 +40,136 @@ size_t digits(size_t n) {
     while (n >= 10) { n /= 10; ++d; }
     return d;
 }
+
+bool ident_byte(char c) {
+    return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_';
+}
+
+bool ident_task(string_view task) {
+    if (task.empty() || task.size() > 192) return false;
+    if (task.front() >= '0' && task.front() <= '9') return false;
+    for (char c : task)
+        if (!ident_byte(c) && c != ':' && c != '.') return false;
+    return true;
+}
+
+bool whole_word(string_view text, string_view name) {
+    if (name.empty()) return false;
+    for (size_t at = 0; (at = text.find(name, at)) != string_view::npos; at += name.size()) {
+        const bool left = at == 0 || !ident_byte(text[at - 1]);
+        const bool right = at + name.size() == text.size() || !ident_byte(text[at + name.size()]);
+        if (left && right) return true;
+    }
+    return false;
+}
+
+string_view trim_line(string_view text) {
+    while (!text.empty() && (text.front() == ' ' || text.front() == '\t')) text.remove_prefix(1);
+    return text;
+}
+
+bool comment_line(string_view trimmed) {
+    if (trimmed.starts_with("//") || trimmed.starts_with("/*") || trimmed.starts_with("*/")) return true;
+    if (trimmed.starts_with("*") && (trimmed.size() == 1 || trimmed[1] == ' ' || trimmed[1] == '/' || trimmed[1] == '*'))
+        return true;
+    return trimmed.starts_with("#") && !trimmed.starts_with("#include");
+}
+
+bool skip_word(string_view& text, string_view word) {
+    if (!text.starts_with(word)) return false;
+    if (text.size() > word.size() && ident_byte(text[word.size()])) return false;
+    text.remove_prefix(word.size());
+    text = trim_line(text);
+    return true;
+}
+
+bool named_definition(string_view trimmed, string_view name) {
+    auto rest = trimmed;
+    skip_word(rest, "export");
+    skip_word(rest, "default");
+    skip_word(rest, "async");
+    skip_word(rest, "pub");
+    if (skip_word(rest, "extern")) {
+        if (rest.starts_with("\"")) {
+            rest.remove_prefix(1);
+            const auto end = rest.find('"');
+            if (end == string_view::npos) return false;
+            rest = trim_line(rest.substr(end + 1));
+        }
+    }
+    skip_word(rest, "async");
+    static constexpr string_view keys[] = {"def", "class", "function", "fn", "const", "let", "var",
+                                           "struct", "enum", "type", "interface", "static", "inline"};
+    bool keyed = false;
+    for (auto key : keys) keyed |= skip_word(rest, key);
+    if (keyed) return rest.starts_with(name) && (rest.size() == name.size() || !ident_byte(rest[name.size()]));
+    if (comment_line(trimmed)) return false;
+    // C++ and similar signatures: a type token, then the name, then '('.
+    if (trimmed.starts_with("return ") || trimmed.starts_with("if ") || trimmed.starts_with("for ") ||
+        trimmed.starts_with("while ") || trimmed.starts_with("switch "))
+        return false;
+    for (size_t at = 0; (at = trimmed.find(name, at)) != string_view::npos; at += name.size()) {
+        const bool left = at == 0 || !ident_byte(trimmed[at - 1]);
+        const bool right = at + name.size() == trimmed.size() || !ident_byte(trimmed[at + name.size()]);
+        if (!left || !right || at == 0) continue;
+        size_t before = at;
+        while (before > 0 && (trimmed[before - 1] == ' ' || trimmed[before - 1] == '\t')) --before;
+        if (before == 0) continue;
+        const char prev = trimmed[before - 1];
+        if (prev == '.' || prev == '>' || prev == '(' || prev == ':') continue;
+        size_t after = at + name.size();
+        while (after < trimmed.size() && (trimmed[after] == ' ' || trimmed[after] == '\t')) ++after;
+        if (after < trimmed.size() && trimmed[after] == '(') return true;
+    }
+    return false;
+}
+
+bool import_or_reexport(string_view trimmed) {
+    return trimmed.starts_with("import ") || trimmed.starts_with("from ") || trimmed.starts_with("export ") ||
+           trimmed.starts_with("#include") || trimmed.starts_with("use ");
+}
+
+bool sym_alias(string_view trimmed, string_view name) {
+    for (size_t at = 0; (at = trimmed.find("sym ", at)) != string_view::npos; at += 4) {
+        auto rest = trim_line(trimmed.substr(at + 4));
+        if (rest.starts_with(name) && (rest.size() == name.size() || !ident_byte(rest[name.size()]))) return true;
+    }
+    return false;
+}
+
+// Page 1 keeps exact definitions, imports, re-exports, and `sym name` matches
+// even when rank would place them after the small first-page cap.
+bool exact_symbol_row(string_view text, string_view name) {
+    if (!whole_word(text, name)) return false;
+    const auto trimmed = trim_line(text);
+    if (comment_line(trimmed)) return false;
+    return import_or_reexport(trimmed) || named_definition(trimmed, name) || sym_alias(trimmed, name);
+}
+
+bool index_reexport_row(string_view path, string_view text, string_view name) {
+    const auto slash = path.rfind('/');
+    const auto file = slash == string_view::npos ? path : path.substr(slash + 1);
+    if (file != "index.ts" && file != "index.js" && file != "index.tsx" && file != "__init__.py") return false;
+    const auto trimmed = trim_line(text);
+    if (comment_line(trimmed)) return false;
+    if (whole_word(text, name)) return true;
+    return trimmed.starts_with("export ") || trimmed.starts_with("from ") || trimmed.starts_with("import ");
+}
+
+int pin_rank(const Span* span, string_view task) {
+    if (!span) return 3;
+    if (named_definition(trim_line(span->text), task) || sym_alias(trim_line(span->text), task)) return 0;
+    if (index_reexport_row(span->path, span->text, task)) return 1;
+    if (exact_symbol_row(span->text, task)) return 2;
+    return 3;
+}
+
+void pin_symbol_rows(std::vector<const Span*>& spans, string_view task) {
+    if (!ident_task(task)) return;
+    std::stable_sort(spans.begin(), spans.end(), [&](const Span* left, const Span* right) {
+        return pin_rank(left, task) < pin_rank(right, task);
+    });
+}
 }
 
 size_t json_size(string_view text) {
@@ -429,8 +559,10 @@ string search_more_handle(string_view snapshot, string_view query_tag, size_t of
 }
 
 json::object search_page_answer(const Inventory& inv, const Request& req, const Embeddings& model, bool grouped,
-                                const std::vector<const Span*>& spans, const Branch* branch, size_t capped,
+                                const std::vector<const Span*>& incoming, const Branch* branch, size_t capped,
                                 string_view bound_tag = {}) {
+    std::vector<const Span*> spans = incoming;
+    pin_symbol_rows(spans, req.task);
     const string query_tag = bound_tag.empty() ? search_query_tag(req) : string(bound_tag);
     const size_t kept = capped && spans.size() >= capped ? spans.size() - capped : spans.size();
     const size_t offset = parse_search_more(req.more, inv.snapshot, query_tag);
@@ -542,6 +674,8 @@ json::object search_page_answer(const Inventory& inv, const Request& req, const 
             previous = saved_previous;
             sent = saved_sent;
             if (!fits_alone(span, next, skipped)) {
+                // A small first page must not skip a row that a later 4096-byte page can hold.
+                if (static_cast<size_t>(req.budget) < static_cast<size_t>(compact_budget)) break;
                 ++skipped;
                 ++next;
                 continue;
