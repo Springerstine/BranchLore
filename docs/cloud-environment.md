@@ -34,7 +34,7 @@ downloaded grammars, and llama.cpp when `BRANCHLORE_WITH_LLAMA=1`. Each
 archive is checked with SHA-512 before it is unpacked. SHA-256 may remain
 as an optional informational field. It is never the sole digest. The
 default pin is
-`10921cde910e68c1a0c5481198530848c68378c5`. That commit's
+`11362220eef79b0e4a7dd3ada2d2b605d9f2e731`. That commit's
 `cmake/build-local-grammars.sh` already skips the Git checkout test when
 `.git` is absent, and the parser checksum remains the integrity check.
 The Dockerfile still contains the earlier sed workaround, but it does not
@@ -158,7 +158,7 @@ Status files are opened with `O_NOFOLLOW|O_NONBLOCK`, checked with
    `BRANCHLORE_SHA512` to the SHA-512 of
    `https://github.com/Springerstine/BranchLore/archive/<merge SHA>.tar.gz`.
    `BRANCHLORE_SHA256` may stay as an optional informational field.
-   The pin is `10921cde910e68c1a0c5481198530848c68378c5`, the merge of
+   The pin is `11362220eef79b0e4a7dd3ada2d2b605d9f2e731`, the merge of
    PR #31. A later merge to `main` still needs the same bump, because a
    commit cannot name its own merge SHA.
 3. Start a new environment Build so the image, the baked index of `main`,
@@ -229,7 +229,7 @@ repository. Replace:
 | workspace root | Indexed project | the other repo's checkout |
 
 The template pin is
-`10921cde910e68c1a0c5481198530848c68378c5`. After a later merge to
+`11362220eef79b0e4a7dd3ada2d2b605d9f2e731`. After a later merge to
 `main`, bump `BRANCHLORE_COMMIT` and `BRANCHLORE_SHA512` to that merge
 commit before the next environment Build.
 
