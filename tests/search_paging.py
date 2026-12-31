@@ -283,6 +283,62 @@ class SearchPaging(ProjectTest):
         self.assertIn("error", reply, reply)
         return reply["error"]["data"]["error"]
 
+    def search_paths(self, task, **arguments):
+        paths = []
+        more = None
+        for _ in range(20):
+            packet = self.default_search(task, **arguments, **({"more": more} if more else {}))
+            for row in collect_rows(packet):
+                if row[0] not in paths:
+                    paths.append(row[0])
+            more = packet.get("more")
+            if not more:
+                return paths, packet
+        self.fail("search more did not finish")
+
+    def compact_paths(self, task, **arguments):
+        paths = []
+        more = None
+        packet = None
+        for _ in range(20):
+            packet = self.compact_search(task, **arguments, **({"more": more} if more else {}))
+            for row in collect_rows(packet):
+                if row[0] not in paths:
+                    paths.append(row[0])
+            more = packet.get("more")
+            if not more:
+                return paths, packet
+        self.fail("compact search more did not finish")
+
+    def test_reexport_rows_respect_scope(self):
+        self.write("src/parse.ts", "export function parseUrl(value: string) {\n  return value;\n}\n")
+        self.write("src/index.ts", 'export * from "./parse";\n')
+        self.write("lib/other.ts", "export function other() {\n  return 1;\n}\n")
+        self.write("lib/index.ts", 'export * from "./other";\n')
+        self.cli("index")
+        src_paths, _ = self.compact_paths("parseUrl", scope="src")
+        self.assertIn("src/index.ts", src_paths)
+        self.assertIn("src/parse.ts", src_paths)
+        lib_paths, lib_packet = self.compact_paths("parseUrl", scope="lib")
+        self.assertNotIn("src/index.ts", lib_paths, lib_packet)
+        self.assertNotIn("src/parse.ts", lib_paths, lib_packet)
+
+    def test_reexport_rows_respect_since_only(self):
+        env = {"PATH": os.environ["PATH"], "HOME": str(self.base),
+               "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull}
+        git = ["git", "--no-pager", "-c", "user.name=Fixture", "-c", "user.email=test@example.invalid",
+               "-c", "core.hooksPath=/dev/null"]
+        subprocess.check_output(git + ["init", "-q", "--template=", "-b", "main"], env=env, cwd=self.root, timeout=5)
+        self.write("src/parse.ts", "export function parseUrl(value: string) {\n  return value;\n}\n")
+        self.write("src/index.ts", 'export * from "./parse";\n')
+        subprocess.check_output(["git", "add", "."], env=env, cwd=self.root, timeout=5)
+        subprocess.check_output(git + ["commit", "-qm", "seed"], env=env, cwd=self.root, timeout=5)
+        self.write("src/parse.ts", "export function parseUrl(value: string) {\n  return value.trim();\n}\n")
+        self.cli("index")
+        paths, packet = self.search_paths("parseUrl", since="HEAD", since_mode="only")
+        self.assertIn("src/parse.ts", paths, packet)
+        self.assertNotIn("src/index.ts", paths, packet)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1131,7 +1131,10 @@ object task_context(Database& db, const Inventory& inv, const object& args) {
     array definitions, sections, callers, tests;
     for (const auto& hit : code) definitions.push_back(hit_row(db, hit));
     for (const auto& hit : docs) sections.push_back(hit_row(db, hit));
-    if (ident_query(query) && !code.empty() && !page.more) {
+    // Rebuild the comment section on every page, including more. The first
+    // page counts it in the offset, so a continuation that omits it skips a
+    // real section and can drop more too early.
+    if (ident_query(query) && !code.empty()) {
         auto found = inv.files.find(code[0].path);
         if (found != inv.files.end()) {
             const auto starts = line_starts(found->second);
@@ -1158,9 +1161,11 @@ object task_context(Database& db, const Inventory& inv, const object& args) {
                 object row{{"path", code[0].path}, {"start_line", first}, {"end_line", last},
                            {"kind", "comment"}, {"why", "module_doc"}, {"text", docs_text}};
                 sections.insert(sections.begin(), std::move(row));
+                ++section_total;
             }
         }
     }
+    const size_t section_universe = sections.size();
 
     auto skip_n = [&](array& items, size_t offset) {
         if (offset > items.size()) throw Error("invalid_arguments");
@@ -1298,7 +1303,19 @@ object task_context(Database& db, const Inventory& inv, const object& args) {
                 next.emplace_back(handle);
     };
     omitted_handles("definitions", code, page.definitions);
-    omitted_handles("sections", docs, page.sections);
+    if (packet.contains("sections")) {
+        const auto kept = packet.at("sections").as_array().size();
+        for (size_t i = kept; i < sections.size() && next.size() < 8; ++i) {
+            if (!sections[i].is_object()) continue;
+            const auto& row = sections[i].as_object();
+            if (!row.contains("path") || !row.contains("start_line")) continue;
+            const int line = row.at("start_line").is_int64()
+                                 ? static_cast<int>(row.at("start_line").as_int64())
+                                 : static_cast<int>(row.at("start_line").to_number<uint64_t>());
+            if (auto handle = handle_of(db, row.at("path").as_string(), line); !handle.empty())
+                next.emplace_back(handle);
+        }
+    }
     if (!next.empty()) {
         packet["next"] = next;
         if (!fits(packet, budget)) packet.erase("next");
@@ -1338,7 +1355,7 @@ object task_context(Database& db, const Inventory& inv, const object& args) {
         const size_t next_files = page.files + kept_count("files");
         const size_t next_defs = page.definitions + kept_count("definitions");
         const size_t next_secs = page.sections + kept_count("sections");
-        const bool remain = next_files < file_total || next_defs < code.size() || next_secs < docs.size();
+        const bool remain = next_files < file_total || next_defs < code.size() || next_secs < section_universe;
         packet.erase("more");
         if (!remain) return;
         const bool progressed = kept_count("files") || kept_count("definitions") || kept_count("sections") ||
@@ -1384,7 +1401,7 @@ object task_context(Database& db, const Inventory& inv, const object& args) {
                 const size_t trial_files = page.files + kept_count("files");
                 const size_t trial_defs = page.definitions + kept_count("definitions");
                 const size_t trial_secs = page.sections + kept_count("sections");
-                const bool trial_remain = trial_files < file_total || trial_defs < code.size() || trial_secs < docs.size();
+                const bool trial_remain = trial_files < file_total || trial_defs < code.size() || trial_secs < section_universe;
                 if (!trial_remain) return;
                 packet["more"] = more_handle(continuation, query, full, trial_files, trial_defs, trial_secs);
                 if (fits(packet, budget)) return;
@@ -1421,7 +1438,7 @@ object task_context(Database& db, const Inventory& inv, const object& args) {
                 const size_t trial_files = page.files + kept_count("files");
                 const size_t trial_defs = page.definitions + kept_count("definitions");
                 const size_t trial_secs = page.sections + kept_count("sections");
-                const bool trial_remain = trial_files < file_total || trial_defs < code.size() || trial_secs < docs.size();
+                const bool trial_remain = trial_files < file_total || trial_defs < code.size() || trial_secs < section_universe;
                 if (!trial_remain) return;
                 packet["more"] = more_handle(continuation, query, full, trial_files, trial_defs, trial_secs);
                 if (fits(packet, budget)) return;
@@ -1445,7 +1462,7 @@ object task_context(Database& db, const Inventory& inv, const object& args) {
             const size_t again_files = page.files + kept_count("files");
             const size_t again_defs = page.definitions + kept_count("definitions");
             const size_t again_secs = page.sections + kept_count("sections");
-            const bool still = again_files < file_total || again_defs < code.size() || again_secs < docs.size();
+            const bool still = again_files < file_total || again_defs < code.size() || again_secs < section_universe;
             if (!still) return;
             const bool again = kept_count("files") || kept_count("definitions") || kept_count("sections") ||
                                (!page.more && (packet.contains("architecture") || packet.contains("readme") ||
@@ -1514,7 +1531,7 @@ object task_context(Database& db, const Inventory& inv, const object& args) {
     if (graph_context) {
         loaded_graph_callers = graph_callers(db, inv, code[0].name, code[0].path, 1);
         for (const auto& item : loaded_graph_callers) caller_universe.add(caller_key(item));
-        attach_graph_context(packet, db, inv, code[0].name, code[0].path, budget, &loaded_graph_callers);
+        attach_graph_context(packet, db, inv, code[0].name, code[0].path, budget, &loaded_graph_callers, full);
     }
     if (!packet.contains("callers")) packet["callers"] = json::array{};
     fill_caller_text(false);

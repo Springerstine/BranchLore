@@ -408,6 +408,50 @@ class TaskContext(ProjectTest):
                                "--budget-bytes", "900")
         self.assertTrue(full_second.get("definitions"), full_second)
 
+    def test_more_keeps_comment_section(self):
+        self.write("parse.ts", "// parseUrl reads a URL.\nexport function parseUrl(value) {\n  return value;\n}\n")
+        self.write("README.md", "# parseUrl\n\n" + "".join(
+            f"## parseUrl part {i}\n\nparseUrl notes {i}.\n\n" for i in range(16)))
+        full = self.cli("task_context", "--query", "parseUrl", "--budget-bytes", "16384")
+        full_sections = [(row.get("path"), row.get("start_line"), row.get("kind"), row.get("heading"))
+                         for row in full.get("sections", [])]
+        self.assertTrue(any(row[2] == "comment" for row in full_sections), full)
+        seen = []
+        more = None
+        pages = 0
+        last = None
+        while pages < 20:
+            args = ["task_context", "--query", "parseUrl", "--budget-bytes", "700"]
+            if more:
+                args.extend(["--more", more])
+            packet = self.cli(*args)
+            pages += 1
+            last = packet
+            for row in packet.get("sections", []):
+                token = (row.get("path"), row.get("start_line"), row.get("kind"), row.get("heading"))
+                self.assertNotIn(token, seen, packet)
+                seen.append(token)
+            nxt = packet.get("more")
+            if not nxt:
+                break
+            self.assertNotEqual(nxt, more)
+            more = nxt
+        self.assertGreater(pages, 1)
+        self.assertIsNotNone(last)
+        self.assertNotIn("more", last)
+        self.assertEqual(seen, full_sections)
+
+    def test_full_restores_callees(self):
+        self.write("lib.py", "def bump():\n    return 1\n")
+        self.write("app.py", "from lib import bump\n\ndef start():\n    return bump()\n")
+        self.cli("index")
+        lean = self.cli("task_context", "--query", "start")
+        self.assertNotIn("callees", lean)
+        full = self.cli("task_context", "--query", "start", "--full")
+        self.assertTrue(any(row.get("symbol") == "bump" for row in full.get("callees", [])), full)
+        mcp_full = self.call("task_context", query="start", full=True)
+        self.assertTrue(any(row.get("symbol") == "bump" for row in mcp_full.get("callees", [])), mcp_full)
+
     def test_entry_count_is_not_an_entrypoint_query(self):
         self.write("app.py", "def entry_count():\n    return 1\n")
         packet = self.cli("task_context", "--query", "entry_count")

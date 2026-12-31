@@ -306,8 +306,8 @@ the query, and `full`. Changing `full` between pages returns
 `callers_omitted_at_least` is true when `callers_omitted` is a lower bound, because
 the caller set passed its storage cap or a distinct caller was dropped on a hash
 collision. `callers` is
-always a list, including `[]` when none were found. Optional lists such as
-`callees` appear when the stored call graph has them. Callers already in the
+always a list, including `[]` when none were found. `--full` restores
+`callees` when the stored call graph has them. Callers already in the
 packet keep their order, and new graph callers are appended after them. Planning words such as plan,
 design, slice, PR, ADR and spec raise Markdown sections. A pure code query still
 prefers definitions. A mixed or orientation query also returns architecture
@@ -421,7 +421,7 @@ Matched source text is copied onto the row and does not change `confidence`. A f
 `callees`. On a resolved `impact`, `callers` and `callees` are always lists, including
 `[]`. When the query-time walk found rows, that order is kept. When the stored graph
 fills an empty list, exact-confidence rows come before name-only rows, then lower hops
-first. On `task_context`, `callers` is always a list and `callees` is present only when
+first. On `task_context`, `callers` is always a list. `--full` adds `callees` when
 the graph has them. New graph callers are appended after callers already in the packet.
 Optional fields are `signature`, `text`, `qualified`, `mentions`, `confidence`, and `call_graph_limit`.
 `symbol` stays the definition name. `qualified` is the module-qualified name when it differs, such as `uart::init`.
@@ -765,8 +765,8 @@ not interrupt a running native call.
 For **compact MCP**, append `--compact` to the server's launch arguments.
 It advertises and accepts only `search`, with arguments `{"task":"stale"}`
 or `{"task":"stale","around":1}`. It returns the same
-[compact source format](#compact-source-search) with a fixed 4,096-byte
-cap. Budget overrides and the other tools are rejected.
+[compact source format](#compact-source-search). Page 1 uses a 512-byte
+page. Later pages use 4,096 bytes. Budget overrides and the other tools are rejected.
 Omit the flag for the default five tools, or pass `--mcp-full` for the earlier list.
 
 Both compact formats accept a [directory scope](#search-one-directory)

@@ -79,10 +79,13 @@ def decoded_evidence(evidence: str) -> str:
 
 
 def grade_raw(evidence: str, facts: list[dict]) -> dict:
+    # MCP JSON stores " as \". Unescape tool output before matching, or a
+    # correct row misses and the harness falls back to whole-file reads.
+    haystack = decoded_evidence(evidence)
     hits = []
     misses = []
     for fact in facts:
-        missing = [needle for needle in fact["needles"] if needle not in evidence]
+        missing = [needle for needle in fact["needles"] if needle not in haystack]
         row = {"id": fact["id"], "needles": fact["needles"], "missing": missing}
         if missing:
             misses.append(row)
@@ -531,7 +534,7 @@ def main() -> None:
         "--grader",
         choices=("json", "raw"),
         default="json",
-        help="json decodes MCP JSON string values before matching. raw keeps the old substring grader.",
+        help="json and raw both decode MCP JSON string values before matching.",
     )
     parser.add_argument(
         "--strict-cheaper",
