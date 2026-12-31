@@ -14,6 +14,8 @@ struct Request {
     bool records = true;        // Whether to add design documents that name what was found.
     bool only_changed = false;  // Leave out files that did not change since then.
     bool compact = false;       // Compact search. Entry-word queries then cap cited files.
+    bool search_page = false;   // Keep capped rows after the first page so more can return them.
+    string more;                // Search continuation handle, or empty.
 };
 
 // What a packet can still hold: its free bytes, and what citing a line costs besides its path and text.

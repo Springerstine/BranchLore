@@ -27,6 +27,8 @@ struct Project {
     int impact_hops = 1;
     string retrieval = "hybrid";
     bool compact = false, grouped = false;
+    // MCP search pages ranked rows. CLI compact context stays unpaged.
+    bool search_page = false;
     // Default MCP advertises five tools. --mcp-full restores the earlier tool list.
     bool mcp_full = false;
     // Only the status command sets this: agents must not be pointed at files that may hold credentials.

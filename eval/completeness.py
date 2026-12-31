@@ -12,6 +12,7 @@ This is not Grok's tokenizer. Completeness is hits / checklist size, unrounded.
 usage:
   completeness.py --suite eval/completeness.json --repos DIR --exe PATH
                   [--out DIR] [--tokenizer PATH] [--install-tokenizer]
+                  [--strict-cheaper]
 """
 from __future__ import annotations
 
@@ -447,6 +448,67 @@ def run_with(task: dict, root: Path, mcp: Mcp, tokenizer: Path | None, grader=gr
     }
 
 
+def counted_task_rows(results: dict) -> list[dict]:
+    """Return result rows keyed by task id."""
+    rows = []
+    for repo in (results.get("repos") or {}).values():
+        if not isinstance(repo, dict):
+            continue
+        for row in repo.values():
+            if isinstance(row, dict):
+                rows.append(row)
+    return rows
+
+
+def strict_cheaper_failures(results: dict, suite: dict | None = None) -> list[str]:
+    """Return tasks that are incomplete or not strictly cheaper WITH than WITHOUT."""
+    failures = []
+    repos = results.get("repos") or {}
+    if not repos:
+        failures.append("empty repos")
+        return failures
+    rows = counted_task_rows(results)
+    if not rows:
+        failures.append("empty task rows")
+        return failures
+    expected = None
+    if suite is not None:
+        expected = len(suite.get("tasks") or [])
+    elif results.get("suite_task_count") is not None:
+        expected = int(results["suite_task_count"])
+    if expected is not None and len(rows) != expected:
+        failures.append(f"task count {len(rows)} != suite {expected}")
+    seen = set()
+    for row in rows:
+        task_id = row.get("id", "unknown")
+        if task_id in seen:
+            failures.append(f"{task_id} duplicate")
+            continue
+        seen.add(task_id)
+        without = row.get("WITHOUT") or {}
+        with_arm = row.get("WITH") or {}
+        if not without.get("complete") or not with_arm.get("complete"):
+            failures.append(f"{task_id} incomplete")
+            continue
+        with_tokens = with_arm.get("tokens")
+        without_tokens = without.get("tokens")
+        if with_tokens is None or without_tokens is None:
+            failures.append(f"{task_id} missing tokens")
+        elif with_tokens >= without_tokens:
+            failures.append(
+                f"{task_id} WITH {with_tokens} >= WITHOUT {without_tokens}"
+            )
+    if suite is not None:
+        wanted = {task["id"] for task in suite.get("tasks") or []}
+        missing = sorted(wanted - seen)
+        extra = sorted(seen - wanted)
+        for task_id in missing:
+            failures.append(f"{task_id} missing")
+        for task_id in extra:
+            failures.append(f"{task_id} unexpected")
+    return failures
+
+
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--suite", type=Path, default=HERE / "completeness.json")
@@ -471,6 +533,11 @@ def main() -> None:
         default="json",
         help="json decodes MCP JSON string values before matching. raw keeps the old substring grader.",
     )
+    parser.add_argument(
+        "--strict-cheaper",
+        action="store_true",
+        help="Exit non-zero unless every task is complete and WITH tokens are strictly below WITHOUT.",
+    )
     options = parser.parse_args()
     grader = grade if options.grader == "json" else grade_raw
 
@@ -489,6 +556,7 @@ def main() -> None:
             "tokenizer_note": suite["tokenizer_note"],
             "tokenizer_lock_integrity": locked["integrity"],
             "binary": options.exe,
+            "suite_task_count": len(suite["tasks"]),
             "repos": {},
         }
         if options.tokenizer is None:
@@ -526,7 +594,7 @@ def main() -> None:
                         payload_path.write_text(payload, encoding="utf-8")
                         arm["payload_path"] = str(payload_path)
                         arm["payload_sha256"] = hashlib.sha256(payload_path.read_bytes()).hexdigest()
-                    results["repos"][repo_name][task["kind"]] = {
+                    results["repos"][repo_name][task["id"]] = {
                         "id": task["id"],
                         "WITHOUT": without,
                         "WITH": with_arm,
@@ -547,6 +615,12 @@ def main() -> None:
         out_json = options.out / "results.json"
         out_json.write_text(json.dumps(results, indent=2) + "\n", encoding="utf-8")
         print("wrote", out_json)
+        if options.strict_cheaper:
+            failures = strict_cheaper_failures(results, suite)
+            if failures:
+                for item in failures:
+                    print(item, file=sys.stderr)
+                raise SystemExit(1)
     finally:
         if private_tokenizer_dir is not None:
             shutil.rmtree(private_tokenizer_dir, ignore_errors=True)

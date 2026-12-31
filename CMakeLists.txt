@@ -233,7 +233,7 @@ if(BUILD_TESTING)
   add_test(NAME structure COMMAND Python3::Interpreter
     "${CMAKE_CURRENT_SOURCE_DIR}/tests/structure.py" $<TARGET_FILE:repomem>)
   # Each needs only the program and the helpers in support.py.
-  foreach(_name IN ITEMS contract slice since records impact stats options fuzzy_markdown task_context outline_rust_ts cloud_mcp call_graph token_use safe_config)
+  foreach(_name IN ITEMS contract slice since records impact stats options fuzzy_markdown task_context outline_rust_ts cloud_mcp call_graph token_use safe_config search_paging)
     add_test(NAME ${_name} COMMAND Python3::Interpreter -B
       "${CMAKE_CURRENT_SOURCE_DIR}/tests/${_name}.py" $<TARGET_FILE:repomem> -v)
     set_tests_properties(${_name} PROPERTIES TIMEOUT 120)

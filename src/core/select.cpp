@@ -915,6 +915,15 @@ std::vector<const Span*> select(Index& index, const Request& req, const Inventor
                 }
                 capped_spans.push_back(span);
             }
+            if (req.search_page) {
+                std::unordered_set<const Span*> kept_set(capped_spans.begin(), capped_spans.end());
+                std::vector<const Span*> deferred;
+                for (auto* span : selected) {
+                    if (!kept_set.contains(span))
+                        deferred.push_back(span);
+                }
+                capped_spans.insert(capped_spans.end(), deferred.begin(), deferred.end());
+            }
             selected.swap(capped_spans);
             if (capped) *capped = dropped;
         }
@@ -983,6 +992,15 @@ std::vector<const Span*> select(Index& index, const Request& req, const Inventor
                 if (!named_file_hit) ++unnamed;
             }
             capped_spans.push_back(span);
+        }
+        if (req.search_page) {
+            std::unordered_set<const Span*> kept_set(capped_spans.begin(), capped_spans.end());
+            std::vector<const Span*> deferred;
+            for (auto* span : selected) {
+                if (!kept_set.contains(span))
+                    deferred.push_back(span);
+            }
+            capped_spans.insert(capped_spans.end(), deferred.begin(), deferred.end());
         }
         selected.swap(capped_spans);
         if (capped) *capped = dropped;
