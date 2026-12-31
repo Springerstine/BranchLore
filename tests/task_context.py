@@ -28,6 +28,29 @@ class TaskContext(ProjectTest):
         self.assertLessEqual(len(result.stdout), 4096)
         return json.loads(result.stdout)
 
+    def test_default_packet_is_lean_and_full_restores_fields(self):
+        self.write("app.py", CODE)
+        self.write("package.json", '{\n  "name": "demo",\n  "description": "unused blurb",\n  "main": "src/index.ts"\n}\n')
+        self.write("src/index.ts", "export * from \"./app\";\n")
+        lean = self.cli("task_context", "--query", "package.json src/index.ts entry point")
+        self.assertEqual(lean["schema_version"], 1)
+        self.assertEqual(lean["query_kind"], "entrypoint")
+        self.assertIn("snapshot", lean)
+        rows = {row["path"]: row for row in lean.get("files", [])}
+        self.assertIn("src/index.ts", rows)
+        self.assertIn('"name": "demo"', rows["package.json"]["text"])
+        self.assertNotIn("unused blurb", rows["package.json"]["text"])
+        self.assertNotIn("why", rows["package.json"])
+        self.assertNotIn("kind", rows["package.json"])
+        full = self.cli("task_context", "--query", "package.json src/index.ts entry point", "--full")
+        full_rows = {row["path"]: row for row in full.get("files", [])}
+        self.assertIn("unused blurb", full_rows["package.json"]["text"])
+        self.assertEqual(full_rows["package.json"].get("why"), "config")
+        self.assertEqual(full_rows["package.json"].get("kind"), "config")
+        mcp_full = self.call("task_context", query="package.json src/index.ts entry point", full=True)
+        mcp_rows = {row["path"]: row for row in mcp_full.get("files", [])}
+        self.assertIn("unused blurb", mcp_rows["package.json"]["text"])
+
     def test_cli_and_mcp_parity(self):
         self.write("app.py", CODE)
         self.write("docs/adr.md", ADR)

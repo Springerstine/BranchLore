@@ -482,11 +482,11 @@ std::vector<string> named_stems(string_view query) {
 }
 
 object file_row(string_view path, string_view text, string_view kind, const std::vector<string>& terms,
-                const std::vector<string>& named) {
+                const std::vector<string>& named, bool full) {
     const auto starts = line_starts(text);
     int first = 1;
     int last = std::min(slice_lines, static_cast<int>(starts.size()));
-    if (kind == "config" && text.size() <= 2048) {
+    if (full && kind == "config" && text.size() <= 2048) {
         last = static_cast<int>(starts.size());
         object row{{"path", string(path)}, {"kind", string(kind)}, {"start_line", first}, {"end_line", last},
                    {"why", string(kind)}, {"text", string(span_of(text, starts, first, last))}};
@@ -502,14 +502,18 @@ object file_row(string_view path, string_view text, string_view kind, const std:
             const auto folded_line = folded(line);
             int hits = 0;
             for (const auto& word : terms)
-                if (word.size() >= 4 && folded_line.find(word) != string::npos) ++hits;
+                if (word.size() >= 4 && std::ranges::find(named, word) == named.end() &&
+                    folded_line.find(word) != string::npos)
+                    ++hits;
             return hits;
         };
         auto dispatch = [&](string_view line) {
             const auto folded_line = folded(line);
             return folded_line.find("main") != string::npos || folded_line.find("bin") != string::npos ||
                    folded_line.find("handler") != string::npos || folded_line.find("cli") != string::npos ||
-                   folded_line.find("index") != string::npos || folded_line.find("script") != string::npos;
+                   folded_line.find("script") != string::npos ||
+                   folded_line.find("exports") != string::npos || folded_line.find("\"import\"") != string::npos ||
+                   folded_line.find("\"require\"") != string::npos || folded_line.find("\"types\"") != string::npos;
         };
         auto requirement = [&](string_view line) {
             const auto folded_line = folded(line);
@@ -531,10 +535,14 @@ object file_row(string_view path, string_view text, string_view kind, const std:
                                 folded_line.find("scripts") != string::npos ||
                                 folded_line.find("\"bin\"") != string::npos ||
                                 folded_line.find("\"main\"") != string::npos ||
+                                folded_line.find("exports") != string::npos ||
+                                folded_line.find("\"import\"") != string::npos ||
+                                folded_line.find("\"require\"") != string::npos ||
+                                folded_line.find("\"types\"") != string::npos ||
                                 (follow && dispatch(line));
             if (folded_line.find("add_executable") != string::npos || folded_line.find("add_library") != string::npos ||
                 folded_line.find("scripts") != string::npos || folded_line.find("\"bin\"") != string::npos ||
-                folded_line.find("\"main\"") != string::npos)
+                folded_line.find("\"main\"") != string::npos || folded_line.find("exports") != string::npos)
                 follow = true;
             if (follow && (line.find(')') != string_view::npos || line.find(']') != string_view::npos ||
                            line.find('}') != string_view::npos))
@@ -702,6 +710,7 @@ void drop_tail(object& packet, string_view key, int64_t budget) {
 object task_context(Database& db, const Inventory& inv, const object& args) {
     const string query(args.at("query").as_string());
     const int64_t budget = args.at("budget").as_object().at("bytes").as_int64();
+    const bool full = args.contains("full") && args.at("full").is_bool() && args.at("full").as_bool();
     const bool planning = planning_query(query);
     const bool mixed = mixed_query(query);
     const bool entry = entrypoint_query(query);
@@ -810,7 +819,8 @@ object task_context(Database& db, const Inventory& inv, const object& args) {
         }
         if (entry && !skip_auto_path(path) && (config_path(path) || entry_path(path))) {
             ++file_total;
-            files.push_back(file_row(path, text, config_path(path) ? "config" : "entry", terms, named));
+            files.push_back(file_row(path, text, config_path(path) ? "config" : "entry", terms, named,
+                                    full || safe_files.contains(path)));
         }
         if (source_language(path).empty()) continue;
         if ((mixed || entry) && skip_auto_path(path)) continue;
@@ -844,7 +854,7 @@ object task_context(Database& db, const Inventory& inv, const object& args) {
                 if (item.as_object().at("path").as_string() == path) seen = true;
             if (seen) continue;
             ++file_total;
-            files.push_back(file_row(path, text, "config", terms, named));
+            files.push_back(file_row(path, text, "config", terms, named, true));
         }
     }
     sort_hits(code);
@@ -1542,6 +1552,18 @@ object task_context(Database& db, const Inventory& inv, const object& args) {
         if (!fits(packet, budget)) drop_importers();
         if (!fits(packet, budget)) drop_tail(packet, "callers", budget);
         if (!fits(packet, budget)) fit_definitions(true);
+        if (!fits(packet, budget)) throw Error("budget_too_small");
+    }
+    if (!full) {
+        if (packet.contains("files")) {
+            for (auto& item : packet.at("files").as_array()) {
+                if (!item.is_object()) continue;
+                auto& row = item.as_object();
+                if (row.contains("why") && row.contains("kind") && row.at("why") == row.at("kind"))
+                    row.erase("why");
+                row.erase("kind");
+            }
+        }
         if (!fits(packet, budget)) throw Error("budget_too_small");
     }
     return packet;

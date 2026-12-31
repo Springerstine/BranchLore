@@ -146,6 +146,7 @@ class SearchPaging(ProjectTest):
         self.assertFalse(any(text.startswith("needle_huge ") and len(text) > 4000 for text in texts), seen)
         self.assertIsNotNone(skip_omitted, packet)
         self.assertGreaterEqual(skip_omitted, 1, packet)
+        self.assertEqual(packet.get("omitted"), 1, packet)
 
     def test_entry_word_cap_defers_rows(self):
         for i in range(8):
