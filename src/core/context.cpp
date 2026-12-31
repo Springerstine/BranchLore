@@ -25,6 +25,7 @@
 #include <set>
 #include <sstream>
 #include <system_error>
+#include <utility>
 #include <vector>
 #ifdef _WIN32
 #include <process.h>
@@ -166,9 +167,13 @@ int pin_rank(const Span* span, string_view task) {
 
 void pin_symbol_rows(std::vector<const Span*>& spans, string_view task) {
     if (!ident_task(task)) return;
-    std::stable_sort(spans.begin(), spans.end(), [&](const Span* left, const Span* right) {
-        return pin_rank(left, task) < pin_rank(right, task);
+    std::vector<std::pair<int, const Span*>> ranked;
+    ranked.reserve(spans.size());
+    for (auto* span : spans) ranked.emplace_back(pin_rank(span, task), span);
+    std::stable_sort(ranked.begin(), ranked.end(), [](const auto& left, const auto& right) {
+        return left.first < right.first;
     });
+    for (size_t i = 0; i < spans.size(); ++i) spans[i] = ranked[i].second;
 }
 }
 

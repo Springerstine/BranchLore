@@ -32,7 +32,7 @@ const TSLanguage* tree_sitter_tsx();
 namespace lore {
 namespace {
 
-constexpr const char* graph_rules = "call-graph-v4";
+constexpr const char* graph_rules = "call-graph-v5";
 constexpr size_t most_edges = 4096;
 constexpr size_t most_mentions = 64;
 constexpr size_t most_file_defs = 4096;
@@ -151,18 +151,21 @@ bool linker_path(string_view path) {
     return ext == ".ld" || ext == ".lds" || file == "linker.ld" || file.ends_with(".x");
 }
 
-string_view graph_language(string_view path) {
+// Return owned strings. A string_view into a temporary, or a view that
+// family_of hands back, dangles. On Linux the dangling bytes often fail
+// the language match, so resolve_edges stores no edges.
+string graph_language(string_view path) {
     if (asm_path(path) || lower_ext(path) == ".s") return "asm";
     if (linker_path(path)) return "linker";
     const auto lang = source_language(path);
-    if (!lang.empty()) return lang;
+    if (!lang.empty()) return string(lang);
     return {};
 }
 
-string_view family_of(string_view language) {
+string family_of(string_view language) {
     if (language == "cpp" || language == "c") return "c";
     if (language == "javascript") return "javascript";
-    return language;
+    return string(language);
 }
 
 string trim_copy(string_view line) {
@@ -664,8 +667,6 @@ void resolve_edges(const Inventory& inv, const std::vector<Def>& defs, const std
         auto found = by_name.find(site.callee);
         if (found == by_name.end()) continue;
         std::vector<const Def*> candidates;
-        // graph_language returns a stable view. Do not wrap it in a temporary string:
-        // family_of can return that view, and a dangling language skips every edge.
         const auto from_lang = family_of(graph_language(site.path));
         for (auto* def : found->second) {
             const auto to_lang = family_of(graph_language(def->path));
@@ -1345,11 +1346,12 @@ void attach_graph_impact(json::object& packet, Database& db, const Inventory& in
 }
 
 void attach_graph_context(json::object& packet, Database& db, const Inventory& inv, string_view symbol, string_view path,
-                          int64_t budget, const json::array* loaded_callers) {
+                          int64_t budget, const json::array* loaded_callers, bool full) {
     if (symbol.empty()) return;
     ensure_call_graph(db, inv);
     if (!packet.contains("callers")) packet["callers"] = json::array{};
     const size_t keep_callers = packet.at("callers").as_array().size();
+    const size_t keep_callees = packet.contains("callees") ? packet.at("callees").as_array().size() : 0;
     auto callers = loaded_callers ? *loaded_callers : graph_callers(db, inv, symbol, path, 1);
     note_omitted(packet, "callers", cap_rows(callers));
     enrich_existing(packet.at("callers").as_array(), callers);
@@ -1357,6 +1359,15 @@ void attach_graph_context(json::object& packet, Database& db, const Inventory& i
     // can drop those new rows before the existing ones.
     merge_rows(packet.at("callers").as_array(), callers);
     note_omitted(packet, "callers", cap_rows(packet.at("callers").as_array()));
+    if (full) {
+        auto callees = graph_callees(db, inv, symbol, path, 1);
+        note_omitted(packet, "callees", cap_rows(callees));
+        if (!callees.empty()) {
+            packet["callees"] = std::move(callees);
+            rank_rows(packet.at("callees").as_array());
+            note_omitted(packet, "callees", cap_rows(packet.at("callees").as_array()));
+        }
+    }
     if (auto signature = graph_signature(db, inv, symbol, path); !signature.empty()) {
         if (packet.contains("definitions") && !packet.at("definitions").as_array().empty()) {
             auto& first = packet.at("definitions").as_array()[0].as_object();
@@ -1364,7 +1375,7 @@ void attach_graph_context(json::object& packet, Database& db, const Inventory& i
         }
     }
     if (call_graph_limited(db)) packet["call_graph_limit"] = true;
-    fit_graph_packet(packet, budget, keep_callers, 0);
+    fit_graph_packet(packet, budget, keep_callers, full ? keep_callees : 0);
 }
 
 void attach_graph_search(json::object& packet, Database& db, const Inventory& inv, string_view task, int64_t budget) {

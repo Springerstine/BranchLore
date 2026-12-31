@@ -586,30 +586,50 @@ string_view path_stem(string_view path) {
 // A symbol query can miss the package index when that file re-exports the module
 // and never names the symbol. Add those re-export lines so page 1 can cite them.
 void add_reexport_rows(Index& index, const Inventory& inv, const Request& req, bool loaded,
-                       std::vector<const Span*>& selected) {
+                       std::vector<const Span*>& selected, const Branch* branch) {
     if (!req.search_page || !ident_task_name(req.task)) return;
+    auto allowed = [&](string_view path) {
+        return path.starts_with(req.prefix) &&
+               (!req.only_changed || !branch || branch->files.contains(path));
+    };
     std::set<string> defining;
     auto consider = [&](string_view path, string_view text) {
+        if (!allowed(path)) return;
         const auto trimmed = trimmed_view(text);
         if (looks_like_definition(trimmed) && defined_name(trimmed) == req.task) defining.insert(string(path));
     };
     for (auto* span : selected) consider(span->path, span->text);
     if (defining.empty()) {
         for (const auto& [path, text] : inv.files) {
+            if (!allowed(path)) continue;
             each_line(text, [&](int, string_view line) { consider(path, line); });
             if (defining.size() >= 4) break;
         }
     }
     if (defining.empty()) return;
+    std::set<string> stems;
+    for (const auto& def : defining) {
+        const auto stem = path_stem(def);
+        if (!stem.empty()) stems.insert(string(stem));
+    }
+    if (stems.empty()) return;
+    std::unordered_map<string, const Span*> stored;
+    if (loaded) {
+        stored.reserve(index.spans.size());
+        for (const auto& span : index.spans) {
+            string key(span.path);
+            key.push_back('\0');
+            key += std::to_string(span.line);
+            stored.emplace(std::move(key), &span);
+        }
+    }
     std::set<std::pair<string, int>> have;
     for (auto* span : selected) have.insert({string(span->path), span->line});
     for (const auto& [path, text] : inv.files) {
-        if (!index_file_name(path)) continue;
+        if (!index_file_name(path) || !allowed(path)) continue;
         bool reexports = false;
-        for (const auto& def : defining) {
-            const auto stem = path_stem(def);
-            if (stem.empty()) continue;
-            if (text.find(string(stem)) != string::npos &&
+        for (const auto& stem : stems) {
+            if (text.find(stem) != string::npos &&
                 (text.find("export") != string::npos || text.find("from ") != string::npos ||
                  text.find("import") != string::npos))
                 reexports = true;
@@ -619,18 +639,18 @@ void add_reexport_rows(Index& index, const Inventory& inv, const Request& req, b
         each_line(text, [&](int number, string_view line) {
             if (added >= 8) return;
             bool stem_hit = false;
-            for (const auto& def : defining) {
-                const auto stem = path_stem(def);
-                if (!stem.empty() && line.find(string(stem)) != string_view::npos) stem_hit = true;
+            for (const auto& stem : stems) {
+                if (line.find(stem) != string_view::npos) stem_hit = true;
             }
             if (!stem_hit) return;
             if (!have.insert({path, number}).second) return;
             if (loaded) {
-                auto it = std::ranges::find_if(index.spans, [&](const Span& span) {
-                    return span.path == path && span.line == number;
-                });
-                if (it == index.spans.end()) return;
-                selected.push_back(&*it);
+                string key(path);
+                key.push_back('\0');
+                key += std::to_string(number);
+                auto it = stored.find(key);
+                if (it == stored.end()) return;
+                selected.push_back(it->second);
             } else {
                 selected.push_back(&index.spans.emplace_back(
                     Span{path, line, {}, number, {}, &text}));
@@ -1004,7 +1024,7 @@ std::vector<const Span*> select(Index& index, const Request& req, const Inventor
             selected.swap(capped_spans);
             if (capped) *capped = dropped;
         }
-        add_reexport_rows(index, inv, req, loaded, selected);
+        add_reexport_rows(index, inv, req, loaded, selected, branch);
         return selected;
     }
 
@@ -1083,7 +1103,7 @@ std::vector<const Span*> select(Index& index, const Request& req, const Inventor
         selected.swap(capped_spans);
         if (capped) *capped = dropped;
     }
-    add_reexport_rows(index, inv, req, loaded, selected);
+    add_reexport_rows(index, inv, req, loaded, selected, branch);
     return selected;
 }
 }
