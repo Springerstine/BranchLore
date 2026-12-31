@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """MCP search paging: ranked page 1, omitted rows, lossless more, stale and bad handles."""
 import json
+import os
+import subprocess
 import unittest
 
 from support import ProjectTest
@@ -87,22 +89,117 @@ class SearchPaging(ProjectTest):
         first = self.default_search("needle_page")
         self.assertTrue(first.get("more"), first)
         snapshot, tag, offset = first["more"].split(":")
-        cases = [
-            "not-a-handle",
-            snapshot + ":zzzzzzzz:" + offset,
-            snapshot + ":" + tag + ":999999",
-            snapshot[:-1] + "0:" + tag + ":" + offset,
-            first["more"] + ":extra",
-            snapshot + ":" + tag + ":-1",
-        ]
-        for handle in cases:
+        cases = {
+            "not-a-handle": "invalid_arguments",
+            snapshot + ":zzzzzzzz:" + offset: "invalid_arguments",
+            snapshot + ":" + tag + ":999999": "invalid_arguments",
+            snapshot[:-1] + ":" + tag + ":" + offset: "invalid_arguments",
+            first["more"] + ":extra": "invalid_arguments",
+            snapshot + ":" + tag + ":-1": "invalid_arguments",
+            snapshot + ":" + tag + ":999999999999999999999": "invalid_arguments",
+        }
+        for handle, expected in cases.items():
             error = self.default_search_error("needle_page", more=handle)
-            self.assertIn(error, {"invalid_arguments", "stale_handle"}, handle)
+            self.assertEqual(error, expected, handle)
         other = self.default_search_error("other_task_words", more=first["more"])
         self.assertEqual(other, "invalid_arguments")
         flipped = snapshot[:-1] + ("0" if snapshot[-1] != "0" else "1")
         tampered = flipped + ":" + tag + ":" + offset
         self.assertEqual(self.default_search_error("needle_page", more=tampered), "stale_handle")
+
+    def test_empty_results_are_complete(self):
+        self.write("src/rank.cpp", "int unrelated() { return 0; }\n")
+        self.cli("index")
+        packet = self.default_search("zz_no_such_token_zz")
+        self.assertEqual(packet.get("rows"), [], packet)
+        self.assertIs(packet.get("complete"), True, packet)
+        self.assertNotIn("more", packet)
+
+    def test_oversized_row_is_skipped_and_later_rows_remain(self):
+        huge = "needle_huge " + ("x" * 4080)
+        self.write("src/a.cpp", "int small_before() { return 1; } // needle_huge\n")
+        self.write("src/b.cpp", huge + "\n")
+        self.write("src/c.cpp", "int small_after() { return 2; } // needle_huge\n")
+        self.cli("index")
+        seen = []
+        packet = self.default_search("needle_huge")
+        pages = 0
+        skipped = False
+        while True:
+            pages += 1
+            self.assertLessEqual(pages, 10, packet)
+            rows = collect_rows(packet)
+            seen.extend(rows)
+            if any(len(row[2]) > 4096 for row in rows):
+                self.fail(packet)
+            if packet.get("omitted", 0):
+                skipped = True
+            if packet.get("complete") is True:
+                self.assertNotIn("more", packet)
+                break
+            packet = self.default_search("needle_huge", more=packet["more"])
+        texts = [row[2] for row in seen]
+        self.assertTrue(any("small_before" in text for text in texts), seen)
+        self.assertTrue(any("small_after" in text for text in texts), seen)
+        self.assertFalse(any(text.startswith("needle_huge ") and len(text) > 4000 for text in texts), seen)
+        self.assertTrue(skipped or packet.get("omitted", 0) >= 1, packet)
+
+    def test_entry_word_cap_defers_rows(self):
+        for i in range(8):
+            self.write(f"src/file_{i}.cpp", f"int entry_hit_{i}() {{ return {i}; }} // needle_entry entry\n")
+        self.cli("index")
+        first = self.default_search("needle_entry entry")
+        self.assertTrue(first.get("rows"), first)
+        seen = collect_rows(first)
+        packet = first
+        pages = 0
+        while packet.get("complete") is not True:
+            pages += 1
+            self.assertLessEqual(pages, 20, packet)
+            self.assertTrue(packet.get("more"), packet)
+            packet = self.default_search("needle_entry entry", more=packet["more"])
+            seen.extend(collect_rows(packet))
+        paths = {row[0] for row in seen}
+        self.assertGreaterEqual(len(paths), 8, seen)
+        self.assertEqual(len(seen), len(set(seen)), seen)
+
+    def test_changed_query_parameters_reject_more(self):
+        self.fill_matches()
+        self.write("lib/rank.cpp", "int lib_page() { return 1; } // needle_page\n")
+        env = {"PATH": os.environ["PATH"], "HOME": str(self.base),
+               "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull}
+        subprocess.check_output(
+            ["git", "--no-pager", "-c", "user.name=Fixture", "-c", "user.email=test@example.invalid",
+             "-c", "core.hooksPath=/dev/null", "init", "-q", "--template=", "-b", "main"],
+            env=env, cwd=self.root, timeout=5)
+        subprocess.check_output(["git", "add", "."], env=env, cwd=self.root, timeout=5)
+        subprocess.check_output(
+            ["git", "--no-pager", "-c", "user.name=Fixture", "-c", "user.email=test@example.invalid",
+             "-c", "core.hooksPath=/dev/null", "commit", "-qm", "seed"],
+            env=env, cwd=self.root, timeout=5)
+        self.cli("index")
+        first = self.default_search("needle_page")
+        self.assertTrue(first.get("more"), first)
+        self.assertEqual(
+            self.default_search_error("needle_page", since="HEAD", more=first["more"]),
+            "invalid_arguments",
+        )
+        compact = self.compact_search("needle_page", scope="src")
+        self.assertTrue(compact.get("more"), compact)
+        self.assertEqual(
+            self.compact_search_error("needle_page", scope="lib", more=compact["more"]),
+            "invalid_arguments",
+        )
+        self.assertEqual(
+            self.compact_search_error("needle_page", scope="src", around=1, more=compact["more"]),
+            "invalid_arguments",
+        )
+
+    def test_cli_search_rejects_more(self):
+        self.fill_matches()
+        first = self.default_search("needle_page")
+        self.cli("context", "--task", "needle_page", "--compact", "--more", first["more"],
+                 error="invalid_arguments")
 
     def default_mcp_reply(self, name, **arguments):
         requests = [
@@ -126,6 +223,31 @@ class SearchPaging(ProjectTest):
 
     def default_search_error(self, task, **arguments):
         reply = self.default_mcp_reply("search", task=task, **arguments)
+        self.assertIn("error", reply, reply)
+        return reply["error"]["data"]["error"]
+
+    def compact_mcp_reply(self, name, **arguments):
+        requests = [
+            {"jsonrpc": "2.0", "id": 0, "method": "initialize", "params": {
+                "protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "test", "version": "1"}}},
+            {"jsonrpc": "2.0", "method": "notifications/initialized"},
+            {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": name, "arguments": arguments}},
+        ]
+        result = __import__("subprocess").run(
+            [str(self.exe), "mcp", "--compact", "--root", str(self.root), "--state-dir", str(self.state)],
+            capture_output=True, timeout=60, text=True,
+            input="".join(json.dumps(row) + "\n" for row in requests),
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return json.loads(result.stdout.splitlines()[-1])
+
+    def compact_search(self, task, **arguments):
+        reply = self.compact_mcp_reply("search", task=task, **arguments)
+        self.assertIn("result", reply, reply)
+        return json.loads(reply["result"]["content"][0]["text"])
+
+    def compact_search_error(self, task, **arguments):
+        reply = self.compact_mcp_reply("search", task=task, **arguments)
         self.assertIn("error", reply, reply)
         return reply["error"]["data"]["error"]
 

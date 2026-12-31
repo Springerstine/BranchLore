@@ -916,9 +916,10 @@ std::vector<const Span*> select(Index& index, const Request& req, const Inventor
                 capped_spans.push_back(span);
             }
             if (req.search_page) {
+                std::unordered_set<const Span*> kept_set(capped_spans.begin(), capped_spans.end());
                 std::vector<const Span*> deferred;
                 for (auto* span : selected) {
-                    if (std::ranges::find(capped_spans, span) == capped_spans.end())
+                    if (!kept_set.contains(span))
                         deferred.push_back(span);
                 }
                 capped_spans.insert(capped_spans.end(), deferred.begin(), deferred.end());
@@ -993,9 +994,10 @@ std::vector<const Span*> select(Index& index, const Request& req, const Inventor
             capped_spans.push_back(span);
         }
         if (req.search_page) {
+            std::unordered_set<const Span*> kept_set(capped_spans.begin(), capped_spans.end());
             std::vector<const Span*> deferred;
             for (auto* span : selected) {
-                if (std::ranges::find(capped_spans, span) == capped_spans.end())
+                if (!kept_set.contains(span))
                     deferred.push_back(span);
             }
             capped_spans.insert(capped_spans.end(), deferred.begin(), deferred.end());

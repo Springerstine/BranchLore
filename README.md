@@ -534,16 +534,21 @@ BranchLore. `--records off` leaves them out.
 ### Search paging
 
 The MCP `search` tool ranks every match, then returns page 1 under the
-default 4,096-byte page. The default reply stays verbose JSON. When ranked
-rows remain, the packet sets `complete` false, reports the omitted count,
-and returns a stateless `more` handle. The handle is the full snapshot, a
-tag of the task, and the next row offset, written `snapshot:task:offset`.
-The tag is not a secret. Pass `more` back to `search` with the same task
-to read the next page. Follow `more` until `complete` is true. Every
-omitted row stays reachable. A handle from an earlier snapshot returns
-`stale_handle`. A malformed handle, a handle for another task, or an
-offset past the end returns `invalid_arguments`. CLI `--compact` search
-keeps the earlier unpaged packet.
+default 4,096-byte page. MCP search pages both default and `--compact`
+MCP output. The default reply stays verbose JSON. A row that cannot fit
+alone in an empty page is skipped, counted in `omitted`, and later rows
+stay reachable. When ranked rows remain, the packet sets `complete`
+false, reports the omitted count, and returns a stateless `more` handle.
+The handle is the full snapshot, a tag of the query parameters `task`,
+`since`, `since_mode`, `scope`, `around`, and `focus`, and the next row
+offset, written `snapshot:query:offset`. The tag is not a secret. Pass
+`more` back to `search` with the same query parameters to read the next
+page. Changing any of those parameters returns `invalid_arguments`.
+Follow `more` until `complete` is true. Every omitted row that can fit
+stays reachable. A handle from an earlier snapshot returns
+`stale_handle`. A malformed handle, a handle for other query parameters,
+or an offset past the end returns `invalid_arguments`. CLI
+`context --compact` search stays unpaged and rejects `--more`.
 
 ### Compact source search
 
@@ -718,7 +723,7 @@ The default server advertises five tools. Call `task_context` first.
 | `task_context` | `{"query":"get_user"}`, the same as [`task_context`](#task-context). Documented first call. A multi-window row keeps `start_line`/`end_line` on the first window and lists every window in `ranges`. `manifest.truncated` is true when the name line was capped |
 | `outline` | `{"path":"src/app.py"}`, definitions or Markdown headings in one file |
 | `impact` | `{"symbol":"get_user","hops":3}`. Related test paths are listed by default. `"include":["tests"]` adds the full test rows |
-| `search` | `{"task":"stale"}`, grouped rows. The first row of a file is `[path, line, text]`; later rows of that file are `[line, text]`. Page 1 uses the 4,096-byte page. When rows remain, `complete` is false and `more` continues the same snapshot and task |
+| `search` | `{"task":"stale"}`, grouped rows. The first row of a file is `[path, line, text]`; later rows of that file are `[line, text]`. MCP search pages both default and `--compact` output. Page 1 uses the 4,096-byte page. When rows remain, `complete` is false and `more` continues the same snapshot and query parameters. CLI search stays unpaged |
 | `architecture` | `{}`, call-connected subsystems and documented constraints |
 | `context` | `--mcp-full` only. `{"task":"stale","budget":{"bytes":4096}}` |
 | `expand` | `--mcp-full` only. `{"handles":["HANDLE"],"budget":{"bytes":4096}}` |

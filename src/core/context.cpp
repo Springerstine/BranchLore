@@ -14,6 +14,7 @@
 #include <array>
 #include <cctype>
 #include <cerrno>
+#include <charconv>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -23,6 +24,7 @@
 #include <map>
 #include <set>
 #include <sstream>
+#include <system_error>
 #include <vector>
 #ifdef _WIN32
 #include <process.h>
@@ -138,6 +140,7 @@ Request validate(string_view op, const json::object& args) {
     if (auto* paths = args.if_contains("anchors"))
         for (const auto& path : paths->as_array()) r.anchors.emplace_back(path.as_string());
     r.more = text("more");
+    if (op == "search" && !r.more.empty()) throw Error("invalid_arguments");
     r.task = text("task");
     string words = lower(r.task);
     for (char& c : words) {
@@ -357,9 +360,9 @@ bool hex8(string_view text) {
     return true;
 }
 
-string query_tag(string_view query) {
+string tag_of(string_view text) {
     uint32_t hash = 2166136261u;
-    for (unsigned char c : lower(string(query))) {
+    for (unsigned char c : text) {
         hash ^= c;
         hash *= 16777619u;
     }
@@ -372,18 +375,36 @@ string query_tag(string_view query) {
     return out;
 }
 
+string search_query_key(const Request& req) {
+    string key = lower(req.task);
+    key += '\n';
+    key += req.since;
+    key += '\n';
+    key += req.only_changed ? "only" : "prefer";
+    key += '\n';
+    key += req.prefix;
+    key += '\n';
+    key += std::to_string(req.around);
+    key += '\n';
+    key += req.focus;
+    return key;
+}
+
+string search_query_tag(const Request& req) {
+    return tag_of(search_query_key(req));
+}
+
 size_t parse_offset(string_view text) {
     if (text.empty()) throw Error("invalid_arguments");
     size_t offset = 0;
-    for (char c : text) {
-        if (c < '0' || c > '9') throw Error("invalid_arguments");
-        offset = offset * 10 + static_cast<size_t>(c - '0');
-        if (offset > 100000) throw Error("invalid_arguments");
-    }
+    const auto* first = text.data();
+    const auto* last = first + text.size();
+    auto [stop, error] = std::from_chars(first, last, offset);
+    if (error != std::errc{} || stop != last) throw Error("invalid_arguments");
     return offset;
 }
 
-size_t parse_search_more(string_view text, string_view snapshot, string_view query) {
+size_t parse_search_more(string_view text, string_view snapshot, const Request& req) {
     if (text.empty()) return 0;
     const auto first = text.find(':');
     const auto second = first == string_view::npos ? string_view::npos : text.find(':', first + 1);
@@ -395,20 +416,20 @@ size_t parse_search_more(string_view text, string_view snapshot, string_view que
     for (char c : prefix)
         if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'))) throw Error("invalid_arguments");
     if (prefix != snapshot) throw Error("stale_handle");
-    if (tag != query_tag(query)) throw Error("invalid_arguments");
+    if (tag != search_query_tag(req)) throw Error("invalid_arguments");
     const auto rest = text.substr(second + 1);
     if (rest.find(':') != string_view::npos) throw Error("invalid_arguments");
     return parse_offset(rest);
 }
 
-string search_more_handle(string_view snapshot, string_view query, size_t offset) {
-    return string(snapshot) + ":" + query_tag(query) + ":" + std::to_string(offset);
+string search_more_handle(string_view snapshot, const Request& req, size_t offset) {
+    return string(snapshot) + ":" + search_query_tag(req) + ":" + std::to_string(offset);
 }
 
 json::object search_page_answer(const Inventory& inv, const Request& req, const Embeddings& model, bool grouped,
                                 const std::vector<const Span*>& spans, const Branch* branch, size_t capped) {
     const size_t kept = capped && spans.size() >= capped ? spans.size() - capped : spans.size();
-    const size_t offset = parse_search_more(req.more, inv.snapshot, req.task);
+    const size_t offset = parse_search_more(req.more, inv.snapshot, req);
     if (!req.more.empty() && offset >= spans.size()) throw Error("invalid_arguments");
     const size_t page_end = offset == 0 ? kept : spans.size();
     json::object packet{{"mode", model.reason.empty() ? "hybrid" : "lexical_only"}, {"snapshot", inv.snapshot}};
@@ -416,7 +437,7 @@ json::object search_page_answer(const Inventory& inv, const Request& req, const 
     if (!grouped || inv.partial) packet["partial_paths"] = inv.partial;
     packet["omitted"] = static_cast<int64_t>(spans.size());
     packet["complete"] = false;
-    packet["more"] = search_more_handle(inv.snapshot, req.task, spans.size());
+    packet["more"] = search_more_handle(inv.snapshot, req, spans.size());
     if (branch) packet["since"] = json::object{{"commit", branch->commit}, {"changed", branch->files.size()}};
     auto key = grouped ? "rows" : "lines";
     packet[key] = json::array{};
@@ -461,37 +482,72 @@ json::object search_page_answer(const Inventory& inv, const Request& req, const 
         if (names) return json::array{s.path, first + 1, text};
         return json::array{first + 1, text};
     };
-    size_t next = offset;
     const size_t limit = static_cast<size_t>(req.budget);
+    auto fits_alone = [&](const Span& span) {
+        const auto saved_previous = previous;
+        const auto saved_sent = sent;
+        previous = {};
+        sent.clear();
+        json::object empty{{"mode", model.reason.empty() ? "hybrid" : "lexical_only"}, {"snapshot", inv.snapshot}};
+        if (!grouped || inv.excluded) empty["excluded"] = inv.excluded;
+        if (!grouped || inv.partial) empty["partial_paths"] = inv.partial;
+        empty["omitted"] = static_cast<int64_t>(spans.size());
+        empty["complete"] = false;
+        empty["more"] = search_more_handle(inv.snapshot, req, spans.size());
+        if (branch) empty["since"] = json::object{{"commit", branch->commit}, {"changed", branch->files.size()}};
+        empty[key] = json::array{};
+        if (!model.reason.empty() && model.reason != "model_not_configured") empty["reason"] = model.reason;
+        const size_t room = limit > json_size(empty) + 1 ? limit - json_size(empty) - 1 : 0;
+        const size_t size = measure(span, room);
+        if (size) empty.at(key).as_array().emplace_back(make(span));
+        const bool fits = json_size(empty) + 1 <= limit;
+        previous = saved_previous;
+        sent = saved_sent;
+        return fits;
+    };
+    size_t next = offset;
+    size_t skipped = 0;
     while (next < page_end) {
         const Span& span = *spans[next];
+        const auto saved_previous = previous;
+        const auto saved_sent = sent;
         const size_t room = limit > json_size(packet) + 1 ? limit - json_size(packet) - 1 : 0;
         const size_t size = measure(span, room);
         json::object trial = packet;
         if (size) trial.at(key).as_array().emplace_back(make(span));
-        const size_t remain_after = spans.size() - (next + 1);
+        const size_t remain_after = skipped + (spans.size() - (next + 1));
         trial["omitted"] = static_cast<int64_t>(remain_after);
         if (remain_after) {
             trial["complete"] = false;
-            trial["more"] = search_more_handle(inv.snapshot, req.task, next + 1);
+            trial["more"] = search_more_handle(inv.snapshot, req, next + 1);
         } else {
             trial.erase("more");
             trial["complete"] = true;
             if (grouped) trial.erase("omitted");
             else trial["omitted"] = 0;
         }
-        if (json_size(trial) + 1 > limit) break;
+        if (json_size(trial) + 1 > limit) {
+            previous = saved_previous;
+            sent = saved_sent;
+            if (!fits_alone(span)) {
+                ++skipped;
+                ++next;
+                continue;
+            }
+            break;
+        }
         packet = std::move(trial);
         ++next;
     }
-    if (next == offset && offset < page_end && packet.at(key).as_array().empty())
-        throw Error("budget_too_small");
-    const size_t remain = spans.size() - next;
+    const size_t remain = skipped + (spans.size() - next);
     packet.erase("more");
-    if (remain) {
+    if (next < spans.size()) {
         packet["omitted"] = static_cast<int64_t>(remain);
         packet["complete"] = false;
-        packet["more"] = search_more_handle(inv.snapshot, req.task, next);
+        packet["more"] = search_more_handle(inv.snapshot, req, next);
+    } else if (skipped) {
+        packet["omitted"] = static_cast<int64_t>(skipped);
+        packet["complete"] = true;
     } else {
         packet["complete"] = true;
         if (grouped) packet.erase("omitted");

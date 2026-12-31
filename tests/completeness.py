@@ -118,9 +118,10 @@ class CompletenessGrader(unittest.TestCase):
 
     def test_strict_cheaper_requires_complete_and_strictly_cheaper(self):
         cheap = {
+            "suite_task_count": 1,
             "repos": {
                 "Demo": {
-                    "symbol": {
+                    "demo-symbol": {
                         "id": "demo-symbol",
                         "WITHOUT": {"complete": True, "tokens": 20},
                         "WITH": {"complete": True, "tokens": 10},
@@ -128,16 +129,35 @@ class CompletenessGrader(unittest.TestCase):
                 }
             }
         }
-        self.assertEqual(strict_cheaper_failures(cheap), [])
+        suite = {"tasks": [{"id": "demo-symbol"}]}
+        self.assertEqual(strict_cheaper_failures(cheap, suite), [])
         tied = json.loads(json.dumps(cheap))
-        tied["repos"]["Demo"]["symbol"]["WITH"]["tokens"] = 20
+        tied["repos"]["Demo"]["demo-symbol"]["WITH"]["tokens"] = 20
         self.assertEqual(
-            strict_cheaper_failures(tied),
+            strict_cheaper_failures(tied, suite),
             ["demo-symbol WITH 20 >= WITHOUT 20"],
         )
         incomplete = json.loads(json.dumps(cheap))
-        incomplete["repos"]["Demo"]["symbol"]["WITH"]["complete"] = False
-        self.assertEqual(strict_cheaper_failures(incomplete), ["demo-symbol incomplete"])
+        incomplete["repos"]["Demo"]["demo-symbol"]["WITH"]["complete"] = False
+        self.assertEqual(strict_cheaper_failures(incomplete, suite), ["demo-symbol incomplete"])
+
+    def test_strict_cheaper_fails_empty_or_mismatched_task_rows(self):
+        suite = {"tasks": [{"id": "demo-symbol"}, {"id": "demo-impact"}]}
+        self.assertEqual(strict_cheaper_failures({"repos": {}}, suite), ["empty repos"])
+        short = {
+            "repos": {
+                "Demo": {
+                    "demo-symbol": {
+                        "id": "demo-symbol",
+                        "WITHOUT": {"complete": True, "tokens": 20},
+                        "WITH": {"complete": True, "tokens": 10},
+                    }
+                }
+            }
+        }
+        failures = strict_cheaper_failures(short, suite)
+        self.assertIn("task count 1 != suite 2", failures)
+        self.assertIn("demo-impact missing", failures)
 
     def test_pinned_o200k_counts_are_stable_for_identical_bytes(self):
         tokenizer = tokenizer_dir()

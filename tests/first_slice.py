@@ -1039,6 +1039,7 @@ class Slice(unittest.TestCase):
                     self.assertTrue(packet.get("more"), packet)
                     seen = list(packet["lines"])
                     handle = packet["more"]
+                    finished = False
                     while handle:
                         nxt = self.send("tools/call", {"name": "search", "arguments": {
                             "task": task, "around": radius, "more": handle}})
@@ -1046,7 +1047,10 @@ class Slice(unittest.TestCase):
                         seen.extend(page["lines"])
                         handle = page.get("more")
                         if page.get("complete") is True:
+                            finished = True
                             break
+                    self.assertTrue(finished, page)
+                    self.assertIs(page.get("complete"), True, page)
                     self.assertGreaterEqual(len(seen), len(cli["lines"]), seen)
                     self.assertEqual(seen[:len(cli["lines"])], cli["lines"])
                     self.assertEqual(len(seen), len({tuple(row) for row in seen}))
