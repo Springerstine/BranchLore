@@ -334,7 +334,9 @@ class Structure(unittest.TestCase):
 
     def test_time_limit_is_not_stored(self):
         self.write("fine.js", "function fine() {}\n")
-        self.write("slow.js", "class#)\x01asyncasyncexport\n" * 36000)
+        # This JavaScript text still needs more than five seconds of parser CPU
+        # on this Mac. The older "class#)" text stops here at the first error.
+        self.write("slow.js", ("a/**/b/**/" * 409 + "\n") * 200)
         data = self.query("fine", "fine.js")["structure"]
         if "grammar_unavailable" in data["gaps"]:
             return
