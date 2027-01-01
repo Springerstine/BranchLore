@@ -52,4 +52,4 @@ If a repository rule is stricter, follow the stricter rule.
 
 ## UI/UX
 
-Before any UI, UX, visual, or user-facing text work (screens, CLI output, errors, logs, docs, MCP output), load ux-laws, ui-deslop, and branchlore-ui-ux. ux-laws and ui-deslop are controlled copies of the Dev Team shared library; do not edit them here.
+Before any UI, UX, visual, or user-facing text work (screens, CLI output, errors, logs, docs, MCP output), load ux-laws, ui-deslop, unslop, and branchlore-ui-ux. ux-laws, ui-deslop, and unslop are controlled copies of the Dev Team shared library; do not edit them here.
